@@ -5,6 +5,7 @@ local VirtualUser = game:GetService("VirtualUser")
 local LocalPlayer = Players.LocalPlayer
 local Mouse = LocalPlayer:GetMouse()
 local RemoteEvent = ReplicatedStorage:WaitForChild("RemoteEvent")
+local ClientDataStorage = require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("ClientDataStorage_Module"))
 
 local waypoints = {}
 local autoTP = false
@@ -19,6 +20,7 @@ local autoBestWeight = false
 local quickSphere = false
 local quickBullet = false
 local autoQuestClaim = false
+local autoMainQuest = false
 local activeZoneStat = nil -- nil | "BT" | "FS" | "PS"
 local minimized = false
 local lastDeathCFrame = nil
@@ -78,37 +80,55 @@ local function fmtTime(secs)
     return string.format("%.0fs", secs)
 end
 
--- Load training zones from Workspace.Map.Training_WarnBbGuis
-local zoneFolderMap = { BT = "BodyToughness", FS = "FistStrength", PS = "PsychicPower" }
-local zoneCache = { BT = {}, FS = {}, PS = {} }
+-- Build zone lists from ClientDataStorage_Module + Workspace.Map.Training_Collisions
+local zoneConfig = {
+    BT = { modKey = "BT_Training", folder = "BodyToughness", stat = "BodyToughness" },
+    FS = { modKey = "FS_Training", folder = "FistStrength",  stat = "FistStrength" },
+    PS = { modKey = "PP_Training", folder = "PsychicPower",  stat = "PsychicPower" },
+}
 
-local function loadZones()
+local function findZonePart(folderName, partName)
+    if not partName then return nil end
     local map = workspace:FindFirstChild("Map")
-    local warnFolder = map and map:FindFirstChild("Training_WarnBbGuis")
-    if not warnFolder then return end
-
-    for shortKey, folderName in pairs(zoneFolderMap) do
-        local list = {}
-        local folder = warnFolder:FindFirstChild(folderName)
-        if folder then
-            for _, part in ipairs(folder:GetChildren()) do
-                if part:IsA("BasePart") then
-                    local lbl = part:FindFirstChildWhichIsA("TextLabel", true)
-                    local raw = lbl and lbl.Text:match("Require%s*:%s*([%d%.]+%a*)%+")
-                    local req = parseNum(raw) or 0
-                    table.insert(list, {
-                        name = part.Name,
-                        part = part,
-                        req = req,
-                    })
-                end
-            end
-            table.sort(list, function(a, b) return a.req < b.req end)
-        end
-        zoneCache[shortKey] = list
+    local col = map and map:FindFirstChild("Training_Collisions")
+    local folder = col and col:FindFirstChild(folderName)
+    if folder and folder:FindFirstChild(partName) then
+        return folder[partName]
     end
+    local ta = map and map:FindFirstChild("TrainingArea")
+    if ta and ta:FindFirstChild(partName) then
+        return ta[partName]
+    end
+    return nil
 end
-loadZones()
+
+local function getBestZone(shortKey, data)
+    local cfg = zoneConfig[shortKey]
+    local list = ClientDataStorage[cfg.modKey]
+    if not (cfg and list and data) then return nil, nil end
+
+    local statVal = data[cfg.stat] or 0
+    local mqNo = (data.QuestData and data.QuestData.MainQuest and data.QuestData.MainQuest.No) or 0
+
+    local best = nil
+    local nextZone = nil
+    for i = 1, #list do
+        local entry = list[i]
+        local req = entry.Req or {}
+        local partName = req.BeInPart
+        local part = findZonePart(cfg.folder, partName)
+        if part then
+            local statReq = req[cfg.stat] or 0
+            local mqReq = req.MainQuest or 0
+            if statVal >= statReq and mqNo >= mqReq then
+                best = { idx = i, name = partName, part = part, req = statReq, mqReq = mqReq }
+            elseif not nextZone then
+                nextZone = { idx = i, name = partName, part = part, req = statReq, mqReq = mqReq }
+            end
+        end
+    end
+    return best, nextZone
+end
 
 -- Rolling 30s rate tracker
 local statSamples = { BT = {}, FS = {}, PS = {}, MS = {}, JF = {} }
@@ -159,12 +179,12 @@ local function addStroke(inst, color, thickness)
     s.Parent = inst
 end
 
-local FULL_SIZE = UDim2.new(0, 320, 0, 490)
-local MINI_SIZE = UDim2.new(0, 320, 0, 40)
+local FULL_SIZE = UDim2.new(0, 325, 0, 505)
+local MINI_SIZE = UDim2.new(0, 325, 0, 40)
 
 local Frame = Instance.new("Frame")
 Frame.Size = FULL_SIZE
-Frame.Position = UDim2.new(0, 24, 0.5, -245)
+Frame.Position = UDim2.new(0, 24, 0.5, -252)
 Frame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 Frame.BorderSizePixel = 0
 Frame.ClipsDescendants = true
@@ -247,7 +267,7 @@ local function makeTabBtn(text, idx)
 end
 
 local WPTabBtn = makeTabBtn("Waypoints", 1)
-local TrainTabBtn = makeTabBtn("Train / Zone", 2)
+local TrainTabBtn = makeTabBtn("Train / Quest", 2)
 local StatsTabBtn = makeTabBtn("Stats & ETA", 3)
 
 local function makePage()
@@ -294,6 +314,7 @@ CloseBtn.MouseButton1Click:Connect(function()
     quickSphere = false
     quickBullet = false
     autoQuestClaim = false
+    autoMainQuest = false
     activeZoneStat = nil
     for _, c in ipairs(connections) do
         pcall(function() c:Disconnect() end)
@@ -352,27 +373,27 @@ Layout.Padding = UDim.new(0, 6)
 Layout.SortOrder = Enum.SortOrder.LayoutOrder
 Layout.Parent = List
 
--- === TRAIN / ZONE PAGE ===
-local MSBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 30), UDim2.new(0, 0, 0, 0), "Auto MS: OFF", Color3.fromRGB(42, 46, 58))
-local JFBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 30), UDim2.new(0.51, 0, 0, 0), "Auto JF: OFF", Color3.fromRGB(42, 46, 58))
-local MedBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 30), UDim2.new(0, 0, 0, 36), "Meditate: OFF", Color3.fromRGB(42, 46, 58))
-local WeightBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 30), UDim2.new(0.51, 0, 0, 36), "Best Weight: OFF", Color3.fromRGB(42, 46, 58))
+-- === TRAIN / QUEST PAGE ===
+local MSBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0, 0, 0, 0), "Auto MS: OFF", Color3.fromRGB(42, 46, 58))
+local JFBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 0, 0, 0), "Auto JF: OFF", Color3.fromRGB(42, 46, 58))
+local MedBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0, 0, 0, 34), "Meditate: OFF", Color3.fromRGB(42, 46, 58))
+local WeightBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 0, 0, 34), "Best Weight: OFF", Color3.fromRGB(42, 46, 58))
 
-local SphereBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 30), UDim2.new(0, 0, 0, 72), "Quick Sphere: OFF", Color3.fromRGB(42, 46, 58))
-local BulletBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 30), UDim2.new(0.51, 0, 0, 72), "Quick Bullet: OFF", Color3.fromRGB(42, 46, 58))
+local SphereBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0, 0, 0, 68), "Quick Sphere: OFF", Color3.fromRGB(42, 46, 58))
+local BulletBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 0, 0, 68), "Quick Bullet: OFF", Color3.fromRGB(42, 46, 58))
 
-local QuestClaimBtn = makeBtn(TrainPage, UDim2.new(1, 0, 0, 30), UDim2.new(0, 0, 0, 108), "Auto Claim Quests: OFF", Color3.fromRGB(42, 46, 58))
+local MainQuestBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0, 0, 0, 102), "MainQuest: OFF", Color3.fromRGB(42, 46, 58))
+local QuestClaimBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 0, 0, 102), "Auto Claim: OFF", Color3.fromRGB(42, 46, 58))
 
--- Auto Zone selector row
-local ZoneBTBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 30), UDim2.new(0, 0, 0, 146), "Zone BT: OFF", Color3.fromRGB(42, 46, 58))
-local ZoneFSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 30), UDim2.new(0.34, 0, 0, 146), "Zone FS: OFF", Color3.fromRGB(42, 46, 58))
-local ZonePSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 30), UDim2.new(0.68, 0, 0, 146), "Zone PS: OFF", Color3.fromRGB(42, 46, 58))
+local ZoneBTBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 28), UDim2.new(0, 0, 0, 136), "Zone BT: OFF", Color3.fromRGB(42, 46, 58))
+local ZoneFSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 28), UDim2.new(0.34, 0, 0, 136), "Zone FS: OFF", Color3.fromRGB(42, 46, 58))
+local ZonePSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 28), UDim2.new(0.68, 0, 0, 136), "Zone PS: OFF", Color3.fromRGB(42, 46, 58))
 
 local TrainStatsBox = Instance.new("TextLabel")
-TrainStatsBox.Size = UDim2.new(1, 0, 1, -184)
-TrainStatsBox.Position = UDim2.new(0, 0, 0, 184)
+TrainStatsBox.Size = UDim2.new(1, 0, 1, -172)
+TrainStatsBox.Position = UDim2.new(0, 0, 0, 172)
 TrainStatsBox.BackgroundColor3 = Color3.fromRGB(15, 17, 22)
-TrainStatsBox.Text = "MS: --  |  JF: --\nWeight: --  |  Next: ---\nZone: OFF"
+TrainStatsBox.Text = "MS: --  |  JF: --\nWeight: --  |  Next: ---\nZone: OFF | Quest: --"
 TrainStatsBox.TextColor3 = Color3.fromRGB(185, 192, 210)
 TrainStatsBox.Font = Enum.Font.Gotham
 TrainStatsBox.TextSize = 11
@@ -507,29 +528,12 @@ local function equipBestWeight()
     end
 end
 
-local function applyMeditation(active)
-    local char = LocalPlayer.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    local bp = LocalPlayer:FindFirstChild("Backpack")
-    if not (char and hum and hum.Health > 0) then return end
-
-    if active then
-        local tool = char:FindFirstChild("Meditate") or (bp and bp:FindFirstChild("Meditate"))
-        if tool and tool:IsA("Tool") then
-            if tool.Parent ~= char then
-                hum:EquipTool(tool)
-                task.wait(0.1)
-            end
-            pcall(function() tool:Activate() end)
-        end
-        RemoteEvent:FireServer({ "Meditation_Request", true })
-    else
-        RemoteEvent:FireServer({ "Meditation_Request", false })
-        local equipped = char:FindFirstChild("Meditate")
-        if equipped then
-            hum:UnequipTools()
-        end
-    end
+local function isInsidePart(pos, part)
+    local localPos = part.CFrame:PointToObjectSpace(pos)
+    local half = part.Size / 2
+    return math.abs(localPos.X) <= (half.X + 2)
+        and math.abs(localPos.Y) <= (half.Y + 6)
+        and math.abs(localPos.Z) <= (half.Z + 2)
 end
 
 local function enableBuiltInFlight()
@@ -574,45 +578,101 @@ local function tpTo(cf)
     end
 end
 
-local function getBestZone(shortKey, statVal)
-    local zones = zoneCache[shortKey] or {}
-    local best = nil
-    local nextZone = zones[1]
-    for i, z in ipairs(zones) do
-        if statVal >= z.req then
-            best = z
-            nextZone = zones[i + 1]
+local function applyMeditation(active)
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local bp = LocalPlayer:FindFirstChild("Backpack")
+    if not (char and hum and hum.Health > 0) then return end
+
+    if active then
+        local tool = char:FindFirstChild("Meditate") or (bp and bp:FindFirstChild("Meditate"))
+        if tool and tool:IsA("Tool") and tool.Parent ~= char then
+            hum:EquipTool(tool)
+            task.wait(0.15)
+        end
+        RemoteEvent:FireServer({ "Meditation_Request", true })
+    else
+        RemoteEvent:FireServer({ "Meditation_Request", false })
+        if char:FindFirstChild("Meditate") then
+            hum:UnequipTools()
         end
     end
-    return best, nextZone
+end
+
+local lastTalkTick = 0
+local function talkToSathopian()
+    if tick() - lastTalkTick < 3 then return end
+    lastTalkTick = tick()
+    local map = workspace:FindFirstChild("Map")
+    local qnpc = map and map:FindFirstChild("QuestNPC")
+    local sath = qnpc and qnpc:FindFirstChild("Sathopian")
+    local sathRoot = sath and (sath:FindFirstChild("HumanoidRootPart") or sath:FindFirstChildWhichIsA("BasePart"))
+    if sathRoot then
+        tpTo(sathRoot.CFrame * CFrame.new(0, 0, 4))
+        task.wait(0.25)
+    end
+    RemoteEvent:FireServer({ "QuestTalkStart" })
+    task.wait(0.25)
+    RemoteEvent:FireServer({ "QuestTalkEnd", "Sath" })
+    local msgFrame = pGui:FindFirstChild("ScreenGui") and pGui.ScreenGui:FindFirstChild("QuestMsgFrame")
+    if msgFrame then
+        msgFrame.Visible = false
+    end
 end
 
 local function claimCompletedQuests(data)
     if not (data and data.QuestData) then return 0 end
-    local ok, clientDataMod = pcall(function()
-        return require(ReplicatedStorage.Modules.ClientDataStorage_Module)
-    end)
-    if not (ok and clientDataMod and clientDataMod.DailyandWeekliQuest_INFO) then return 0 end
+    local infoTbl = ClientDataStorage.DailyandWeekliQuest_INFO
+    if not infoTbl then return 0 end
 
     local claimed = 0
-    for key, info in pairs(clientDataMod.DailyandWeekliQuest_INFO) do
-        if info.DailyQuest and data.QuestData.DailyQuest and data.QuestData.DailyQuest[key] then
-            local q = data.QuestData.DailyQuest[key]
-            if not q.Claim and (q.Progress or 0) >= (info.req or math.huge) then
-                RemoteEvent:FireServer({ "DLQ", key, "Claim" })
-                q.Claim = true
-                claimed += 1
+    for _, catTbl in pairs(infoTbl) do
+        if type(catTbl) == "table" then
+            if catTbl.DailyQuest and data.QuestData.DailyQuest then
+                for key, info in pairs(catTbl.DailyQuest) do
+                    local q = data.QuestData.DailyQuest[key]
+                    if q and not q.Claim and (q.Progress or 0) >= (info.req or math.huge) then
+                        RemoteEvent:FireServer({ "DLQ", key, "Claim" })
+                        q.Claim = true
+                        claimed += 1
+                    end
+                end
             end
-        elseif info.WeeklyQuest and data.QuestData.WeeklyQuest and data.QuestData.WeeklyQuest[key] then
-            local q = data.QuestData.WeeklyQuest[key]
-            if not q.Claim and (q.Progress or 0) >= (info.req or math.huge) then
-                RemoteEvent:FireServer({ "WLQ", key, "Claim" })
-                q.Claim = true
-                claimed += 1
+            if catTbl.WeeklyQuest and data.QuestData.WeeklyQuest then
+                for key, info in pairs(catTbl.WeeklyQuest) do
+                    local q = data.QuestData.WeeklyQuest[key]
+                    if q and not q.Claim and (q.Progress or 0) >= (info.req or math.huge) then
+                        RemoteEvent:FireServer({ "WLQ", key, "Claim" })
+                        q.Claim = true
+                        claimed += 1
+                    end
+                end
             end
         end
     end
+
+    -- Also auto-turn-in MainQuest if Done
+    local mq = data.QuestData.MainQuest
+    if mq and mq.Done then
+        task.spawn(talkToSathopian)
+    end
     return claimed
+end
+
+local function getMainQuestStatus(data)
+    local mq = data and data.QuestData and data.QuestData.MainQuest
+    if not mq then return nil, nil end
+    local qInfo = ClientDataStorage.Quest_INFO and ClientDataStorage.Quest_INFO[mq.No]
+    if not (qInfo and qInfo.Req) then return mq.No, nil end
+
+    for _, req in ipairs(qInfo.Req) do
+        for _, statName in ipairs({"FistStrength", "BodyToughness", "PsychicPower", "MovementSpeed", "JumpForce"}) do
+            if req[statName] and (data[statName] or 0) < req[statName] then
+                return mq.No, { stat = statName, req = req[statName], cur = data[statName] or 0 }
+            end
+        end
+    end
+    return mq.No, { done = true }
 end
 
 local function fireButton(btn)
@@ -757,9 +817,15 @@ BulletBtn.MouseButton1Click:Connect(function()
     BulletBtn.BackgroundColor3 = quickBullet and Color3.fromRGB(200, 120, 40) or Color3.fromRGB(42, 46, 58)
 end)
 
+MainQuestBtn.MouseButton1Click:Connect(function()
+    autoMainQuest = not autoMainQuest
+    MainQuestBtn.Text = autoMainQuest and "MainQuest: ON" or "MainQuest: OFF"
+    MainQuestBtn.BackgroundColor3 = autoMainQuest and Color3.fromRGB(46, 160, 95) or Color3.fromRGB(42, 46, 58)
+end)
+
 QuestClaimBtn.MouseButton1Click:Connect(function()
     autoQuestClaim = not autoQuestClaim
-    QuestClaimBtn.Text = autoQuestClaim and "Auto Claim Quests: ON" or "Auto Claim Quests: OFF"
+    QuestClaimBtn.Text = autoQuestClaim and "Auto Claim: ON" or "Auto Claim: OFF"
     QuestClaimBtn.BackgroundColor3 = autoQuestClaim and Color3.fromRGB(46, 160, 95) or Color3.fromRGB(42, 46, 58)
 end)
 
@@ -807,8 +873,11 @@ end
 track(LocalPlayer.CharacterAdded:Connect(function(char)
     if not ScreenGui.Parent then return end
     hookCharacter(char)
+    -- Wait for LocalScript _G.Flying + Meditate tool to initialize
+    local bp = LocalPlayer:WaitForChild("Backpack", 5)
+    if bp then bp:WaitForChild("Meditate", 5) end
     task.wait(1.2)
-    if autoRespawn and tpBackOnRespawn and lastDeathCFrame and not autoTP and not activeZoneStat then
+    if autoRespawn and tpBackOnRespawn and lastDeathCFrame and not autoTP and not activeZoneStat and not autoMainQuest then
         tpTo(lastDeathCFrame)
         lastDeathCFrame = nil
     end
@@ -865,12 +934,13 @@ task.spawn(function()
 end)
 
 -- Auto Train (MS / JF) loop
+local mqTrainMS, mqTrainJF = false, false
 task.spawn(function()
     while ScreenGui.Parent do
-        if autoMS then
+        if autoMS or mqTrainMS then
             RemoteEvent:FireServer({ "Add_MS_Request" })
         end
-        if autoJF then
+        if autoJF or mqTrainJF then
             RemoteEvent:FireServer({ "Add_JF_Request" })
         end
         task.wait(TRAIN_DELAY)
@@ -905,7 +975,7 @@ task.spawn(function()
     end
 end)
 
--- Live Stats, Gain Rates, ETA, Auto Zone + Auto Quest Claim loop
+-- Live Stats, Gain Rates, ETA, Auto Zone, Auto MainQuest + Auto Claim loop
 task.spawn(function()
     local ticks = 0
     while ScreenGui.Parent do
@@ -940,44 +1010,80 @@ task.spawn(function()
                 nextWeightETA = fmtTime(math.max(etaMS, etaJF)) .. " (" .. nextWeight.name .. ")"
             end
 
-            -- Auto Zone logic
-            local zoneStatus = "Zone: OFF"
-            if activeZoneStat then
-                local statMap = {
-                    BT = { val = bt, rate = btRate },
-                    FS = { val = fs, rate = fsRate },
-                    PS = { val = ps, rate = psRate },
-                }
-                local s = statMap[activeZoneStat]
-                local bestZ, nextZ = getBestZone(activeZoneStat, s.val)
-                if bestZ and bestZ.part and bestZ.part.Parent then
-                    local char = LocalPlayer.Character
-                    local root = char and char:FindFirstChild("HumanoidRootPart")
-                    local hum = char and char:FindFirstChildOfClass("Humanoid")
-                    if root and hum and hum.Health > 0 then
-                        if (root.Position - bestZ.part.Position).Magnitude > 12 then
-                            tpTo(CFrame.new(bestZ.part.Position + Vector3.new(0, 3, 0)))
+            -- Auto MainQuest logic
+            local mqNo, mqTask = getMainQuestStatus(data)
+            local mqStatus = mqNo and ("MainQuest #" .. tostring(mqNo)) or "MainQuest: --"
+            mqTrainMS, mqTrainJF = false, false
+            local desiredZone = activeZoneStat
+
+            if autoMainQuest and mqTask then
+                if mqTask.done then
+                    mqStatus = "MainQuest #" .. tostring(mqNo) .. " -> Turning in!"
+                    task.spawn(talkToSathopian)
+                else
+                    mqStatus = string.format("MQ #%d: %s (%s/%s)", mqNo, mqTask.stat, fmtNum(mqTask.cur), fmtNum(mqTask.req))
+                    if mqTask.stat == "MovementSpeed" then
+                        mqTrainMS = true
+                    elseif mqTask.stat == "JumpForce" then
+                        mqTrainJF = true
+                    elseif mqTask.stat == "BodyToughness" then
+                        desiredZone = "BT"
+                    elseif mqTask.stat == "FistStrength" then
+                        desiredZone = "FS"
+                    elseif mqTask.stat == "PsychicPower" then
+                        desiredZone = "PS"
+                        if not autoMed then
+                            autoMed = true
+                            MedBtn.Text = "Meditate: ON"
+                            MedBtn.BackgroundColor3 = Color3.fromRGB(130, 70, 200)
                         end
                     end
-                    local nextTxt = "MAXED"
-                    if nextZ then
-                        local rem = math.max(0, nextZ.req - s.val)
-                        local eta = rem == 0 and 0 or (s.rate > 0 and (rem / s.rate) or math.huge)
-                        nextTxt = string.format("%s (%s)", fmtNum(nextZ.req), fmtTime(eta))
-                    end
-                    zoneStatus = string.format("Zone (%s): %s\nNext Zone: %s", activeZoneStat, bestZ.name, nextTxt)
-                else
-                    zoneStatus = string.format("Zone (%s): Need %s", activeZoneStat, nextZ and fmtNum(nextZ.req) or "---")
                 end
             end
 
+            -- Keep Meditate alive if enabled (fixes death/unequip reset)
+            local char = LocalPlayer.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+
+            -- Auto Zone logic (runs for manual Zone toggle OR Auto MainQuest)
+            local zoneStatus = "Zone: OFF"
+            if desiredZone then
+                local bestZ, nextZ = getBestZone(desiredZone, data)
+                if bestZ and bestZ.part and bestZ.part.Parent then
+                    if root and hum and hum.Health > 0 and not isInsidePart(root.Position, bestZ.part) then
+                        if char:FindFirstChild("Meditate") then
+                            hum:UnequipTools()
+                            task.wait(0.05)
+                        end
+                        tpTo(CFrame.new(bestZ.part.Position + Vector3.new(0, 2, 0)))
+                    end
+                    local statRate = desiredZone == "BT" and btRate or desiredZone == "FS" and fsRate or psRate
+                    local curVal = desiredZone == "BT" and bt or desiredZone == "FS" and fs or ps
+                    local nextTxt = "MAXED"
+                    if nextZ then
+                        local rem = math.max(0, nextZ.req - curVal)
+                        local eta = rem == 0 and 0 or (statRate > 0 and (rem / statRate) or math.huge)
+                        nextTxt = nextZ.req > 0 and string.format("%s (%s)", fmtNum(nextZ.req), fmtTime(eta)) or ("MQ #" .. tostring(nextZ.mqReq))
+                    end
+                    zoneStatus = string.format("Zone (%s): %s | Next: %s", desiredZone, bestZ.name, nextTxt)
+                else
+                    zoneStatus = string.format("Zone (%s): Locked", desiredZone)
+                end
+            end
+
+            if autoMed and char and hum and hum.Health > 0 and not char:FindFirstChild("Meditate") then
+                task.spawn(applyMeditation, true)
+            end
+
             TrainStatsBox.Text = string.format(
-                "MS: %s (+%s/s) | JF: %s (+%s/s)\nWeight: Tier %d/%d | Next: %s\n%s",
+                "MS: %s (+%s/s) | JF: %s (+%s/s)\nWeight: Tier %d/%d | Next: %s\n%s\n%s",
                 fmtNum(ms), fmtNum(msRate),
                 fmtNum(jf), fmtNum(jfRate),
                 data.EquippedWeight or 0, targetTier,
                 nextWeightETA,
-                zoneStatus
+                zoneStatus,
+                mqStatus
             )
 
             -- Stats & ETA tab rows
@@ -988,8 +1094,6 @@ task.spawn(function()
             jfRow.Text = string.format("JF: %s   (+%s/s)", fmtNum(jf), fmtNum(jfRate))
             weightRow.Text = string.format("Weight: Tier %d/%d   |   Tokens: %s", data.EquippedWeight or 0, targetTier, fmtNum(data.Token or 0))
 
-            local char = LocalPlayer.Character
-            local hum = char and char:FindFirstChildOfClass("Humanoid")
             if hum and hum.MaxHealth > 0 then
                 hpRow.Text = string.format("HP: %d%% (%s / %s)", math.floor((hum.Health / hum.MaxHealth) * 100), fmtNum(hum.Health), fmtNum(hum.MaxHealth))
             else
