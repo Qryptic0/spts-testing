@@ -22,6 +22,8 @@ local quickBullet = false
 local autoHitNPC = false
 local tpToNPC = false
 local npcMaxRange = 80
+local smartBTFarm = false
+local smartFarmState = "BT" -- "BT" | "BULLY"
 local autoQuestClaim = false
 local autoMainQuest = false
 local activeZoneStat = nil -- nil | "BT" | "FS" | "PS"
@@ -182,7 +184,7 @@ local function addStroke(inst, color, thickness)
     s.Parent = inst
 end
 
-local FULL_SIZE = UDim2.new(0, 325, 0, 535)
+local FULL_SIZE = UDim2.new(0, 325, 0, 565)
 local MINI_SIZE = UDim2.new(0, 325, 0, 40)
 
 local Frame = Instance.new("Frame")
@@ -318,6 +320,7 @@ CloseBtn.MouseButton1Click:Connect(function()
     quickBullet = false
     autoHitNPC = false
     tpToNPC = false
+    smartBTFarm = false
     autoQuestClaim = false
     autoMainQuest = false
     activeZoneStat = nil
@@ -442,9 +445,11 @@ local ZoneBTBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0, 0, 
 local ZoneFSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0.34, 0, 0, 194), "Zone FS: OFF", Color3.fromRGB(42, 46, 58))
 local ZonePSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0.68, 0, 0, 194), "Zone PS: OFF", Color3.fromRGB(42, 46, 58))
 
+local SmartBTBtn = makeBtn(TrainPage, UDim2.new(1, 0, 0, 26), UDim2.new(0, 0, 0, 226), "1B BT + Bully Farm: OFF", Color3.fromRGB(42, 46, 58))
+
 local TrainStatsBox = Instance.new("TextLabel")
-TrainStatsBox.Size = UDim2.new(1, 0, 1, -228)
-TrainStatsBox.Position = UDim2.new(0, 0, 0, 228)
+TrainStatsBox.Size = UDim2.new(1, 0, 1, -260)
+TrainStatsBox.Position = UDim2.new(0, 0, 0, 260)
 TrainStatsBox.BackgroundColor3 = Color3.fromRGB(15, 17, 22)
 TrainStatsBox.Text = "MS: --  |  JF: --\nWeight: --  |  Next: ---\nZone: OFF | Quest: --"
 TrainStatsBox.TextColor3 = Color3.fromRGB(185, 192, 210)
@@ -1000,6 +1005,13 @@ ZonePSBtn.MouseButton1Click:Connect(function()
     refreshZoneButtons()
 end)
 
+SmartBTBtn.MouseButton1Click:Connect(function()
+    smartBTFarm = not smartBTFarm
+    smartFarmState = "BT"
+    SmartBTBtn.Text = smartBTFarm and "1B BT + Bully Farm: ON" or "1B BT + Bully Farm: OFF"
+    SmartBTBtn.BackgroundColor3 = smartBTFarm and Color3.fromRGB(200, 110, 45) or Color3.fromRGB(42, 46, 58)
+end)
+
 -- === CHARACTER / ANTI-IDLE HOOKS ===
 local function hookCharacter(char)
     local hum = char:WaitForChild("Humanoid", 5)
@@ -1119,8 +1131,9 @@ end
 task.spawn(function()
     local hand = "Right"
     while ScreenGui.Parent do
-        if autoHitNPC then
-            local targetRoot, dist = getNearestMonster(npcMaxRange)
+        if autoHitNPC or (smartBTFarm and smartFarmState == "BULLY") then
+            local range = (smartBTFarm and smartFarmState == "BULLY") and math.max(npcMaxRange, 180) or npcMaxRange
+            local targetRoot, dist = getNearestMonster(range)
             if targetRoot then
                 if tpToNPC and dist and dist > 20 then
                     tpTo(targetRoot.CFrame * CFrame.new(0, 12, 8))
@@ -1151,6 +1164,59 @@ task.spawn(function()
             task.wait(SKILL_DELAY)
         else
             task.wait(0.2)
+        end
+    end
+end)
+
+-- Fast 1B BT + Bully Farm loop (checks HP every 0.15s)
+local function getBullyAreaCFrame()
+    local ms = workspace:FindFirstChild("MonsterSpawns")
+    local s1 = ms and ms:FindFirstChild("1")
+    if s1 then
+        local sum, count = Vector3.zero, 0
+        for _, c in ipairs(s1:GetChildren()) do
+            if c:IsA("BasePart") then
+                sum += c.Position
+                count += 1
+            end
+        end
+        if count > 0 then
+            return CFrame.new((sum / count) + Vector3.new(0, 6, 0))
+        end
+    end
+    return CFrame.new(550, 252, 600)
+end
+
+task.spawn(function()
+    while ScreenGui.Parent do
+        if smartBTFarm then
+            local char = LocalPlayer.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+            if hum and root and hum.Health > 0 and hum.MaxHealth > 0 then
+                local hpPct = hum.Health / hum.MaxHealth
+                if smartFarmState == "BT" and hpPct <= 0.10 then
+                    smartFarmState = "BULLY"
+                    tpTo(getBullyAreaCFrame())
+                elseif smartFarmState == "BULLY" and hpPct >= 0.99 then
+                    smartFarmState = "BT"
+                end
+
+                if smartFarmState == "BT" then
+                    local gfPart = findZonePart("BodyToughness", "GreenFirePart")
+                    if gfPart and not isInsidePart(root.Position, gfPart) then
+                        tpTo(CFrame.new(gfPart.Position + Vector3.new(0, 2, 0)))
+                    end
+                elseif smartFarmState == "BULLY" then
+                    local bullyCF = getBullyAreaCFrame()
+                    if (root.Position - bullyCF.Position).Magnitude > 140 then
+                        tpTo(bullyCF)
+                    end
+                end
+            end
+            task.wait(0.15)
+        else
+            task.wait(0.3)
         end
     end
 end)
