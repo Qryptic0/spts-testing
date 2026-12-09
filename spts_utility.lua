@@ -21,6 +21,8 @@ local quickSphere = false
 local quickBullet = false
 local autoHitNPC = false
 local tpToNPC = false
+local npcRanges = { 100, 250, 500, 1000, math.huge }
+local npcRangeIdx = 2 -- default 250 studs
 local autoQuestClaim = false
 local autoMainQuest = false
 local activeZoneStat = nil -- nil | "BT" | "FS" | "PS"
@@ -386,8 +388,9 @@ local WeightBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 
 local SphereBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0, 0, 0, 68), "Quick Sphere: OFF", Color3.fromRGB(42, 46, 58))
 local BulletBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0.51, 0, 0, 68), "Quick Bullet: OFF", Color3.fromRGB(42, 46, 58))
 
-local HitNPCBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0, 0, 0, 100), "Auto Hit NPCs: OFF", Color3.fromRGB(42, 46, 58))
-local TPNPCBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0.51, 0, 0, 100), "TP to NPC: OFF", Color3.fromRGB(42, 46, 58))
+local HitNPCBtn = makeBtn(TrainPage, UDim2.new(0.42, 0, 0, 26), UDim2.new(0, 0, 0, 100), "Auto Hit: OFF", Color3.fromRGB(42, 46, 58))
+local TPNPCBtn = makeBtn(TrainPage, UDim2.new(0.26, 0, 0, 26), UDim2.new(0.44, 0, 0, 100), "TP: OFF", Color3.fromRGB(42, 46, 58))
+local RangeBtn = makeBtn(TrainPage, UDim2.new(0.28, 0, 0, 26), UDim2.new(0.72, 0, 0, 100), "Rng: 250", Color3.fromRGB(45, 48, 60))
 
 local MainQuestBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0, 0, 0, 132), "MainQuest: OFF", Color3.fromRGB(42, 46, 58))
 local QuestClaimBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0.51, 0, 0, 132), "Auto Claim: OFF", Color3.fromRGB(42, 46, 58))
@@ -871,14 +874,20 @@ end)
 
 HitNPCBtn.MouseButton1Click:Connect(function()
     autoHitNPC = not autoHitNPC
-    HitNPCBtn.Text = autoHitNPC and "Auto Hit NPCs: ON" or "Auto Hit NPCs: OFF"
+    HitNPCBtn.Text = autoHitNPC and "Auto Hit: ON" or "Auto Hit: OFF"
     HitNPCBtn.BackgroundColor3 = autoHitNPC and Color3.fromRGB(200, 75, 75) or Color3.fromRGB(42, 46, 58)
 end)
 
 TPNPCBtn.MouseButton1Click:Connect(function()
     tpToNPC = not tpToNPC
-    TPNPCBtn.Text = tpToNPC and "TP to NPC: ON" or "TP to NPC: OFF"
+    TPNPCBtn.Text = tpToNPC and "TP: ON" or "TP: OFF"
     TPNPCBtn.BackgroundColor3 = tpToNPC and Color3.fromRGB(200, 110, 45) or Color3.fromRGB(42, 46, 58)
+end)
+
+RangeBtn.MouseButton1Click:Connect(function()
+    npcRangeIdx = (npcRangeIdx % #npcRanges) + 1
+    local r = npcRanges[npcRangeIdx]
+    RangeBtn.Text = "Rng: " .. (r == math.huge and "Inf" or tostring(r))
 end)
 
 MainQuestBtn.MouseButton1Click:Connect(function()
@@ -1012,19 +1021,19 @@ task.spawn(function()
 end)
 
 -- Quick-Fire Skills + Auto Hit NPCs loop
-local function getNearestMonster()
+local function getNearestMonster(maxRange)
     local monsters = workspace:FindFirstChild("Monsters")
     local char = LocalPlayer.Character
     local myRoot = char and char:FindFirstChild("HumanoidRootPart")
     if not (monsters and myRoot) then return nil, nil end
 
-    local bestRoot, bestDist = nil, math.huge
+    local bestRoot, bestDist = nil, maxRange or math.huge
     for _, m in ipairs(monsters:GetChildren()) do
         local hum = m:FindFirstChildOfClass("Humanoid")
         local root = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart")
         if hum and hum.Health > 0 and root then
             local d = (root.Position - myRoot.Position).Magnitude
-            if d < bestDist then
+            if d <= bestDist then
                 bestDist = d
                 bestRoot = root
             end
@@ -1037,7 +1046,7 @@ task.spawn(function()
     local hand = "Right"
     while ScreenGui.Parent do
         if autoHitNPC then
-            local targetRoot, dist = getNearestMonster()
+            local targetRoot, dist = getNearestMonster(npcRanges[npcRangeIdx])
             if targetRoot then
                 if tpToNPC and dist and dist > 20 then
                     tpTo(targetRoot.CFrame * CFrame.new(0, 12, 8))
