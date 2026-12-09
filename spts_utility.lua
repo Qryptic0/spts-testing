@@ -1195,7 +1195,7 @@ task.spawn(function()
             local root = char and char:FindFirstChild("HumanoidRootPart")
             if hum and root and hum.Health > 0 and hum.MaxHealth > 0 then
                 local hpPct = hum.Health / hum.MaxHealth
-                if smartFarmState == "BT" and hpPct <= 0.10 then
+                if smartFarmState == "BT" and hpPct <= 0.15 then
                     smartFarmState = "BULLY"
                     tpTo(getBullyAreaCFrame())
                 elseif smartFarmState == "BULLY" and hpPct >= 0.99 then
