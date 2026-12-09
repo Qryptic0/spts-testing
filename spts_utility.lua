@@ -21,8 +21,7 @@ local quickSphere = false
 local quickBullet = false
 local autoHitNPC = false
 local tpToNPC = false
-local npcRanges = { 100, 250, 500, 1000, math.huge }
-local npcRangeIdx = 2 -- default 250 studs
+local npcMaxRange = 80
 local autoQuestClaim = false
 local autoMainQuest = false
 local activeZoneStat = nil -- nil | "BT" | "FS" | "PS"
@@ -183,7 +182,7 @@ local function addStroke(inst, color, thickness)
     s.Parent = inst
 end
 
-local FULL_SIZE = UDim2.new(0, 325, 0, 505)
+local FULL_SIZE = UDim2.new(0, 325, 0, 535)
 local MINI_SIZE = UDim2.new(0, 325, 0, 40)
 
 local Frame = Instance.new("Frame")
@@ -388,20 +387,64 @@ local WeightBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 
 local SphereBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0, 0, 0, 68), "Quick Sphere: OFF", Color3.fromRGB(42, 46, 58))
 local BulletBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0.51, 0, 0, 68), "Quick Bullet: OFF", Color3.fromRGB(42, 46, 58))
 
-local HitNPCBtn = makeBtn(TrainPage, UDim2.new(0.42, 0, 0, 26), UDim2.new(0, 0, 0, 100), "Auto Hit: OFF", Color3.fromRGB(42, 46, 58))
-local TPNPCBtn = makeBtn(TrainPage, UDim2.new(0.26, 0, 0, 26), UDim2.new(0.44, 0, 0, 100), "TP: OFF", Color3.fromRGB(42, 46, 58))
-local RangeBtn = makeBtn(TrainPage, UDim2.new(0.28, 0, 0, 26), UDim2.new(0.72, 0, 0, 100), "Rng: 250", Color3.fromRGB(45, 48, 60))
+local HitNPCBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0, 0, 0, 100), "Auto Hit: OFF", Color3.fromRGB(42, 46, 58))
+local TPNPCBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0.51, 0, 0, 100), "TP: OFF", Color3.fromRGB(42, 46, 58))
 
-local MainQuestBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0, 0, 0, 132), "MainQuest: OFF", Color3.fromRGB(42, 46, 58))
-local QuestClaimBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0.51, 0, 0, 132), "Auto Claim: OFF", Color3.fromRGB(42, 46, 58))
+-- NPC Range Slider (15 - 600 studs)
+local SliderWrap = Instance.new("Frame")
+SliderWrap.Size = UDim2.new(1, 0, 0, 26)
+SliderWrap.Position = UDim2.new(0, 0, 0, 130)
+SliderWrap.BackgroundColor3 = Color3.fromRGB(15, 17, 22)
+SliderWrap.BorderSizePixel = 0
+SliderWrap.Parent = TrainPage
+addCorner(SliderWrap, 6)
+addStroke(SliderWrap, Color3.fromRGB(38, 41, 52), 1)
 
-local ZoneBTBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0, 0, 0, 164), "Zone BT: OFF", Color3.fromRGB(42, 46, 58))
-local ZoneFSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0.34, 0, 0, 164), "Zone FS: OFF", Color3.fromRGB(42, 46, 58))
-local ZonePSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0.68, 0, 0, 164), "Zone PS: OFF", Color3.fromRGB(42, 46, 58))
+local SliderLbl = Instance.new("TextLabel")
+SliderLbl.Size = UDim2.new(0, 96, 1, 0)
+SliderLbl.Position = UDim2.new(0, 8, 0, 0)
+SliderLbl.BackgroundTransparency = 1
+SliderLbl.Text = "Range: 80"
+SliderLbl.TextXAlignment = Enum.TextXAlignment.Left
+SliderLbl.TextColor3 = Color3.fromRGB(200, 206, 220)
+SliderLbl.Font = Enum.Font.GothamSemibold
+SliderLbl.TextSize = 11
+SliderLbl.Parent = SliderWrap
+
+local SliderTrack = Instance.new("Frame")
+SliderTrack.Size = UDim2.new(1, -116, 0, 6)
+SliderTrack.Position = UDim2.new(0, 104, 0.5, -3)
+SliderTrack.BackgroundColor3 = Color3.fromRGB(40, 44, 56)
+SliderTrack.BorderSizePixel = 0
+SliderTrack.Parent = SliderWrap
+addCorner(SliderTrack, 3)
+
+local SliderFill = Instance.new("Frame")
+SliderFill.Size = UDim2.new((80 - 15) / (600 - 15), 0, 1, 0)
+SliderFill.BackgroundColor3 = Color3.fromRGB(200, 75, 75)
+SliderFill.BorderSizePixel = 0
+SliderFill.Parent = SliderTrack
+addCorner(SliderFill, 3)
+
+local SliderKnob = Instance.new("TextButton")
+SliderKnob.Size = UDim2.new(0, 14, 0, 14)
+SliderKnob.AnchorPoint = Vector2.new(0.5, 0.5)
+SliderKnob.Position = UDim2.new((80 - 15) / (600 - 15), 0, 0.5, 0)
+SliderKnob.BackgroundColor3 = Color3.new(1, 1, 1)
+SliderKnob.Text = ""
+SliderKnob.Parent = SliderTrack
+addCorner(SliderKnob, 7)
+
+local MainQuestBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0, 0, 0, 162), "MainQuest: OFF", Color3.fromRGB(42, 46, 58))
+local QuestClaimBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0.51, 0, 0, 162), "Auto Claim: OFF", Color3.fromRGB(42, 46, 58))
+
+local ZoneBTBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0, 0, 0, 194), "Zone BT: OFF", Color3.fromRGB(42, 46, 58))
+local ZoneFSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0.34, 0, 0, 194), "Zone FS: OFF", Color3.fromRGB(42, 46, 58))
+local ZonePSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0.68, 0, 0, 194), "Zone PS: OFF", Color3.fromRGB(42, 46, 58))
 
 local TrainStatsBox = Instance.new("TextLabel")
-TrainStatsBox.Size = UDim2.new(1, 0, 1, -198)
-TrainStatsBox.Position = UDim2.new(0, 0, 0, 198)
+TrainStatsBox.Size = UDim2.new(1, 0, 1, -228)
+TrainStatsBox.Position = UDim2.new(0, 0, 0, 228)
 TrainStatsBox.BackgroundColor3 = Color3.fromRGB(15, 17, 22)
 TrainStatsBox.Text = "MS: --  |  JF: --\nWeight: --  |  Next: ---\nZone: OFF | Quest: --"
 TrainStatsBox.TextColor3 = Color3.fromRGB(185, 192, 210)
@@ -884,11 +927,42 @@ TPNPCBtn.MouseButton1Click:Connect(function()
     TPNPCBtn.BackgroundColor3 = tpToNPC and Color3.fromRGB(200, 110, 45) or Color3.fromRGB(42, 46, 58)
 end)
 
-RangeBtn.MouseButton1Click:Connect(function()
-    npcRangeIdx = (npcRangeIdx % #npcRanges) + 1
-    local r = npcRanges[npcRangeIdx]
-    RangeBtn.Text = "Rng: " .. (r == math.huge and "Inf" or tostring(r))
+local draggingSlider = false
+local function updateSlider(inputX)
+    local rel = math.clamp((inputX - SliderTrack.AbsolutePosition.X) / math.max(1, SliderTrack.AbsoluteSize.X), 0, 1)
+    npcMaxRange = math.floor(15 + rel * (600 - 15))
+    SliderFill.Size = UDim2.new(rel, 0, 1, 0)
+    SliderKnob.Position = UDim2.new(rel, 0, 0.5, 0)
+    SliderLbl.Text = "Range: " .. tostring(npcMaxRange)
+end
+
+SliderKnob.InputBegan:Connect(function(inp)
+    if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+        draggingSlider = true
+        Frame.Draggable = false
+    end
 end)
+
+SliderTrack.InputBegan:Connect(function(inp)
+    if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+        draggingSlider = true
+        Frame.Draggable = false
+        updateSlider(inp.Position.X)
+    end
+end)
+
+track(UserInputService.InputChanged:Connect(function(inp)
+    if draggingSlider and inp.UserInputType == Enum.UserInputType.MouseMovement then
+        updateSlider(inp.Position.X)
+    end
+end))
+
+track(UserInputService.InputEnded:Connect(function(inp)
+    if draggingSlider and inp.UserInputType == Enum.UserInputType.MouseButton1 then
+        draggingSlider = false
+        Frame.Draggable = true
+    end
+end))
 
 MainQuestBtn.MouseButton1Click:Connect(function()
     autoMainQuest = not autoMainQuest
@@ -1046,7 +1120,7 @@ task.spawn(function()
     local hand = "Right"
     while ScreenGui.Parent do
         if autoHitNPC then
-            local targetRoot, dist = getNearestMonster(npcRanges[npcRangeIdx])
+            local targetRoot, dist = getNearestMonster(npcMaxRange)
             if targetRoot then
                 if tpToNPC and dist and dist > 20 then
                     tpTo(targetRoot.CFrame * CFrame.new(0, 12, 8))
