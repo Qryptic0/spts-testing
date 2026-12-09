@@ -19,6 +19,8 @@ local autoMed = false
 local autoBestWeight = false
 local quickSphere = false
 local quickBullet = false
+local autoHitNPC = false
+local tpToNPC = false
 local autoQuestClaim = false
 local autoMainQuest = false
 local activeZoneStat = nil -- nil | "BT" | "FS" | "PS"
@@ -313,6 +315,8 @@ CloseBtn.MouseButton1Click:Connect(function()
     autoRespawn = false
     quickSphere = false
     quickBullet = false
+    autoHitNPC = false
+    tpToNPC = false
     autoQuestClaim = false
     autoMainQuest = false
     activeZoneStat = nil
@@ -379,19 +383,22 @@ local JFBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 0, 0
 local MedBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0, 0, 0, 34), "Meditate: OFF", Color3.fromRGB(42, 46, 58))
 local WeightBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 0, 0, 34), "Best Weight: OFF", Color3.fromRGB(42, 46, 58))
 
-local SphereBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0, 0, 0, 68), "Quick Sphere: OFF", Color3.fromRGB(42, 46, 58))
-local BulletBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 0, 0, 68), "Quick Bullet: OFF", Color3.fromRGB(42, 46, 58))
+local SphereBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0, 0, 0, 68), "Quick Sphere: OFF", Color3.fromRGB(42, 46, 58))
+local BulletBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0.51, 0, 0, 68), "Quick Bullet: OFF", Color3.fromRGB(42, 46, 58))
 
-local MainQuestBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0, 0, 0, 102), "MainQuest: OFF", Color3.fromRGB(42, 46, 58))
-local QuestClaimBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 0, 0, 102), "Auto Claim: OFF", Color3.fromRGB(42, 46, 58))
+local HitNPCBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0, 0, 0, 100), "Auto Hit NPCs: OFF", Color3.fromRGB(42, 46, 58))
+local TPNPCBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0.51, 0, 0, 100), "TP to NPC: OFF", Color3.fromRGB(42, 46, 58))
 
-local ZoneBTBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 28), UDim2.new(0, 0, 0, 136), "Zone BT: OFF", Color3.fromRGB(42, 46, 58))
-local ZoneFSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 28), UDim2.new(0.34, 0, 0, 136), "Zone FS: OFF", Color3.fromRGB(42, 46, 58))
-local ZonePSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 28), UDim2.new(0.68, 0, 0, 136), "Zone PS: OFF", Color3.fromRGB(42, 46, 58))
+local MainQuestBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0, 0, 0, 132), "MainQuest: OFF", Color3.fromRGB(42, 46, 58))
+local QuestClaimBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0.51, 0, 0, 132), "Auto Claim: OFF", Color3.fromRGB(42, 46, 58))
+
+local ZoneBTBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0, 0, 0, 164), "Zone BT: OFF", Color3.fromRGB(42, 46, 58))
+local ZoneFSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0.34, 0, 0, 164), "Zone FS: OFF", Color3.fromRGB(42, 46, 58))
+local ZonePSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0.68, 0, 0, 164), "Zone PS: OFF", Color3.fromRGB(42, 46, 58))
 
 local TrainStatsBox = Instance.new("TextLabel")
-TrainStatsBox.Size = UDim2.new(1, 0, 1, -172)
-TrainStatsBox.Position = UDim2.new(0, 0, 0, 172)
+TrainStatsBox.Size = UDim2.new(1, 0, 1, -198)
+TrainStatsBox.Position = UDim2.new(0, 0, 0, 198)
 TrainStatsBox.BackgroundColor3 = Color3.fromRGB(15, 17, 22)
 TrainStatsBox.Text = "MS: --  |  JF: --\nWeight: --  |  Next: ---\nZone: OFF | Quest: --"
 TrainStatsBox.TextColor3 = Color3.fromRGB(185, 192, 210)
@@ -862,6 +869,18 @@ BulletBtn.MouseButton1Click:Connect(function()
     BulletBtn.BackgroundColor3 = quickBullet and Color3.fromRGB(200, 120, 40) or Color3.fromRGB(42, 46, 58)
 end)
 
+HitNPCBtn.MouseButton1Click:Connect(function()
+    autoHitNPC = not autoHitNPC
+    HitNPCBtn.Text = autoHitNPC and "Auto Hit NPCs: ON" or "Auto Hit NPCs: OFF"
+    HitNPCBtn.BackgroundColor3 = autoHitNPC and Color3.fromRGB(200, 75, 75) or Color3.fromRGB(42, 46, 58)
+end)
+
+TPNPCBtn.MouseButton1Click:Connect(function()
+    tpToNPC = not tpToNPC
+    TPNPCBtn.Text = tpToNPC and "TP to NPC: ON" or "TP to NPC: OFF"
+    TPNPCBtn.BackgroundColor3 = tpToNPC and Color3.fromRGB(200, 110, 45) or Color3.fromRGB(42, 46, 58)
+end)
+
 MainQuestBtn.MouseButton1Click:Connect(function()
     autoMainQuest = not autoMainQuest
     MainQuestBtn.Text = autoMainQuest and "MainQuest: ON" or "MainQuest: OFF"
@@ -992,11 +1011,44 @@ task.spawn(function()
     end
 end)
 
--- Quick-Fire Skills loop
+-- Quick-Fire Skills + Auto Hit NPCs loop
+local function getNearestMonster()
+    local monsters = workspace:FindFirstChild("Monsters")
+    local char = LocalPlayer.Character
+    local myRoot = char and char:FindFirstChild("HumanoidRootPart")
+    if not (monsters and myRoot) then return nil, nil end
+
+    local bestRoot, bestDist = nil, math.huge
+    for _, m in ipairs(monsters:GetChildren()) do
+        local hum = m:FindFirstChildOfClass("Humanoid")
+        local root = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart")
+        if hum and hum.Health > 0 and root then
+            local d = (root.Position - myRoot.Position).Magnitude
+            if d < bestDist then
+                bestDist = d
+                bestRoot = root
+            end
+        end
+    end
+    return bestRoot, bestDist
+end
+
 task.spawn(function()
     local hand = "Right"
     while ScreenGui.Parent do
-        if quickSphere or quickBullet then
+        if autoHitNPC then
+            local targetRoot, dist = getNearestMonster()
+            if targetRoot then
+                if tpToNPC and dist and dist > 20 then
+                    tpTo(targetRoot.CFrame * CFrame.new(0, 12, 8))
+                end
+                local pos = targetRoot.Position
+                RemoteEvent:FireServer({ "Skill_SpherePunch", pos })
+                hand = (hand == "Right") and "Left" or "Right"
+                RemoteEvent:FireServer({ "Skill_BulletPunch", hand, pos })
+            end
+            task.wait(SKILL_DELAY)
+        elseif quickSphere or quickBullet then
             local targetPos = Mouse.Hit and Mouse.Hit.Position
             if not targetPos then
                 local cam = workspace.CurrentCamera
