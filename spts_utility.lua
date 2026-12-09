@@ -662,17 +662,47 @@ end
 local function getMainQuestStatus(data)
     local mq = data and data.QuestData and data.QuestData.MainQuest
     if not mq then return nil, nil end
-    local qInfo = ClientDataStorage.Quest_INFO and ClientDataStorage.Quest_INFO[mq.No]
-    if not (qInfo and qInfo.Req) then return mq.No, nil end
+    if mq.Done then
+        return mq.No, { done = true }
+    end
 
-    for _, req in ipairs(qInfo.Req) do
-        for _, statName in ipairs({"FistStrength", "BodyToughness", "PsychicPower", "MovementSpeed", "JumpForce"}) do
-            if req[statName] and (data[statName] or 0) < req[statName] then
-                return mq.No, { stat = statName, req = req[statName], cur = data[statName] or 0 }
+    -- Read active requirements directly from visible MainQuestFrame entries
+    local sg = pGui:FindFirstChild("ScreenGui")
+    local mf = sg and sg:FindFirstChild("MainQuestFrame")
+    if mf then
+        local firstTask = nil
+        for _, d in ipairs(mf:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Name == "QuestTxt" and d.Parent and d.Parent:IsA("GuiObject") and d.Parent.Visible then
+                local pLbl = d.Parent:FindFirstChild("ProgTxt")
+                if pLbl then
+                    local qText = d.Text
+                    local curStr, reqStr = pLbl.Text:match("^%s*([^/]+)%s*/%s*([^%s]+)%s*$")
+                    local curVal = parseNum(curStr) or 0
+                    local reqVal = parseNum(reqStr) or 0
+                    if reqVal > 0 and curVal < reqVal then
+                        local stat = nil
+                        if qText:find("Body Toughness") then stat = "BodyToughness"
+                        elseif qText:find("Fist Strength") then stat = "FistStrength"
+                        elseif qText:find("Psychic Power") then stat = "PsychicPower"
+                        elseif qText:find("Movement Speed") then stat = "MovementSpeed"
+                        elseif qText:find("Jump Force") then stat = "JumpForce"
+                        end
+                        local taskInfo = { stat = stat, label = qText, cur = curVal, req = reqVal, prog = pLbl.Text }
+                        if stat then
+                            return mq.No, taskInfo
+                        elseif not firstTask then
+                            firstTask = taskInfo
+                        end
+                    end
+                end
             end
         end
+        if firstTask then
+            return mq.No, firstTask
+        end
     end
-    return mq.No, { done = true }
+
+    return mq.No, nil
 end
 
 local function fireButton(btn)
@@ -1021,7 +1051,7 @@ task.spawn(function()
                     mqStatus = "MainQuest #" .. tostring(mqNo) .. " -> Turning in!"
                     task.spawn(talkToSathopian)
                 else
-                    mqStatus = string.format("MQ #%d: %s (%s/%s)", mqNo, mqTask.stat, fmtNum(mqTask.cur), fmtNum(mqTask.req))
+                    mqStatus = string.format("MQ #%d: %s (%s/%s)", mqNo, mqTask.stat or mqTask.label or "Task", fmtNum(mqTask.cur), fmtNum(mqTask.req))
                     if mqTask.stat == "MovementSpeed" then
                         mqTrainMS = true
                     elseif mqTask.stat == "JumpForce" then
