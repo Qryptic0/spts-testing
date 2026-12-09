@@ -1,7 +1,9 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
 local VirtualUser = game:GetService("VirtualUser")
 local LocalPlayer = Players.LocalPlayer
+local Mouse = LocalPlayer:GetMouse()
 local RemoteEvent = ReplicatedStorage:WaitForChild("RemoteEvent")
 
 local waypoints = {}
@@ -14,11 +16,14 @@ local autoMS = false
 local autoJF = false
 local autoMed = false
 local autoBestWeight = false
+local quickSphere = false
+local quickBullet = false
 local minimized = false
 local lastDeathCFrame = nil
 
 local TP_DELAY = 1.5
 local TRAIN_DELAY = 0.2
+local SKILL_DELAY = 0.12
 
 local weightThresholds = {
     { tier = 1, name = "100 LB",   req = 100 },
@@ -119,12 +124,12 @@ local function addStroke(inst, color, thickness)
     s.Parent = inst
 end
 
-local FULL_SIZE = UDim2.new(0, 315, 0, 455)
+local FULL_SIZE = UDim2.new(0, 315, 0, 470)
 local MINI_SIZE = UDim2.new(0, 315, 0, 40)
 
 local Frame = Instance.new("Frame")
 Frame.Size = FULL_SIZE
-Frame.Position = UDim2.new(0, 24, 0.5, -227)
+Frame.Position = UDim2.new(0, 24, 0.5, -235)
 Frame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 Frame.BorderSizePixel = 0
 Frame.ClipsDescendants = true
@@ -133,6 +138,14 @@ Frame.Draggable = true
 Frame.Parent = ScreenGui
 addCorner(Frame, 12)
 addStroke(Frame, Color3.fromRGB(50, 54, 68), 1)
+
+-- RightShift hides/shows the menu completely while keeping everything running
+track(UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == Enum.KeyCode.RightShift then
+        Frame.Visible = not Frame.Visible
+    end
+end))
 
 -- Header
 local Header = Instance.new("Frame")
@@ -146,7 +159,7 @@ local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, -80, 1, 0)
 Title.Position = UDim2.new(0, 14, 0, 0)
 Title.BackgroundTransparency = 1
-Title.Text = "SPTS Utility (Testing)"
+Title.Text = "SPTS Utility [RShift]"
 Title.TextXAlignment = Enum.TextXAlignment.Left
 Title.TextColor3 = Color3.fromRGB(235, 238, 245)
 Title.Font = Enum.Font.GothamBold
@@ -199,7 +212,7 @@ local function makeTabBtn(text, idx)
 end
 
 local WPTabBtn = makeTabBtn("Waypoints", 1)
-local TrainTabBtn = makeTabBtn("Training", 2)
+local TrainTabBtn = makeTabBtn("Train / Skills", 2)
 local StatsTabBtn = makeTabBtn("Stats & ETA", 3)
 
 local function makePage()
@@ -243,6 +256,8 @@ CloseBtn.MouseButton1Click:Connect(function()
     autoMed = false
     autoBestWeight = false
     autoRespawn = false
+    quickSphere = false
+    quickBullet = false
     for _, c in ipairs(connections) do
         pcall(function() c:Disconnect() end)
     end
@@ -300,15 +315,18 @@ Layout.Padding = UDim.new(0, 6)
 Layout.SortOrder = Enum.SortOrder.LayoutOrder
 Layout.Parent = List
 
--- === TRAINING PAGE ===
-local MSBtn = makeBtn(TrainPage, UDim2.new(1, 0, 0, 34), UDim2.new(0, 0, 0, 0), "Auto Move Speed (Add_MS): OFF", Color3.fromRGB(42, 46, 58))
-local JFBtn = makeBtn(TrainPage, UDim2.new(1, 0, 0, 34), UDim2.new(0, 0, 0, 40), "Auto Jump Force (Add_JF): OFF", Color3.fromRGB(42, 46, 58))
-local MedBtn = makeBtn(TrainPage, UDim2.new(1, 0, 0, 34), UDim2.new(0, 0, 0, 80), "Auto Meditation (Psychic): OFF", Color3.fromRGB(42, 46, 58))
-local WeightBtn = makeBtn(TrainPage, UDim2.new(1, 0, 0, 34), UDim2.new(0, 0, 0, 120), "Auto Best Weight: OFF", Color3.fromRGB(42, 46, 58))
+-- === TRAINING & SKILLS PAGE ===
+local MSBtn = makeBtn(TrainPage, UDim2.new(1, 0, 0, 32), UDim2.new(0, 0, 0, 0), "Auto Move Speed (Add_MS): OFF", Color3.fromRGB(42, 46, 58))
+local JFBtn = makeBtn(TrainPage, UDim2.new(1, 0, 0, 32), UDim2.new(0, 0, 0, 38), "Auto Jump Force (Add_JF): OFF", Color3.fromRGB(42, 46, 58))
+local MedBtn = makeBtn(TrainPage, UDim2.new(1, 0, 0, 32), UDim2.new(0, 0, 0, 76), "Auto Meditation (Psychic): OFF", Color3.fromRGB(42, 46, 58))
+local WeightBtn = makeBtn(TrainPage, UDim2.new(1, 0, 0, 32), UDim2.new(0, 0, 0, 114), "Auto Best Weight: OFF", Color3.fromRGB(42, 46, 58))
+
+local SphereBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 32), UDim2.new(0, 0, 0, 154), "Quick Sphere: OFF", Color3.fromRGB(42, 46, 58))
+local BulletBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 32), UDim2.new(0.51, 0, 0, 154), "Quick Bullet: OFF", Color3.fromRGB(42, 46, 58))
 
 local TrainStatsBox = Instance.new("TextLabel")
 TrainStatsBox.Size = UDim2.new(1, 0, 0, 74)
-TrainStatsBox.Position = UDim2.new(0, 0, 0, 162)
+TrainStatsBox.Position = UDim2.new(0, 0, 0, 194)
 TrainStatsBox.BackgroundColor3 = Color3.fromRGB(15, 17, 22)
 TrainStatsBox.Text = "MS: --  |  JF: --\nEquipped: Tier --  |  Target: Tier --\nNext Weight ETA: ---"
 TrainStatsBox.TextColor3 = Color3.fromRGB(185, 192, 210)
@@ -442,6 +460,31 @@ local function equipBestWeight()
     local hasWeightObj = char:FindFirstChild("SPTS_Weight") ~= nil
     if (data.EquippedWeight or 0) ~= bestTier or (bestTier > 0 and not hasWeightObj) then
         RemoteEvent:FireServer({ "EquipWeight_Request", bestTier })
+    end
+end
+
+local function applyMeditation(active)
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local bp = LocalPlayer:FindFirstChild("Backpack")
+    if not (char and hum and hum.Health > 0) then return end
+
+    if active then
+        local tool = char:FindFirstChild("Meditate") or (bp and bp:FindFirstChild("Meditate"))
+        if tool and tool:IsA("Tool") then
+            if tool.Parent ~= char then
+                hum:EquipTool(tool)
+                task.wait(0.1)
+            end
+            pcall(function() tool:Activate() end)
+        end
+        RemoteEvent:FireServer({ "Meditation_Request", true })
+    else
+        RemoteEvent:FireServer({ "Meditation_Request", false })
+        local equipped = char:FindFirstChild("Meditate")
+        if equipped then
+            hum:UnequipTools()
+        end
     end
 end
 
@@ -605,7 +648,7 @@ MedBtn.MouseButton1Click:Connect(function()
     autoMed = not autoMed
     MedBtn.Text = autoMed and "Auto Meditation (Psychic): ON" or "Auto Meditation (Psychic): OFF"
     MedBtn.BackgroundColor3 = autoMed and Color3.fromRGB(130, 70, 200) or Color3.fromRGB(42, 46, 58)
-    RemoteEvent:FireServer({ "Meditation_Request", autoMed })
+    task.spawn(applyMeditation, autoMed)
 end)
 
 WeightBtn.MouseButton1Click:Connect(function()
@@ -615,6 +658,18 @@ WeightBtn.MouseButton1Click:Connect(function()
     if autoBestWeight then
         task.spawn(equipBestWeight)
     end
+end)
+
+SphereBtn.MouseButton1Click:Connect(function()
+    quickSphere = not quickSphere
+    SphereBtn.Text = quickSphere and "Quick Sphere: ON" or "Quick Sphere: OFF"
+    SphereBtn.BackgroundColor3 = quickSphere and Color3.fromRGB(200, 120, 40) or Color3.fromRGB(42, 46, 58)
+end)
+
+BulletBtn.MouseButton1Click:Connect(function()
+    quickBullet = not quickBullet
+    BulletBtn.Text = quickBullet and "Quick Bullet: ON" or "Quick Bullet: OFF"
+    BulletBtn.BackgroundColor3 = quickBullet and Color3.fromRGB(200, 120, 40) or Color3.fromRGB(42, 46, 58)
 end)
 
 -- === CHARACTER / ANTI-IDLE HOOKS ===
@@ -646,7 +701,7 @@ track(LocalPlayer.CharacterAdded:Connect(function(char)
         equipBestWeight()
     end
     if autoMed then
-        RemoteEvent:FireServer({ "Meditation_Request", true })
+        applyMeditation(true)
     end
 end))
 
@@ -704,6 +759,34 @@ task.spawn(function()
             RemoteEvent:FireServer({ "Add_JF_Request" })
         end
         task.wait(TRAIN_DELAY)
+    end
+end)
+
+-- Quick-Fire Skills loop
+task.spawn(function()
+    local hand = "Right"
+    while ScreenGui.Parent do
+        if quickSphere or quickBullet then
+            local targetPos = Mouse.Hit and Mouse.Hit.Position
+            if not targetPos then
+                local cam = workspace.CurrentCamera
+                if cam then
+                    targetPos = cam.CFrame.Position + cam.CFrame.LookVector * 200
+                end
+            end
+            if targetPos then
+                if quickSphere then
+                    RemoteEvent:FireServer({ "Skill_SpherePunch", targetPos })
+                end
+                if quickBullet then
+                    hand = (hand == "Right") and "Left" or "Right"
+                    RemoteEvent:FireServer({ "Skill_BulletPunch", hand, targetPos })
+                end
+            end
+            task.wait(SKILL_DELAY)
+        else
+            task.wait(0.2)
+        end
     end
 end)
 
