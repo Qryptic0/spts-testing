@@ -18,6 +18,8 @@ local autoMed = false
 local autoBestWeight = false
 local quickSphere = false
 local quickBullet = false
+local autoQuestClaim = false
+local activeZoneStat = nil -- nil | "BT" | "FS" | "PS"
 local minimized = false
 local lastDeathCFrame = nil
 
@@ -38,6 +40,7 @@ local weightThresholds = {
 }
 
 local suffixes = {
+    {"Oc", 1e27}, {"Sp", 1e24}, {"Sx", 1e21},
     {"Qi", 1e18}, {"Qa", 1e15}, {"T", 1e12},
     {"B",  1e9},  {"M",  1e6},  {"K", 1e3},
 }
@@ -74,6 +77,38 @@ local function fmtTime(secs)
     if secs > 60 then return string.format("%.1fm", secs / 60) end
     return string.format("%.0fs", secs)
 end
+
+-- Load training zones from Workspace.Map.Training_WarnBbGuis
+local zoneFolderMap = { BT = "BodyToughness", FS = "FistStrength", PS = "PsychicPower" }
+local zoneCache = { BT = {}, FS = {}, PS = {} }
+
+local function loadZones()
+    local map = workspace:FindFirstChild("Map")
+    local warnFolder = map and map:FindFirstChild("Training_WarnBbGuis")
+    if not warnFolder then return end
+
+    for shortKey, folderName in pairs(zoneFolderMap) do
+        local list = {}
+        local folder = warnFolder:FindFirstChild(folderName)
+        if folder then
+            for _, part in ipairs(folder:GetChildren()) do
+                if part:IsA("BasePart") then
+                    local lbl = part:FindFirstChildWhichIsA("TextLabel", true)
+                    local raw = lbl and lbl.Text:match("Require%s*:%s*([%d%.]+%a*)%+")
+                    local req = parseNum(raw) or 0
+                    table.insert(list, {
+                        name = part.Name,
+                        part = part,
+                        req = req,
+                    })
+                end
+            end
+            table.sort(list, function(a, b) return a.req < b.req end)
+        end
+        zoneCache[shortKey] = list
+    end
+end
+loadZones()
 
 -- Rolling 30s rate tracker
 local statSamples = { BT = {}, FS = {}, PS = {}, MS = {}, JF = {} }
@@ -124,12 +159,12 @@ local function addStroke(inst, color, thickness)
     s.Parent = inst
 end
 
-local FULL_SIZE = UDim2.new(0, 315, 0, 470)
-local MINI_SIZE = UDim2.new(0, 315, 0, 40)
+local FULL_SIZE = UDim2.new(0, 320, 0, 490)
+local MINI_SIZE = UDim2.new(0, 320, 0, 40)
 
 local Frame = Instance.new("Frame")
 Frame.Size = FULL_SIZE
-Frame.Position = UDim2.new(0, 24, 0.5, -235)
+Frame.Position = UDim2.new(0, 24, 0.5, -245)
 Frame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 Frame.BorderSizePixel = 0
 Frame.ClipsDescendants = true
@@ -212,7 +247,7 @@ local function makeTabBtn(text, idx)
 end
 
 local WPTabBtn = makeTabBtn("Waypoints", 1)
-local TrainTabBtn = makeTabBtn("Train / Skills", 2)
+local TrainTabBtn = makeTabBtn("Train / Zone", 2)
 local StatsTabBtn = makeTabBtn("Stats & ETA", 3)
 
 local function makePage()
@@ -230,7 +265,7 @@ WPPage.Visible = true
 local TrainPage = makePage()
 local StatsPage = makePage()
 
-local function selectTab(activeBtn, activePage)
+local function selectTab(activeBtn)
     for _, pair in ipairs({{WPTabBtn, WPPage}, {TrainTabBtn, TrainPage}, {StatsTabBtn, StatsPage}}) do
         local isSel = pair[1] == activeBtn
         pair[2].Visible = isSel
@@ -239,9 +274,9 @@ local function selectTab(activeBtn, activePage)
     end
 end
 
-WPTabBtn.MouseButton1Click:Connect(function() selectTab(WPTabBtn, WPPage) end)
-TrainTabBtn.MouseButton1Click:Connect(function() selectTab(TrainTabBtn, TrainPage) end)
-StatsTabBtn.MouseButton1Click:Connect(function() selectTab(StatsTabBtn, StatsPage) end)
+WPTabBtn.MouseButton1Click:Connect(function() selectTab(WPTabBtn) end)
+TrainTabBtn.MouseButton1Click:Connect(function() selectTab(TrainTabBtn) end)
+StatsTabBtn.MouseButton1Click:Connect(function() selectTab(StatsTabBtn) end)
 
 MinBtn.MouseButton1Click:Connect(function()
     minimized = not minimized
@@ -258,6 +293,8 @@ CloseBtn.MouseButton1Click:Connect(function()
     autoRespawn = false
     quickSphere = false
     quickBullet = false
+    autoQuestClaim = false
+    activeZoneStat = nil
     for _, c in ipairs(connections) do
         pcall(function() c:Disconnect() end)
     end
@@ -315,23 +352,30 @@ Layout.Padding = UDim.new(0, 6)
 Layout.SortOrder = Enum.SortOrder.LayoutOrder
 Layout.Parent = List
 
--- === TRAINING & SKILLS PAGE ===
-local MSBtn = makeBtn(TrainPage, UDim2.new(1, 0, 0, 32), UDim2.new(0, 0, 0, 0), "Auto Move Speed (Add_MS): OFF", Color3.fromRGB(42, 46, 58))
-local JFBtn = makeBtn(TrainPage, UDim2.new(1, 0, 0, 32), UDim2.new(0, 0, 0, 38), "Auto Jump Force (Add_JF): OFF", Color3.fromRGB(42, 46, 58))
-local MedBtn = makeBtn(TrainPage, UDim2.new(1, 0, 0, 32), UDim2.new(0, 0, 0, 76), "Auto Meditation (Psychic): OFF", Color3.fromRGB(42, 46, 58))
-local WeightBtn = makeBtn(TrainPage, UDim2.new(1, 0, 0, 32), UDim2.new(0, 0, 0, 114), "Auto Best Weight: OFF", Color3.fromRGB(42, 46, 58))
+-- === TRAIN / ZONE PAGE ===
+local MSBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 30), UDim2.new(0, 0, 0, 0), "Auto MS: OFF", Color3.fromRGB(42, 46, 58))
+local JFBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 30), UDim2.new(0.51, 0, 0, 0), "Auto JF: OFF", Color3.fromRGB(42, 46, 58))
+local MedBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 30), UDim2.new(0, 0, 0, 36), "Meditate: OFF", Color3.fromRGB(42, 46, 58))
+local WeightBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 30), UDim2.new(0.51, 0, 0, 36), "Best Weight: OFF", Color3.fromRGB(42, 46, 58))
 
-local SphereBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 32), UDim2.new(0, 0, 0, 154), "Quick Sphere: OFF", Color3.fromRGB(42, 46, 58))
-local BulletBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 32), UDim2.new(0.51, 0, 0, 154), "Quick Bullet: OFF", Color3.fromRGB(42, 46, 58))
+local SphereBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 30), UDim2.new(0, 0, 0, 72), "Quick Sphere: OFF", Color3.fromRGB(42, 46, 58))
+local BulletBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 30), UDim2.new(0.51, 0, 0, 72), "Quick Bullet: OFF", Color3.fromRGB(42, 46, 58))
+
+local QuestClaimBtn = makeBtn(TrainPage, UDim2.new(1, 0, 0, 30), UDim2.new(0, 0, 0, 108), "Auto Claim Quests: OFF", Color3.fromRGB(42, 46, 58))
+
+-- Auto Zone selector row
+local ZoneBTBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 30), UDim2.new(0, 0, 0, 146), "Zone BT: OFF", Color3.fromRGB(42, 46, 58))
+local ZoneFSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 30), UDim2.new(0.34, 0, 0, 146), "Zone FS: OFF", Color3.fromRGB(42, 46, 58))
+local ZonePSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 30), UDim2.new(0.68, 0, 0, 146), "Zone PS: OFF", Color3.fromRGB(42, 46, 58))
 
 local TrainStatsBox = Instance.new("TextLabel")
-TrainStatsBox.Size = UDim2.new(1, 0, 0, 74)
-TrainStatsBox.Position = UDim2.new(0, 0, 0, 194)
+TrainStatsBox.Size = UDim2.new(1, 0, 1, -184)
+TrainStatsBox.Position = UDim2.new(0, 0, 0, 184)
 TrainStatsBox.BackgroundColor3 = Color3.fromRGB(15, 17, 22)
-TrainStatsBox.Text = "MS: --  |  JF: --\nEquipped: Tier --  |  Target: Tier --\nNext Weight ETA: ---"
+TrainStatsBox.Text = "MS: --  |  JF: --\nWeight: --  |  Next: ---\nZone: OFF"
 TrainStatsBox.TextColor3 = Color3.fromRGB(185, 192, 210)
 TrainStatsBox.Font = Enum.Font.Gotham
-TrainStatsBox.TextSize = 12
+TrainStatsBox.TextSize = 11
 TrainStatsBox.Parent = TrainPage
 addCorner(TrainStatsBox, 8)
 addStroke(TrainStatsBox, Color3.fromRGB(38, 41, 52), 1)
@@ -530,6 +574,47 @@ local function tpTo(cf)
     end
 end
 
+local function getBestZone(shortKey, statVal)
+    local zones = zoneCache[shortKey] or {}
+    local best = nil
+    local nextZone = zones[1]
+    for i, z in ipairs(zones) do
+        if statVal >= z.req then
+            best = z
+            nextZone = zones[i + 1]
+        end
+    end
+    return best, nextZone
+end
+
+local function claimCompletedQuests(data)
+    if not (data and data.QuestData) then return 0 end
+    local ok, clientDataMod = pcall(function()
+        return require(ReplicatedStorage.Modules.ClientDataStorage_Module)
+    end)
+    if not (ok and clientDataMod and clientDataMod.DailyandWeekliQuest_INFO) then return 0 end
+
+    local claimed = 0
+    for key, info in pairs(clientDataMod.DailyandWeekliQuest_INFO) do
+        if info.DailyQuest and data.QuestData.DailyQuest and data.QuestData.DailyQuest[key] then
+            local q = data.QuestData.DailyQuest[key]
+            if not q.Claim and (q.Progress or 0) >= (info.req or math.huge) then
+                RemoteEvent:FireServer({ "DLQ", key, "Claim" })
+                q.Claim = true
+                claimed += 1
+            end
+        elseif info.WeeklyQuest and data.QuestData.WeeklyQuest and data.QuestData.WeeklyQuest[key] then
+            local q = data.QuestData.WeeklyQuest[key]
+            if not q.Claim and (q.Progress or 0) >= (info.req or math.huge) then
+                RemoteEvent:FireServer({ "WLQ", key, "Claim" })
+                q.Claim = true
+                claimed += 1
+            end
+        end
+    end
+    return claimed
+end
+
 local function fireButton(btn)
     for _, sigName in ipairs({"MouseButton1Click", "Activated"}) do
         local ok, conns = pcall(getconnections, btn[sigName])
@@ -634,26 +719,26 @@ end)
 
 MSBtn.MouseButton1Click:Connect(function()
     autoMS = not autoMS
-    MSBtn.Text = autoMS and "Auto Move Speed (Add_MS): ON" or "Auto Move Speed (Add_MS): OFF"
+    MSBtn.Text = autoMS and "Auto MS: ON" or "Auto MS: OFF"
     MSBtn.BackgroundColor3 = autoMS and Color3.fromRGB(46, 160, 95) or Color3.fromRGB(42, 46, 58)
 end)
 
 JFBtn.MouseButton1Click:Connect(function()
     autoJF = not autoJF
-    JFBtn.Text = autoJF and "Auto Jump Force (Add_JF): ON" or "Auto Jump Force (Add_JF): OFF"
+    JFBtn.Text = autoJF and "Auto JF: ON" or "Auto JF: OFF"
     JFBtn.BackgroundColor3 = autoJF and Color3.fromRGB(46, 160, 95) or Color3.fromRGB(42, 46, 58)
 end)
 
 MedBtn.MouseButton1Click:Connect(function()
     autoMed = not autoMed
-    MedBtn.Text = autoMed and "Auto Meditation (Psychic): ON" or "Auto Meditation (Psychic): OFF"
+    MedBtn.Text = autoMed and "Meditate: ON" or "Meditate: OFF"
     MedBtn.BackgroundColor3 = autoMed and Color3.fromRGB(130, 70, 200) or Color3.fromRGB(42, 46, 58)
     task.spawn(applyMeditation, autoMed)
 end)
 
 WeightBtn.MouseButton1Click:Connect(function()
     autoBestWeight = not autoBestWeight
-    WeightBtn.Text = autoBestWeight and "Auto Best Weight: ON" or "Auto Best Weight: OFF"
+    WeightBtn.Text = autoBestWeight and "Best Weight: ON" or "Best Weight: OFF"
     WeightBtn.BackgroundColor3 = autoBestWeight and Color3.fromRGB(56, 120, 220) or Color3.fromRGB(42, 46, 58)
     if autoBestWeight then
         task.spawn(equipBestWeight)
@@ -670,6 +755,36 @@ BulletBtn.MouseButton1Click:Connect(function()
     quickBullet = not quickBullet
     BulletBtn.Text = quickBullet and "Quick Bullet: ON" or "Quick Bullet: OFF"
     BulletBtn.BackgroundColor3 = quickBullet and Color3.fromRGB(200, 120, 40) or Color3.fromRGB(42, 46, 58)
+end)
+
+QuestClaimBtn.MouseButton1Click:Connect(function()
+    autoQuestClaim = not autoQuestClaim
+    QuestClaimBtn.Text = autoQuestClaim and "Auto Claim Quests: ON" or "Auto Claim Quests: OFF"
+    QuestClaimBtn.BackgroundColor3 = autoQuestClaim and Color3.fromRGB(46, 160, 95) or Color3.fromRGB(42, 46, 58)
+end)
+
+local function refreshZoneButtons()
+    ZoneBTBtn.Text = activeZoneStat == "BT" and "Zone BT: ON" or "Zone BT: OFF"
+    ZoneBTBtn.BackgroundColor3 = activeZoneStat == "BT" and Color3.fromRGB(200, 110, 45) or Color3.fromRGB(42, 46, 58)
+    ZoneFSBtn.Text = activeZoneStat == "FS" and "Zone FS: ON" or "Zone FS: OFF"
+    ZoneFSBtn.BackgroundColor3 = activeZoneStat == "FS" and Color3.fromRGB(56, 120, 220) or Color3.fromRGB(42, 46, 58)
+    ZonePSBtn.Text = activeZoneStat == "PS" and "Zone PS: ON" or "Zone PS: OFF"
+    ZonePSBtn.BackgroundColor3 = activeZoneStat == "PS" and Color3.fromRGB(130, 70, 200) or Color3.fromRGB(42, 46, 58)
+end
+
+ZoneBTBtn.MouseButton1Click:Connect(function()
+    activeZoneStat = (activeZoneStat == "BT") and nil or "BT"
+    refreshZoneButtons()
+end)
+
+ZoneFSBtn.MouseButton1Click:Connect(function()
+    activeZoneStat = (activeZoneStat == "FS") and nil or "FS"
+    refreshZoneButtons()
+end)
+
+ZonePSBtn.MouseButton1Click:Connect(function()
+    activeZoneStat = (activeZoneStat == "PS") and nil or "PS"
+    refreshZoneButtons()
 end)
 
 -- === CHARACTER / ANTI-IDLE HOOKS ===
@@ -693,7 +808,7 @@ track(LocalPlayer.CharacterAdded:Connect(function(char)
     if not ScreenGui.Parent then return end
     hookCharacter(char)
     task.wait(1.2)
-    if autoRespawn and tpBackOnRespawn and lastDeathCFrame and not autoTP then
+    if autoRespawn and tpBackOnRespawn and lastDeathCFrame and not autoTP and not activeZoneStat then
         tpTo(lastDeathCFrame)
         lastDeathCFrame = nil
     end
@@ -790,7 +905,7 @@ task.spawn(function()
     end
 end)
 
--- Live Stats, Gain Rates, ETA Calculator + Auto Best Weight loop
+-- Live Stats, Gain Rates, ETA, Auto Zone + Auto Quest Claim loop
 task.spawn(function()
     local ticks = 0
     while ScreenGui.Parent do
@@ -816,23 +931,53 @@ task.spawn(function()
             local jfRate = getRate("JF")
 
             local targetTier, nextWeight = getTargetWeightTier(data)
-            local nextWeightETA = "---"
+            local nextWeightETA = "MAXED"
             if nextWeight then
                 local msRem = math.max(0, nextWeight.req - ms)
                 local jfRem = math.max(0, nextWeight.req - jf)
                 local etaMS = msRem == 0 and 0 or (msRate > 0 and (msRem / msRate) or math.huge)
                 local etaJF = jfRem == 0 and 0 or (jfRate > 0 and (jfRem / jfRate) or math.huge)
                 nextWeightETA = fmtTime(math.max(etaMS, etaJF)) .. " (" .. nextWeight.name .. ")"
-            else
-                nextWeightETA = "MAXED"
+            end
+
+            -- Auto Zone logic
+            local zoneStatus = "Zone: OFF"
+            if activeZoneStat then
+                local statMap = {
+                    BT = { val = bt, rate = btRate },
+                    FS = { val = fs, rate = fsRate },
+                    PS = { val = ps, rate = psRate },
+                }
+                local s = statMap[activeZoneStat]
+                local bestZ, nextZ = getBestZone(activeZoneStat, s.val)
+                if bestZ and bestZ.part and bestZ.part.Parent then
+                    local char = LocalPlayer.Character
+                    local root = char and char:FindFirstChild("HumanoidRootPart")
+                    local hum = char and char:FindFirstChildOfClass("Humanoid")
+                    if root and hum and hum.Health > 0 then
+                        if (root.Position - bestZ.part.Position).Magnitude > 12 then
+                            tpTo(CFrame.new(bestZ.part.Position + Vector3.new(0, 3, 0)))
+                        end
+                    end
+                    local nextTxt = "MAXED"
+                    if nextZ then
+                        local rem = math.max(0, nextZ.req - s.val)
+                        local eta = rem == 0 and 0 or (s.rate > 0 and (rem / s.rate) or math.huge)
+                        nextTxt = string.format("%s (%s)", fmtNum(nextZ.req), fmtTime(eta))
+                    end
+                    zoneStatus = string.format("Zone (%s): %s\nNext Zone: %s", activeZoneStat, bestZ.name, nextTxt)
+                else
+                    zoneStatus = string.format("Zone (%s): Need %s", activeZoneStat, nextZ and fmtNum(nextZ.req) or "---")
+                end
             end
 
             TrainStatsBox.Text = string.format(
-                "MS: %s (+%s/s)  |  JF: %s (+%s/s)\nEquipped: Tier %d  |  Target: Tier %d\nNext Weight ETA: %s",
+                "MS: %s (+%s/s) | JF: %s (+%s/s)\nWeight: Tier %d/%d | Next: %s\n%s",
                 fmtNum(ms), fmtNum(msRate),
                 fmtNum(jf), fmtNum(jfRate),
                 data.EquippedWeight or 0, targetTier,
-                nextWeightETA
+                nextWeightETA,
+                zoneStatus
             )
 
             -- Stats & ETA tab rows
@@ -853,14 +998,14 @@ task.spawn(function()
 
             -- Goal ETA Calculator
             local statKey = statKeys[selectedStatIdx]
-            local statMap = {
+            local allStats = {
                 MS = { val = ms, rate = msRate },
                 JF = { val = jf, rate = jfRate },
                 BT = { val = bt, rate = btRate },
                 FS = { val = fs, rate = fsRate },
                 PS = { val = ps, rate = psRate },
             }
-            local cur = statMap[statKey]
+            local cur = allStats[statKey]
             local goalVal = parseNum(GoalBox.Text)
             if goalVal and goalVal > 0 then
                 local rem = math.max(0, goalVal - cur.val)
@@ -877,6 +1022,9 @@ task.spawn(function()
             ticks += 1
             if autoBestWeight and ticks % 2 == 0 then
                 equipBestWeight()
+            end
+            if autoQuestClaim and ticks % 3 == 0 then
+                claimCompletedQuests(data)
             end
         end
         task.wait(1)
