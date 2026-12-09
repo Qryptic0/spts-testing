@@ -578,18 +578,33 @@ local function tpTo(cf)
     end
 end
 
-local function applyMeditation(active)
+local function equipToolByName(toolName, activate)
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     local bp = LocalPlayer:FindFirstChild("Backpack")
+    if not (char and hum and hum.Health > 0) then return false end
+
+    local tool = char:FindFirstChild(toolName) or (bp and bp:FindFirstChild(toolName))
+    if tool and tool:IsA("Tool") then
+        if tool.Parent ~= char then
+            hum:EquipTool(tool)
+            task.wait(0.1)
+        end
+        if activate then
+            pcall(function() tool:Activate() end)
+        end
+        return true
+    end
+    return false
+end
+
+local function applyMeditation(active)
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not (char and hum and hum.Health > 0) then return end
 
     if active then
-        local tool = char:FindFirstChild("Meditate") or (bp and bp:FindFirstChild("Meditate"))
-        if tool and tool:IsA("Tool") and tool.Parent ~= char then
-            hum:EquipTool(tool)
-            task.wait(0.15)
-        end
+        equipToolByName("Meditate", false)
         RemoteEvent:FireServer({ "Meditation_Request", true })
     else
         RemoteEvent:FireServer({ "Meditation_Request", false })
@@ -1087,6 +1102,14 @@ task.spawn(function()
                             task.wait(0.05)
                         end
                         tpTo(CFrame.new(bestZ.part.Position + Vector3.new(0, 2, 0)))
+                    end
+                    -- Auto-equip matching training tool for the active zone
+                    if char and hum and hum.Health > 0 then
+                        if desiredZone == "FS" and not char:FindFirstChild("Fist Training") then
+                            task.spawn(equipToolByName, "Fist Training", true)
+                        elseif desiredZone == "PS" and not char:FindFirstChild("Meditate") then
+                            task.spawn(applyMeditation, true)
+                        end
                     end
                     local statRate = desiredZone == "BT" and btRate or desiredZone == "FS" and fsRate or psRate
                     local curVal = desiredZone == "BT" and bt or desiredZone == "FS" and fs or ps
