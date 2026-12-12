@@ -42,7 +42,6 @@ local autoQuestClaim = false
 local autoMainQuest = false
 local activeZoneStat = nil -- nil | "BT" | "FS" | "PS"
 local zoneGeneration = 0
-local minimized = false
 local lastDeathCFrame = nil
 
 local TP_DELAY = 1.5
@@ -236,7 +235,6 @@ local function addStroke(inst, color, thickness)
 end
 
 local FULL_SIZE = UDim2.new(0, 325, 0, 560)
-local MINI_SIZE = UDim2.new(0, 325, 0, 40)
 
 local Frame = Instance.new("Frame")
 Frame.Size = FULL_SIZE
@@ -290,26 +288,15 @@ do
 end
 
 local Title = Instance.new("TextLabel")
-Title.Size = UDim2.new(1, -80, 1, 0)
+Title.Size = UDim2.new(1, -50, 1, 0)
 Title.Position = UDim2.new(0, 14, 0, 0)
 Title.BackgroundTransparency = 1
-Title.Text = "SPTS Utility v2.7 [RShift]"
+Title.Text = "SPTS Utility v2.8 [RShift]"
 Title.TextXAlignment = Enum.TextXAlignment.Left
 Title.TextColor3 = Color3.fromRGB(235, 238, 245)
 Title.Font = Enum.Font.GothamBold
 Title.TextSize = 14
 Title.Parent = Header
-
-local MinBtn = Instance.new("TextButton")
-MinBtn.Size = UDim2.new(0, 26, 0, 24)
-MinBtn.Position = UDim2.new(1, -62, 0.5, -12)
-MinBtn.BackgroundColor3 = Color3.fromRGB(45, 48, 60)
-MinBtn.Text = "–"
-MinBtn.TextColor3 = Color3.fromRGB(220, 224, 235)
-MinBtn.Font = Enum.Font.GothamBold
-MinBtn.TextSize = 14
-MinBtn.Parent = Header
-addCorner(MinBtn, 6)
 
 local CloseBtn = Instance.new("TextButton")
 CloseBtn.Size = UDim2.new(0, 26, 0, 24)
@@ -377,13 +364,7 @@ WPTabBtn.MouseButton1Click:Connect(function() selectTab(WPTabBtn) end)
 TrainTabBtn.MouseButton1Click:Connect(function() selectTab(TrainTabBtn) end)
 StatsTabBtn.MouseButton1Click:Connect(function() selectTab(StatsTabBtn) end)
 
-MinBtn.MouseButton1Click:Connect(function()
-    minimized = not minimized
-    Frame.Size = minimized and MINI_SIZE or FULL_SIZE
-    MinBtn.Text = minimized and "+" or "–"
-end)
-
-CloseBtn.MouseButton1Click:Connect(function()
+CloseBtn.Activated:Connect(function()
     autoTP = false
     autoMS = false
     autoJF = false
