@@ -253,7 +253,7 @@ local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, -80, 1, 0)
 Title.Position = UDim2.new(0, 14, 0, 0)
 Title.BackgroundTransparency = 1
-Title.Text = "SPTS Utility v2.3 [RShift]"
+Title.Text = "SPTS Utility v2.4 [RShift]"
 Title.TextXAlignment = Enum.TextXAlignment.Left
 Title.TextColor3 = Color3.fromRGB(235, 238, 245)
 Title.Font = Enum.Font.GothamBold
@@ -432,7 +432,7 @@ SliderWrap.Parent = TrainPage
 addCorner(SliderWrap, 6)
 addStroke(SliderWrap, Color3.fromRGB(38, 41, 52), 1)
 
-local SliderLbl = Instance.new("TextLabel")
+local SliderLbl = Instance.new("TextButton")
 SliderLbl.Size = UDim2.new(0, 96, 1, 0)
 SliderLbl.Position = UDim2.new(0, 8, 0, 0)
 SliderLbl.BackgroundTransparency = 1
@@ -442,6 +442,20 @@ SliderLbl.TextColor3 = Color3.fromRGB(200, 206, 220)
 SliderLbl.Font = Enum.Font.GothamSemibold
 SliderLbl.TextSize = 11
 SliderLbl.Parent = SliderWrap
+
+local RangeInput = Instance.new("TextBox")
+RangeInput.Size = UDim2.new(0, 88, 0, 20)
+RangeInput.Position = UDim2.new(0, 6, 0.5, -10)
+RangeInput.BackgroundColor3 = Color3.fromRGB(28, 32, 42)
+RangeInput.Text = "80"
+RangeInput.PlaceholderText = "num / inf"
+RangeInput.TextColor3 = Color3.new(1, 1, 1)
+RangeInput.Font = Enum.Font.GothamSemibold
+RangeInput.TextSize = 11
+RangeInput.Visible = false
+RangeInput.ClearTextOnFocus = true
+RangeInput.Parent = SliderWrap
+addCorner(RangeInput, 4)
 
 local SliderTrack = Instance.new("Frame")
 SliderTrack.Size = UDim2.new(1, -116, 0, 6)
@@ -950,13 +964,56 @@ TPNPCBtn.MouseButton1Click:Connect(function()
 end)
 
 local draggingSlider = false
+local function setRangeDisplay(val)
+    npcMaxRange = val
+    if val == math.huge then
+        SliderFill.Size = UDim2.new(1, 0, 1, 0)
+        SliderKnob.Position = UDim2.new(1, 0, 0.5, 0)
+        SliderLbl.Text = "Range: Inf"
+    else
+        local rel = math.clamp((val - 15) / (600 - 15), 0, 1)
+        SliderFill.Size = UDim2.new(rel, 0, 1, 0)
+        SliderKnob.Position = UDim2.new(rel, 0, 0.5, 0)
+        SliderLbl.Text = "Range: " .. tostring(val)
+    end
+end
+
 local function updateSlider(inputX)
     local rel = math.clamp((inputX - SliderTrack.AbsolutePosition.X) / math.max(1, SliderTrack.AbsoluteSize.X), 0, 1)
-    npcMaxRange = math.floor(15 + rel * (600 - 15))
-    SliderFill.Size = UDim2.new(rel, 0, 1, 0)
-    SliderKnob.Position = UDim2.new(rel, 0, 0.5, 0)
-    SliderLbl.Text = "Range: " .. tostring(npcMaxRange)
+    if rel >= 0.99 then
+        setRangeDisplay(math.huge)
+    else
+        setRangeDisplay(math.floor(15 + rel * (600 - 15)))
+    end
 end
+
+local lastRangeClick = 0
+SliderLbl.MouseButton1Click:Connect(function()
+    local now = tick()
+    if now - lastRangeClick <= 0.45 then
+        RangeInput.Text = npcMaxRange == math.huge and "inf" or tostring(npcMaxRange)
+        RangeInput.Visible = true
+        SliderLbl.Visible = false
+        RangeInput:CaptureFocus()
+    end
+    lastRangeClick = now
+end)
+
+RangeInput.FocusLost:Connect(function(enterPressed)
+    if enterPressed then
+        local txt = string.lower((RangeInput.Text or ""):gsub("%s+", ""))
+        if txt == "inf" or txt == "infinite" or txt == "max" then
+            setRangeDisplay(math.huge)
+        else
+            local num = tonumber(txt)
+            if num and num > 0 then
+                setRangeDisplay(math.floor(num))
+            end
+        end
+    end
+    RangeInput.Visible = false
+    SliderLbl.Visible = true
+end)
 
 SliderKnob.InputBegan:Connect(function(inp)
     if inp.UserInputType == Enum.UserInputType.MouseButton1 then
