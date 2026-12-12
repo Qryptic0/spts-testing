@@ -317,9 +317,9 @@ Window.Position = UDim2.new(0.5, 0, 0.5, 0)
 Window.BackgroundColor3 = THEME.WindowBg
 Window.BackgroundTransparency = 0
 Window.BorderSizePixel = 0
-Window.ClipsDescendants = true
+Window.ClipsDescendants = false
 Window.Parent = ScreenGui
-addCorner(Window, 12)
+addCorner(Window, 10)
 addStroke(Window, THEME.Border, 1)
 
 local winGrad = Instance.new("UIGradient")
@@ -338,19 +338,31 @@ track(UserInputService.InputBegan:Connect(function(input, gp)
     end
 end))
 
--- Header Bar (drag handle + Close)
+-- Header Bar (1px inset + concentric corner + bottom mask so outer corners never poke out)
 local Header = Instance.new("Frame")
-Header.Size = UDim2.new(1, 0, 0, 44)
+Header.Size = UDim2.new(1, -2, 0, 43)
+Header.Position = UDim2.new(0, 1, 0, 1)
 Header.BackgroundColor3 = THEME.HeaderBg
 Header.BackgroundTransparency = 0
 Header.BorderSizePixel = 0
 Header.Active = true
 Header.Parent = Window
+addCorner(Header, 9)
+
+local HeaderMask = Instance.new("Frame")
+HeaderMask.Size = UDim2.new(1, 0, 0, 10)
+HeaderMask.Position = UDim2.new(0, 0, 1, -10)
+HeaderMask.BackgroundColor3 = THEME.HeaderBg
+HeaderMask.BorderSizePixel = 0
+HeaderMask.ZIndex = 1
+HeaderMask.Parent = Header
 
 local TopGlow = Instance.new("Frame")
-TopGlow.Size = UDim2.new(1, 0, 0, 1)
+TopGlow.Size = UDim2.new(1, -24, 0, 1)
+TopGlow.Position = UDim2.new(0, 12, 0, 0)
 TopGlow.BackgroundColor3 = Color3.new(1, 1, 1)
 TopGlow.BorderSizePixel = 0
+TopGlow.ZIndex = 3
 TopGlow.Parent = Header
 addGeminiGradient(TopGlow, 0)
 local topGlowTrans = NumberSequence.new({
@@ -366,6 +378,7 @@ HeaderLine.Size = UDim2.new(1, 0, 0, 1)
 HeaderLine.Position = UDim2.new(0, 0, 1, -1)
 HeaderLine.BackgroundColor3 = THEME.BorderSoft
 HeaderLine.BorderSizePixel = 0
+HeaderLine.ZIndex = 3
 HeaderLine.Parent = Header
 
 do
@@ -391,12 +404,13 @@ do
 end
 
 local BrandDot = Instance.new("Frame")
-BrandDot.Size = UDim2.new(0, 9, 0, 9)
-BrandDot.Position = UDim2.new(0, 16, 0.5, -4)
+BrandDot.Size = UDim2.new(0, 10, 0, 10)
+BrandDot.Position = UDim2.new(0, 15, 0.5, -5)
 BrandDot.BackgroundColor3 = Color3.new(1, 1, 1)
 BrandDot.BorderSizePixel = 0
+BrandDot.ZIndex = 2
 BrandDot.Parent = Header
-addCorner(BrandDot, 4)
+addCorner(BrandDot, 5)
 addGeminiGradient(BrandDot, 45)
 
 local TitleLbl = Instance.new("TextLabel")
@@ -408,6 +422,7 @@ TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
 TitleLbl.TextColor3 = THEME.TextPrimary
 TitleLbl.Font = Enum.Font.GothamBold
 TitleLbl.TextSize = 14
+TitleLbl.ZIndex = 2
 TitleLbl.Parent = Header
 
 local VersionBadge = Instance.new("TextLabel")
@@ -418,6 +433,7 @@ VersionBadge.Text = "v3.0"
 VersionBadge.TextColor3 = THEME.AccentBright
 VersionBadge.Font = Enum.Font.GothamBold
 VersionBadge.TextSize = 10
+VersionBadge.ZIndex = 2
 VersionBadge.Parent = Header
 addCorner(VersionBadge, 6)
 addStroke(VersionBadge, THEME.AccentBorder, 1)
@@ -431,6 +447,7 @@ KeybindHint.TextXAlignment = Enum.TextXAlignment.Right
 KeybindHint.TextColor3 = THEME.TextMuted
 KeybindHint.Font = Enum.Font.Gotham
 KeybindHint.TextSize = 11
+KeybindHint.ZIndex = 2
 KeybindHint.Parent = Header
 
 local CloseBtn = Instance.new("TextButton")
@@ -442,8 +459,9 @@ CloseBtn.TextColor3 = THEME.DangerText
 CloseBtn.Font = Enum.Font.GothamBold
 CloseBtn.TextSize = 15
 CloseBtn.AutoButtonColor = false
+CloseBtn.ZIndex = 2
 CloseBtn.Parent = Header
-addCorner(CloseBtn, 7)
+addCorner(CloseBtn, 6)
 addStroke(CloseBtn, THEME.Border, 1)
 
 CloseBtn.MouseEnter:Connect(function() tween(CloseBtn, { BackgroundColor3 = Color3.fromRGB(172, 44, 54), TextColor3 = Color3.new(1, 1, 1) }) end)
@@ -457,22 +475,42 @@ Body.BackgroundTransparency = 1
 Body.Parent = Window
 
 local Sidebar = Instance.new("Frame")
-Sidebar.Size = UDim2.new(0, 148, 1, 0)
+Sidebar.Size = UDim2.new(0, 147, 1, -1)
+Sidebar.Position = UDim2.new(0, 1, 0, 0)
 Sidebar.BackgroundColor3 = THEME.SidebarBg
 Sidebar.BackgroundTransparency = 0
 Sidebar.BorderSizePixel = 0
 Sidebar.Parent = Body
+addCorner(Sidebar, 9)
+
+local SideTopMask = Instance.new("Frame")
+SideTopMask.Size = UDim2.new(1, 0, 0, 10)
+SideTopMask.Position = UDim2.new(0, 0, 0, 0)
+SideTopMask.BackgroundColor3 = THEME.SidebarBg
+SideTopMask.BorderSizePixel = 0
+SideTopMask.ZIndex = 1
+SideTopMask.Parent = Sidebar
+
+local SideBRMask = Instance.new("Frame")
+SideBRMask.Size = UDim2.new(0, 10, 0, 10)
+SideBRMask.Position = UDim2.new(1, -10, 1, -10)
+SideBRMask.BackgroundColor3 = THEME.SidebarBg
+SideBRMask.BorderSizePixel = 0
+SideBRMask.ZIndex = 1
+SideBRMask.Parent = Sidebar
 
 local SideBorder = Instance.new("Frame")
 SideBorder.Size = UDim2.new(0, 1, 1, 0)
 SideBorder.Position = UDim2.new(1, -1, 0, 0)
 SideBorder.BackgroundColor3 = THEME.BorderSoft
 SideBorder.BorderSizePixel = 0
+SideBorder.ZIndex = 2
 SideBorder.Parent = Sidebar
 
 local SideList = Instance.new("Frame")
 SideList.Size = UDim2.new(1, 0, 1, -44)
 SideList.BackgroundTransparency = 1
+SideList.ZIndex = 2
 SideList.Parent = Sidebar
 addPad(SideList, 10, 10, 10, 10)
 
@@ -490,12 +528,13 @@ SideFooter.TextColor3 = THEME.TextSecondary
 SideFooter.Font = Enum.Font.GothamMedium
 SideFooter.TextSize = 10
 SideFooter.TextTruncate = Enum.TextTruncate.AtEnd
+SideFooter.ZIndex = 2
 SideFooter.Parent = Sidebar
 addCorner(SideFooter, 6)
 addStroke(SideFooter, THEME.BorderSoft, 1)
 
 local ContentArea = Instance.new("Frame")
-ContentArea.Size = UDim2.new(1, -148, 1, 0)
+ContentArea.Size = UDim2.new(1, -149, 1, -1)
 ContentArea.Position = UDim2.new(0, 148, 0, 0)
 ContentArea.BackgroundTransparency = 1
 ContentArea.Parent = Body
