@@ -85,22 +85,49 @@ local function fmtTime(secs)
     return string.format("%.0fs", secs)
 end
 
--- Build zone lists from ClientDataStorage_Module + Workspace.Map.Training_Collisions
-local zoneConfig = {
-    BT = { modKey = "BT_Training", folder = "BodyToughness", stat = "BodyToughness" },
-    FS = { modKey = "FS_Training", folder = "FistStrength",  stat = "FistStrength" },
-    PS = { modKey = "PP_Training", folder = "PsychicPower",  stat = "PsychicPower" },
-}
-
-local btFallbackReqs = {
-    Water = 100,
-    FirePart = 1e4,
-    IcePart = 1e5,
-    TornadoTouchPart = 1e6,
-    LavaPart = 1e7,
-    GreenFirePart = 1e9,
-    AcidPart = 1e11,
-    LavaPart2 = 1e13,
+-- Zone definitions (matching Workspace.Map.Training_Collisions)
+local zoneData = {
+    BT = {
+        folder = "BodyToughness",
+        stat = "BodyToughness",
+        zones = {
+            { name = "Water",            req = 100,  mqReq = 0 },
+            { name = "FirePart",         req = 1e4,  mqReq = 0 },
+            { name = "IcePart",          req = 1e5,  mqReq = 0 },
+            { name = "TornadoTouchPart", req = 1e6,  mqReq = 0 },
+            { name = "LavaPart",         req = 1e7,  mqReq = 0 },
+            { name = "GreenFirePart",    req = 1e9,  mqReq = 0 },
+            { name = "AcidPart",         req = 1e11, mqReq = 0 },
+            { name = "LavaPart2",        req = 1e13, mqReq = 0 },
+        },
+    },
+    FS = {
+        folder = "FistStrength",
+        stat = "FistStrength",
+        zones = {
+            { name = "TrainingArea_2", req = 0,    mqReq = 4 },
+            { name = "TrainingArea_3", req = 0,    mqReq = 10 },
+            { name = "TrainingArea_4", req = 1e9,  mqReq = 10 },
+            { name = "TrainingArea_5", req = 1e11, mqReq = 10 },
+            { name = "TrainingArea_6", req = 1e13, mqReq = 10 },
+        },
+    },
+    PS = {
+        folder = "PsychicPower",
+        stat = "PsychicPower",
+        zones = {
+            { name = "TrainingArea_3",  req = 1e6,    mqReq = 10 },
+            { name = "TrainingArea_4",  req = 1e9,    mqReq = 10 },
+            { name = "TrainingArea_5",  req = 1e12,   mqReq = 10 },
+            { name = "TrainingArea_6",  req = 1e15,   mqReq = 10 },
+            { name = "TrainingArea_7",  req = 1e17,   mqReq = 1 },
+            { name = "TrainingArea_8",  req = 1e19,   mqReq = 1 },
+            { name = "TrainingArea_9",  req = 1e21,   mqReq = 1 },
+            { name = "TrainingArea_10", req = 2.5e23, mqReq = 1 },
+            { name = "TrainingArea_11", req = 6e25,   mqReq = 1 },
+            { name = "TrainingArea_12", req = 1.5e28, mqReq = 1 },
+        },
+    },
 }
 
 local function findZonePart(folderName, partRef)
@@ -122,45 +149,22 @@ local function findZonePart(folderName, partRef)
     return nil
 end
 
-local function getBTZoneReq(partName)
-    local map = workspace:FindFirstChild("Map")
-    local warnFolder = map and map:FindFirstChild("Training_WarnBbGuis")
-    local btFolder = warnFolder and warnFolder:FindFirstChild("BodyToughness")
-    local warnPart = btFolder and btFolder:FindFirstChild(partName)
-    if warnPart then
-        local lbl = warnPart:FindFirstChildWhichIsA("TextLabel", true)
-        local raw = lbl and lbl.Text:match("Require%s*:%s*([%d%.]+%a*)%+")
-        local parsed = parseNum(raw)
-        if parsed then return parsed end
-    end
-    return btFallbackReqs[partName] or 0
-end
-
 local function getBestZone(shortKey, data)
-    local cfg = zoneConfig[shortKey]
-    local list = ClientDataStorage[cfg.modKey]
-    if not (cfg and list and data) then return nil, nil end
+    local cfg = zoneData[shortKey]
+    if not (cfg and data) then return nil, nil end
 
     local statVal = data[cfg.stat] or 0
     local mqNo = (data.QuestData and data.QuestData.MainQuest and data.QuestData.MainQuest.No) or 0
 
     local best = nil
     local nextZone = nil
-    for i = 1, #list do
-        local entry = list[i]
-        local req = entry.Req or {}
-        local part = findZonePart(cfg.folder, req.BeInPart)
+    for i, entry in ipairs(cfg.zones) do
+        local part = findZonePart(cfg.folder, entry.name)
         if part then
-            local statReq = req[cfg.stat]
-            if not statReq and shortKey == "BT" then
-                statReq = getBTZoneReq(part.Name)
-            end
-            statReq = statReq or 0
-            local mqReq = req.MainQuest or 0
-            if statVal >= statReq and mqNo >= mqReq then
-                best = { idx = i, name = part.Name, part = part, req = statReq, mqReq = mqReq }
+            if statVal >= entry.req and mqNo >= entry.mqReq then
+                best = { idx = i, name = entry.name, part = part, req = entry.req, mqReq = entry.mqReq }
             elseif not nextZone then
-                nextZone = { idx = i, name = part.Name, part = part, req = statReq, mqReq = mqReq }
+                nextZone = { idx = i, name = entry.name, part = part, req = entry.req, mqReq = entry.mqReq }
             end
         end
     end
@@ -251,7 +255,7 @@ local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, -80, 1, 0)
 Title.Position = UDim2.new(0, 14, 0, 0)
 Title.BackgroundTransparency = 1
-Title.Text = "SPTS Utility [RShift]"
+Title.Text = "SPTS Utility v2.1 [RShift]"
 Title.TextXAlignment = Enum.TextXAlignment.Left
 Title.TextColor3 = Color3.fromRGB(235, 238, 245)
 Title.Font = Enum.Font.GothamBold
