@@ -293,7 +293,7 @@ local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, -80, 1, 0)
 Title.Position = UDim2.new(0, 14, 0, 0)
 Title.BackgroundTransparency = 1
-Title.Text = "SPTS Utility v2.6 [RShift]"
+Title.Text = "SPTS Utility v2.7 [RShift]"
 Title.TextXAlignment = Enum.TextXAlignment.Left
 Title.TextColor3 = Color3.fromRGB(235, 238, 245)
 Title.Font = Enum.Font.GothamBold
@@ -1171,7 +1171,11 @@ end
 
 ZoneBTBtn.Activated:Connect(function()
     local prev = activeZoneStat
-    activeZoneStat = (activeZoneStat == "BT") and nil or "BT"
+    if activeZoneStat == "BT" then
+        activeZoneStat = nil
+    else
+        activeZoneStat = "BT"
+    end
     refreshZoneButtons()
     zoneGeneration += 1
     if prev and prev ~= activeZoneStat then stopActiveZoneTools(prev) end
@@ -1180,7 +1184,11 @@ end)
 
 ZoneFSBtn.Activated:Connect(function()
     local prev = activeZoneStat
-    activeZoneStat = (activeZoneStat == "FS") and nil or "FS"
+    if activeZoneStat == "FS" then
+        activeZoneStat = nil
+    else
+        activeZoneStat = "FS"
+    end
     refreshZoneButtons()
     zoneGeneration += 1
     if prev and prev ~= activeZoneStat then stopActiveZoneTools(prev) end
@@ -1189,7 +1197,11 @@ end)
 
 ZonePSBtn.Activated:Connect(function()
     local prev = activeZoneStat
-    activeZoneStat = (activeZoneStat == "PS") and nil or "PS"
+    if activeZoneStat == "PS" then
+        activeZoneStat = nil
+    else
+        activeZoneStat = "PS"
+    end
     refreshZoneButtons()
     zoneGeneration += 1
     if prev and prev ~= activeZoneStat then stopActiveZoneTools(prev) end
