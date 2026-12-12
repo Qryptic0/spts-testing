@@ -40,6 +40,15 @@ local smartBTZones = {
 local smartBTZoneIdx = 6
 local smartFarmMobs = {
     { label = "City Bully", spawnKey = "1" },
+    { label = "Gangster",   spawnKey = "2" },
+    { label = "Crusher",    spawnKey = "3" },
+    { label = "Scarface",   spawnKey = "4" },
+    { label = "The Bolt",   spawnKey = "5" },
+    { label = "Primal",     spawnKey = "6" },
+    { label = "Rogue",      spawnKey = "7" },
+    { label = "Slayer",     spawnKey = "8" },
+    { label = "Champion",   spawnKey = "9" },
+    { label = "Overlord",   spawnKey = "10" },
 }
 local smartFarmMobIdx = 1
 local smartEscapePct = 15
@@ -774,7 +783,7 @@ local function createToggle(groupObj, title, desc, defaultVal, onChanged)
 end
 
 -- === FORWARD DECLARATIONS FOR UI CALLBACKS ===
-local equipBestWeight, applyMeditation, stopActiveZoneTools
+local equipBestWeight, applyMeditation, stopActiveZoneTools, stopSoulAttackNPC
 
 -- === SIDEBAR NAVIGATION & 5 TABS ===
 addNavCategory("In-Game", 1)
@@ -1443,6 +1452,7 @@ CloseBtn.Activated:Connect(function()
     autoMainQuest = false
     activeZoneStat = nil
     pcall(clearZonePlatform)
+    pcall(stopSoulAttackNPC)
     for _, c in ipairs(connections) do
         pcall(function() c:Disconnect() end)
     end
@@ -1730,6 +1740,15 @@ local function getNearestMonster(maxRange, preferType)
 end
 
 local mqHealingWait = false
+local lastSoulTarget = nil
+local lastSoulTick = 0
+stopSoulAttackNPC = function()
+    if lastSoulTarget then
+        lastSoulTarget = nil
+        RemoteEvent:FireServer({ "Skill_SoulAttack_End" })
+    end
+end
+
 task.spawn(function()
     local hand = "Right"
     while ScreenGui.Parent do
@@ -1746,6 +1765,7 @@ task.spawn(function()
                     mqHealingWait = false
                 end
                 if mqHealingWait and myRoot then
+                    stopSoulAttackNPC()
                     if myRoot.Position.Y < 450 then
                         tpTo(CFrame.new(myRoot.Position.X, 460, myRoot.Position.Z))
                     end
@@ -1760,8 +1780,11 @@ task.spawn(function()
                 if myRoot and myRoot.Anchored then myRoot.Anchored = false end
             end
 
-            local range = (mqKillBully or (smartBTFarm and smartFarmState == "BULLY")) and math.huge or npcMaxRange
-            local preferType = mqKillBully and "1" or nil
+            local inSmartFarm = (smartBTFarm and smartFarmState == "BULLY")
+            local range = (mqKillBully or inSmartFarm) and math.huge or npcMaxRange
+            local preferType = mqKillBully and "1"
+                or (inSmartFarm and smartFarmMobs[smartFarmMobIdx].spawnKey)
+                or nil
             local targetRoot, dist = getNearestMonster(range, preferType)
             if targetRoot then
                 if (tpToNPC or mqKillBully) and dist and dist > 6 then
@@ -1771,13 +1794,33 @@ task.spawn(function()
                 RemoteEvent:FireServer({ "Skill_SpherePunch", pos })
                 hand = (hand == "Right") and "Left" or "Right"
                 RemoteEvent:FireServer({ "Skill_BulletPunch", hand, pos })
-                if myRoot and (pos - myRoot.Position).Magnitude <= 16 then
+
+                local env = getMainEnv()
+                local data = env and env._G and env._G.ClientPlrData
+                local mqNo = (data and data.QuestData and data.QuestData.MainQuest and data.QuestData.MainQuest.No) or 0
+                local pp = (data and data.PsychicPower) or 0
+                local actualDist = myRoot and (pos - myRoot.Position).Magnitude or math.huge
+                if mqNo >= 12 and actualDist <= 500 and actualDist < (pp / 10000) then
+                    local now = tick()
+                    if targetRoot ~= lastSoulTarget or (now - lastSoulTick) >= 0.55 then
+                        lastSoulTarget = targetRoot
+                        lastSoulTick = now
+                        RemoteEvent:FireServer({ "Skill_SoulAttack_NPC", targetRoot })
+                    end
+                else
+                    stopSoulAttackNPC()
+                end
+
+                if actualDist <= 16 then
                     equipToolByName("Fist Training", true)
                 end
+            else
+                stopSoulAttackNPC()
             end
             task.wait(SKILL_DELAY)
         else
             mqHealingWait = false
+            stopSoulAttackNPC()
             task.wait(0.2)
         end
     end
