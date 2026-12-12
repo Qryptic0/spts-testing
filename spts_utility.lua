@@ -355,10 +355,139 @@ Window.Parent = Root
 addCorner(Window, 12)
 addStroke(Window, THEME.Border, 1, THEME.BorderAlpha)
 
+-- Floating Dropdown Overlay (renders above ScrollingFrames without clipping)
+local DropdownBackdrop = Instance.new("TextButton")
+DropdownBackdrop.Name = "DropdownBackdrop"
+DropdownBackdrop.Size = UDim2.new(1, 0, 1, 0)
+DropdownBackdrop.BackgroundTransparency = 1
+DropdownBackdrop.Text = ""
+DropdownBackdrop.ZIndex = 20
+DropdownBackdrop.Visible = false
+DropdownBackdrop.Parent = ScreenGui
+
+local DropdownPanel = Instance.new("Frame")
+DropdownPanel.Name = "DropdownPanel"
+DropdownPanel.BackgroundColor3 = THEME.GroupBg
+DropdownPanel.BorderSizePixel = 0
+DropdownPanel.ZIndex = 21
+DropdownPanel.Visible = false
+DropdownPanel.Parent = ScreenGui
+addCorner(DropdownPanel, 8)
+addStroke(DropdownPanel, THEME.Border, 1, THEME.BorderAlpha)
+
+local DropdownScroll = Instance.new("ScrollingFrame")
+DropdownScroll.Size = UDim2.new(1, 0, 1, 0)
+DropdownScroll.BackgroundTransparency = 1
+DropdownScroll.BorderSizePixel = 0
+DropdownScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+DropdownScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+DropdownScroll.ScrollBarThickness = 3
+DropdownScroll.ScrollBarImageColor3 = THEME.ScrollBar
+DropdownScroll.ZIndex = 22
+DropdownScroll.Parent = DropdownPanel
+addPad(DropdownScroll, 5, 5, 5, 5)
+
+local DropdownLayout = Instance.new("UIListLayout")
+DropdownLayout.Padding = UDim.new(0, 2)
+DropdownLayout.SortOrder = Enum.SortOrder.LayoutOrder
+DropdownLayout.Parent = DropdownScroll
+
+local activeDropdownBtn = nil
+local function closeDropdown()
+    DropdownBackdrop.Visible = false
+    DropdownPanel.Visible = false
+    activeDropdownBtn = nil
+end
+
+DropdownBackdrop.Activated:Connect(closeDropdown)
+
+local function openDropdown(anchorBtn, options, isSelectedFn, onSelect, minWidth)
+    if activeDropdownBtn == anchorBtn and DropdownPanel.Visible then
+        closeDropdown()
+        return
+    end
+    activeDropdownBtn = anchorBtn
+
+    for _, c in ipairs(DropdownScroll:GetChildren()) do
+        if c:IsA("TextButton") then c:Destroy() end
+    end
+
+    for i, opt in ipairs(options) do
+        local labelText = type(opt) == "table" and opt.label or tostring(opt)
+        local isSel = isSelectedFn and isSelectedFn(i, opt) or false
+
+        local itemBtn = Instance.new("TextButton")
+        itemBtn.Size = UDim2.new(1, 0, 0, 28)
+        itemBtn.BackgroundColor3 = isSel and THEME.PillBg or THEME.GroupBg
+        itemBtn.BackgroundTransparency = isSel and 0.15 or 1
+        itemBtn.Text = labelText
+        itemBtn.TextXAlignment = Enum.TextXAlignment.Left
+        itemBtn.TextColor3 = isSel and THEME.TextPrimary or THEME.TextSecondary
+        itemBtn.Font = Enum.Font.BuilderSansMedium
+        itemBtn.TextSize = 12
+        itemBtn.AutoButtonColor = false
+        itemBtn.LayoutOrder = i
+        itemBtn.ZIndex = 23
+        itemBtn.Parent = DropdownScroll
+        addCorner(itemBtn, 6)
+        addPad(itemBtn, 0, 20, 0, 10)
+
+        if isSel then
+            local dot = Instance.new("Frame")
+            dot.Size = UDim2.new(0, 6, 0, 6)
+            dot.Position = UDim2.new(1, 6, 0.5, -3)
+            dot.BackgroundColor3 = THEME.ToggleOn
+            dot.BorderSizePixel = 0
+            dot.ZIndex = 24
+            dot.Parent = itemBtn
+            addCorner(dot, 3)
+        end
+
+        itemBtn.MouseEnter:Connect(function()
+            tween(itemBtn, { BackgroundColor3 = THEME.RowHover, BackgroundTransparency = 0.1, TextColor3 = THEME.TextPrimary }, 0.08)
+        end)
+        itemBtn.MouseLeave:Connect(function()
+            tween(itemBtn, {
+                BackgroundColor3 = isSel and THEME.PillBg or THEME.GroupBg,
+                BackgroundTransparency = isSel and 0.15 or 1,
+                TextColor3 = isSel and THEME.TextPrimary or THEME.TextSecondary,
+            }, 0.08)
+        end)
+        itemBtn.Activated:Connect(function()
+            closeDropdown()
+            onSelect(i, opt)
+        end)
+    end
+
+    local rowH, gap = 28, 2
+    local contentH = (#options * rowH) + (math.max(0, #options - 1) * gap) + 10
+    local menuH = math.min(contentH, 210)
+    local menuW = math.max(anchorBtn.AbsoluteSize.X, minWidth or 154)
+
+    local guiPos = ScreenGui.AbsolutePosition
+    local guiSize = ScreenGui.AbsoluteSize
+    local ax = anchorBtn.AbsolutePosition.X + anchorBtn.AbsoluteSize.X - menuW
+    local ay = anchorBtn.AbsolutePosition.Y + anchorBtn.AbsoluteSize.Y + 4
+
+    local winBottom = Root.AbsolutePosition.Y + Root.AbsoluteSize.Y - 8
+    local maxBottom = math.min(winBottom, guiPos.Y + guiSize.Y - 8)
+    if ay + menuH > maxBottom and (anchorBtn.AbsolutePosition.Y - menuH - 4) >= guiPos.Y + 4 then
+        ay = anchorBtn.AbsolutePosition.Y - menuH - 4
+    end
+    ax = math.clamp(ax, guiPos.X + 4, guiPos.X + guiSize.X - menuW - 4)
+
+    DropdownScroll.CanvasPosition = Vector2.zero
+    DropdownPanel.Size = UDim2.fromOffset(math.floor(menuW), math.floor(menuH))
+    DropdownPanel.Position = UDim2.fromOffset(math.floor(ax - guiPos.X), math.floor(ay - guiPos.Y))
+    DropdownBackdrop.Visible = true
+    DropdownPanel.Visible = true
+end
+
 -- RightShift hides/shows cleanly while keeping everything running
 track(UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.KeyCode == Enum.KeyCode.RightShift then
+        closeDropdown()
         Root.Visible = not Root.Visible
     end
 end))
@@ -375,6 +504,7 @@ do
     local draggingWin, dragStart, startPos = false, nil, nil
     Header.InputBegan:Connect(function(inp)
         if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+            closeDropdown()
             draggingWin = true
             dragStart = inp.Position
             startPos = Root.Position
@@ -535,6 +665,7 @@ local function addNavCategory(title, order)
 end
 
 local function selectTab(tabObj)
+    closeDropdown()
     activeTab = tabObj
     for _, t in ipairs(tabs) do
         local isSel = (t == tabObj)
@@ -582,6 +713,7 @@ local function createTab(name, order)
     page.Visible = false
     page.Parent = ContentArea
     addPad(page, 12, 12, 12, 12)
+    page:GetPropertyChangedSignal("CanvasPosition"):Connect(closeDropdown)
 
     local layout = Instance.new("UIListLayout")
     layout.Padding = UDim.new(0, 12)
@@ -922,7 +1054,7 @@ end)
 local btZoneRow = farmGroup.makeRowBase("BT Training Zone", "Which Body Toughness zone to farm in.", 164, 58)
 local SmartBTZoneBtn = createDropdownPill(btZoneRow, UDim2.new(0, 144, 0, 30), UDim2.new(1, -158, 0.5, -15), "1B GreenFire")
 
-local escRow = farmGroup.makeRowBase("Escape Health %", "Click to cycle preset, double-click to type %.", 144, 58)
+local escRow = farmGroup.makeRowBase("Escape Health %", "Select preset HP% or choose Custom.", 144, 58)
 local EscapePctBtn = createDropdownPill(escRow, UDim2.new(0, 124, 0, 30), UDim2.new(1, -138, 0.5, -15), "15%")
 local EscapeInput = Instance.new("TextBox")
 EscapeInput.Size = UDim2.new(0, 124, 0, 30)
@@ -1036,6 +1168,14 @@ local hpRow     = makeStatRow(154, Color3.fromRGB(240, 134, 138))
 
 local calcGroup = createGroup(pageStats, 2)
 local statKeys = {"MS", "JF", "BT", "FS", "PS", "TOK"}
+local statOptions = {
+    { key = "MS",  label = "Movement Speed (MS)" },
+    { key = "JF",  label = "Jump Force (JF)" },
+    { key = "BT",  label = "Body Toughness (BT)" },
+    { key = "FS",  label = "Fist Strength (FS)" },
+    { key = "PS",  label = "Psychic Power (PS)" },
+    { key = "TOK", label = "Tokens (TOK)" },
+}
 local selectedStatIdx = 1
 
 local statSelRow = calcGroup.makeRowBase("Target Stat", "Stat or Tokens to track in the Goal Calculator.", 152, 58)
@@ -1080,8 +1220,16 @@ CalcOutput.Text = "Progress: --\nRemaining: --\nETA: ---"
 CalcOutput.Parent = calcOutWrap
 
 StatCycleBtn.Activated:Connect(function()
-    selectedStatIdx = (selectedStatIdx % #statKeys) + 1
-    StatCycleBtn.Text = statKeys[selectedStatIdx]
+    openDropdown(
+        StatCycleBtn,
+        statOptions,
+        function(i) return i == selectedStatIdx end,
+        function(i, opt)
+            selectedStatIdx = i
+            StatCycleBtn.Text = opt.key
+        end,
+        178
+    )
 end)
 
 -- === GAME HELPERS ===
@@ -1502,32 +1650,55 @@ ZoneFSBtn.Activated:Connect(function() toggleZone("FS") end)
 ZonePSBtn.Activated:Connect(function() toggleZone("PS") end)
 
 SmartBTZoneBtn.Activated:Connect(function()
-    smartBTZoneIdx = (smartBTZoneIdx % #smartBTZones) + 1
-    SmartBTZoneBtn.Text = smartBTZones[smartBTZoneIdx].label
+    openDropdown(
+        SmartBTZoneBtn,
+        smartBTZones,
+        function(i) return i == smartBTZoneIdx end,
+        function(i, opt)
+            smartBTZoneIdx = i
+            SmartBTZoneBtn.Text = opt.label
+        end,
+        156
+    )
 end)
 
 SmartMobBtn.Activated:Connect(function()
-    smartFarmMobIdx = (smartFarmMobIdx % #smartFarmMobs) + 1
-    SmartMobBtn.Text = smartFarmMobs[smartFarmMobIdx].label
+    openDropdown(
+        SmartMobBtn,
+        smartFarmMobs,
+        function(i) return i == smartFarmMobIdx end,
+        function(i, opt)
+            smartFarmMobIdx = i
+            SmartMobBtn.Text = opt.label
+        end,
+        156
+    )
 end)
 
-local lastEscClick = 0
+local escapeMenuOptions = {}
+for _, pct in ipairs(smartEscapePresets) do
+    table.insert(escapeMenuOptions, { label = tostring(pct) .. "%", val = pct })
+end
+table.insert(escapeMenuOptions, { label = "Custom %...", custom = true })
+
 EscapePctBtn.Activated:Connect(function()
-    local now = tick()
-    if now - lastEscClick <= 0.45 then
-        EscapeInput.Text = tostring(smartEscapePct)
-        EscapeInput.Visible = true
-        EscapePctBtn.Visible = false
-        EscapeInput:CaptureFocus()
-    else
-        local curIdx = 1
-        for i, v in ipairs(smartEscapePresets) do
-            if v == smartEscapePct then curIdx = i break end
-        end
-        smartEscapePct = smartEscapePresets[(curIdx % #smartEscapePresets) + 1]
-        EscapePctBtn.Text = tostring(smartEscapePct) .. "%"
-    end
-    lastEscClick = now
+    openDropdown(
+        EscapePctBtn,
+        escapeMenuOptions,
+        function(_, opt) return not opt.custom and opt.val == smartEscapePct end,
+        function(_, opt)
+            if opt.custom then
+                EscapeInput.Text = tostring(smartEscapePct)
+                EscapeInput.Visible = true
+                EscapePctBtn.Visible = false
+                EscapeInput:CaptureFocus()
+            else
+                smartEscapePct = opt.val
+                EscapePctBtn.Text = tostring(opt.val) .. "%"
+            end
+        end,
+        138
+    )
 end)
 
 EscapeInput.FocusLost:Connect(function(enterPressed)
