@@ -170,7 +170,7 @@ local function getBestZone(shortKey, data)
 end
 
 -- Rolling 30s rate tracker
-local statSamples = { BT = {}, FS = {}, PS = {}, MS = {}, JF = {} }
+local statSamples = { BT = {}, FS = {}, PS = {}, MS = {}, JF = {}, TOK = {} }
 local function recordStat(key, val)
     local tbl = statSamples[key]
     local now = tick()
@@ -253,7 +253,7 @@ local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, -80, 1, 0)
 Title.Position = UDim2.new(0, 14, 0, 0)
 Title.BackgroundTransparency = 1
-Title.Text = "SPTS Utility v2.4 [RShift]"
+Title.Text = "SPTS Utility v2.5 [RShift]"
 Title.TextXAlignment = Enum.TextXAlignment.Left
 Title.TextColor3 = Color3.fromRGB(235, 238, 245)
 Title.Font = Enum.Font.GothamBold
@@ -554,7 +554,7 @@ CalcTitle.Font = Enum.Font.GothamBold
 CalcTitle.TextSize = 12
 CalcTitle.Parent = CalcCard
 
-local statKeys = {"MS", "JF", "BT", "FS", "PS"}
+local statKeys = {"MS", "JF", "BT", "FS", "PS", "TOK"}
 local selectedStatIdx = 1
 
 local StatCycleBtn = makeBtn(CalcCard, UDim2.new(0.32, 0, 0, 28), UDim2.new(0, 8, 0, 32), "Stat: MS", Color3.fromRGB(45, 48, 60))
@@ -1314,18 +1314,21 @@ task.spawn(function()
             local ps = data.PsychicPower or 0
             local ms = data.MovementSpeed or 0
             local jf = data.JumpForce or 0
+            local tok = data.Token or 0
 
             recordStat("BT", bt)
             recordStat("FS", fs)
             recordStat("PS", ps)
             recordStat("MS", ms)
             recordStat("JF", jf)
+            recordStat("TOK", tok)
 
             local btRate = getRate("BT")
             local fsRate = getRate("FS")
             local psRate = getRate("PS")
             local msRate = getRate("MS")
             local jfRate = getRate("JF")
+            local tokRate = getRate("TOK")
 
             local targetTier, nextWeight = getTargetWeightTier(data)
             local nextWeightETA = "MAXED"
@@ -1430,7 +1433,7 @@ task.spawn(function()
             psRow.Text = string.format("PS: %s   (+%s/s)", fmtNum(ps), fmtNum(psRate))
             msRow.Text = string.format("MS: %s   (+%s/s)", fmtNum(ms), fmtNum(msRate))
             jfRow.Text = string.format("JF: %s   (+%s/s)", fmtNum(jf), fmtNum(jfRate))
-            weightRow.Text = string.format("Weight: Tier %d/%d   |   Tokens: %s", data.EquippedWeight or 0, targetTier, fmtNum(data.Token or 0))
+            weightRow.Text = string.format("Weight: T%d/%d  |  Tokens: %s (+%s/s)", data.EquippedWeight or 0, targetTier, fmtNum(tok), fmtNum(tokRate))
 
             if hum and hum.MaxHealth > 0 then
                 hpRow.Text = string.format("HP: %d%% (%s / %s)", math.floor((hum.Health / hum.MaxHealth) * 100), fmtNum(hum.Health), fmtNum(hum.MaxHealth))
@@ -1446,6 +1449,7 @@ task.spawn(function()
                 BT = { val = bt, rate = btRate },
                 FS = { val = fs, rate = fsRate },
                 PS = { val = ps, rate = psRate },
+                TOK = { val = tok, rate = tokRate },
             }
             local cur = allStats[statKey]
             local goalVal = parseNum(GoalBox.Text)
