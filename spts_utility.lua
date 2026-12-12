@@ -291,7 +291,7 @@ local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, -50, 1, 0)
 Title.Position = UDim2.new(0, 14, 0, 0)
 Title.BackgroundTransparency = 1
-Title.Text = "SPTS Utility v2.8 [RShift]"
+Title.Text = "SPTS Utility v2.9 [RShift]"
 Title.TextXAlignment = Enum.TextXAlignment.Left
 Title.TextColor3 = Color3.fromRGB(235, 238, 245)
 Title.Font = Enum.Font.GothamBold
@@ -1122,6 +1122,8 @@ local function stopActiveZoneTools(prevZone)
         task.spawn(applyMeditation, false)
     elseif prevZone == "FS" and char:FindFirstChild("Fist Training") then
         hum:UnequipTools()
+    elseif prevZone == "BT" and char:FindFirstChild("Push Up") then
+        hum:UnequipTools()
     end
 end
 
@@ -1504,6 +1506,7 @@ task.spawn(function()
             local zoneStatus = "Zone: OFF"
             if desiredZone and not (smartBTFarm and desiredZone == "BT") then
                 local bestZ, nextZ = getBestZone(desiredZone, data)
+                local myGen = zoneGeneration
                 if bestZ and bestZ.part and bestZ.part.Parent then
                     if root and hum and hum.Health > 0 and not isInsidePart(root.Position, bestZ.part) then
                         if char:FindFirstChild("Meditate") then
@@ -1514,9 +1517,8 @@ task.spawn(function()
                         tpTo(CFrame.new(bestZ.part.Position + Vector3.new(0, 2, 0)))
                     end
                     -- Auto-equip matching training tool for the active zone
-                    local myGen = zoneGeneration
                     if char and hum and hum.Health > 0 then
-                        if desiredZone == "FS" and not char:FindFirstChild("Fist Training") then
+                        if desiredZone == "FS" then
                             task.spawn(function()
                                 if zoneGeneration == myGen then equipToolByName("Fist Training", true) end
                             end)
@@ -1536,7 +1538,25 @@ task.spawn(function()
                     end
                     zoneStatus = string.format("Zone (%s): %s | Next: %s", desiredZone, bestZ.name, nextTxt)
                 else
-                    zoneStatus = string.format("Zone (%s): Locked", desiredZone)
+                    -- No zone unlocked yet: train anywhere using starter tools (Fist Training / Push Up / Meditate)
+                    clearZonePlatform()
+                    if char and hum and hum.Health > 0 then
+                        if desiredZone == "FS" then
+                            task.spawn(function()
+                                if zoneGeneration == myGen then equipToolByName("Fist Training", true) end
+                            end)
+                        elseif desiredZone == "BT" then
+                            task.spawn(function()
+                                if zoneGeneration == myGen then equipToolByName("Push Up", true) end
+                            end)
+                        elseif desiredZone == "PS" and not char:FindFirstChild("Meditate") then
+                            task.spawn(function()
+                                if zoneGeneration == myGen then applyMeditation(true) end
+                            end)
+                        end
+                    end
+                    local nextTxt = nextZ and (nextZ.req > 0 and fmtNum(nextZ.req) or ("MQ #" .. tostring(nextZ.mqReq))) or "Unlocked"
+                    zoneStatus = string.format("Zone (%s): Starter Tool | Next: %s", desiredZone, nextTxt)
                 end
             elseif smartBTFarm then
                 zoneStatus = "Zone: " .. smartBTZones[smartBTZoneIdx].label .. " (" .. smartFarmState .. ")"
