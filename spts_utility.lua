@@ -21,6 +21,23 @@ local tpToNPC = false
 local npcMaxRange = 80
 local smartBTFarm = false
 local smartFarmState = "BT" -- "BT" | "BULLY"
+local smartBTZones = {
+    { label = "100 Water",     part = "Water" },
+    { label = "10K Fire",      part = "FirePart" },
+    { label = "100K Ice",      part = "IcePart" },
+    { label = "1M Tornado",    part = "TornadoTouchPart" },
+    { label = "10M Lava",      part = "LavaPart" },
+    { label = "1B GreenFire",  part = "GreenFirePart" },
+    { label = "100B Acid",     part = "AcidPart" },
+    { label = "10T Lava2",     part = "LavaPart2" },
+}
+local smartBTZoneIdx = 6 -- default 1B GreenFire
+local smartFarmMobs = {
+    { label = "City Bully", spawnKey = "1" },
+}
+local smartFarmMobIdx = 1
+local smartEscapePct = 15
+local smartEscapePresets = { 10, 15, 20, 25, 30, 40, 50 }
 local autoQuestClaim = false
 local autoMainQuest = false
 local activeZoneStat = nil -- nil | "BT" | "FS" | "PS"
@@ -218,17 +235,17 @@ local function addStroke(inst, color, thickness)
     s.Parent = inst
 end
 
-local FULL_SIZE = UDim2.new(0, 325, 0, 535)
+local FULL_SIZE = UDim2.new(0, 325, 0, 560)
 local MINI_SIZE = UDim2.new(0, 325, 0, 40)
 
 local Frame = Instance.new("Frame")
 Frame.Size = FULL_SIZE
-Frame.Position = UDim2.new(0, 24, 0.5, -267)
+Frame.Position = UDim2.new(0, 24, 0.5, -280)
 Frame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 Frame.BorderSizePixel = 0
 Frame.ClipsDescendants = true
 Frame.Active = true
-Frame.Draggable = true
+Frame.Draggable = false
 Frame.Parent = ScreenGui
 addCorner(Frame, 12)
 addStroke(Frame, Color3.fromRGB(50, 54, 68), 1)
@@ -241,19 +258,42 @@ track(UserInputService.InputBegan:Connect(function(input, gp)
     end
 end))
 
--- Header
+-- Header (drag window from Header only so button clicks never get swallowed)
 local Header = Instance.new("Frame")
 Header.Size = UDim2.new(1, 0, 0, 40)
 Header.BackgroundColor3 = Color3.fromRGB(26, 29, 37)
 Header.BorderSizePixel = 0
+Header.Active = true
 Header.Parent = Frame
 addCorner(Header, 12)
+
+do
+    local draggingWin, dragStart, startPos = false, nil, nil
+    Header.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+            draggingWin = true
+            dragStart = inp.Position
+            startPos = Frame.Position
+        end
+    end)
+    track(UserInputService.InputChanged:Connect(function(inp)
+        if draggingWin and inp.UserInputType == Enum.UserInputType.MouseMovement then
+            local delta = inp.Position - dragStart
+            Frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end))
+    track(UserInputService.InputEnded:Connect(function(inp)
+        if draggingWin and inp.UserInputType == Enum.UserInputType.MouseButton1 then
+            draggingWin = false
+        end
+    end))
+end
 
 local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, -80, 1, 0)
 Title.Position = UDim2.new(0, 14, 0, 0)
 Title.BackgroundTransparency = 1
-Title.Text = "SPTS Utility v2.5 [RShift]"
+Title.Text = "SPTS Utility v2.6 [RShift]"
 Title.TextXAlignment = Enum.TextXAlignment.Left
 Title.TextColor3 = Color3.fromRGB(235, 238, 245)
 Title.Font = Enum.Font.GothamBold
@@ -356,6 +396,7 @@ CloseBtn.MouseButton1Click:Connect(function()
     autoQuestClaim = false
     autoMainQuest = false
     activeZoneStat = nil
+    pcall(clearZonePlatform)
     for _, c in ipairs(connections) do
         pcall(function() c:Disconnect() end)
     end
@@ -488,11 +529,29 @@ local ZoneBTBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0, 0, 
 local ZoneFSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0.34, 0, 0, 162), "Zone FS: OFF", Color3.fromRGB(42, 46, 58))
 local ZonePSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0.68, 0, 0, 162), "Zone PS: OFF", Color3.fromRGB(42, 46, 58))
 
-local SmartBTBtn = makeBtn(TrainPage, UDim2.new(1, 0, 0, 26), UDim2.new(0, 0, 0, 194), "1B BT + Bully Farm: OFF", Color3.fromRGB(42, 46, 58))
+local SmartBTBtn = makeBtn(TrainPage, UDim2.new(0.55, 0, 0, 26), UDim2.new(0, 0, 0, 194), "BT+Mob Farm: OFF", Color3.fromRGB(42, 46, 58))
+local EscapePctBtn = makeBtn(TrainPage, UDim2.new(0.43, 0, 0, 26), UDim2.new(0.57, 0, 0, 194), "Esc: 15%", Color3.fromRGB(45, 48, 60))
+
+local EscapeInput = Instance.new("TextBox")
+EscapeInput.Size = UDim2.new(0.43, 0, 0, 26)
+EscapeInput.Position = UDim2.new(0.57, 0, 0, 194)
+EscapeInput.BackgroundColor3 = Color3.fromRGB(28, 32, 42)
+EscapeInput.Text = "15"
+EscapeInput.PlaceholderText = "HP %"
+EscapeInput.TextColor3 = Color3.new(1, 1, 1)
+EscapeInput.Font = Enum.Font.GothamSemibold
+EscapeInput.TextSize = 11
+EscapeInput.Visible = false
+EscapeInput.ClearTextOnFocus = true
+EscapeInput.Parent = TrainPage
+addCorner(EscapeInput, 8)
+
+local SmartBTZoneBtn = makeBtn(TrainPage, UDim2.new(0.55, 0, 0, 24), UDim2.new(0, 0, 0, 224), "BT: 1B GreenFire", Color3.fromRGB(45, 48, 60))
+local SmartMobBtn = makeBtn(TrainPage, UDim2.new(0.43, 0, 0, 24), UDim2.new(0.57, 0, 0, 224), "Mob: City Bully", Color3.fromRGB(45, 48, 60))
 
 local TrainStatsBox = Instance.new("TextLabel")
-TrainStatsBox.Size = UDim2.new(1, 0, 1, -228)
-TrainStatsBox.Position = UDim2.new(0, 0, 0, 228)
+TrainStatsBox.Size = UDim2.new(1, 0, 1, -256)
+TrainStatsBox.Position = UDim2.new(0, 0, 0, 256)
 TrainStatsBox.BackgroundColor3 = Color3.fromRGB(15, 17, 22)
 TrainStatsBox.Text = "MS: --  |  JF: --\nWeight: --  |  Next: ---\nZone: OFF | Quest: --"
 TrainStatsBox.TextColor3 = Color3.fromRGB(185, 192, 210)
@@ -1018,14 +1077,12 @@ end)
 SliderKnob.InputBegan:Connect(function(inp)
     if inp.UserInputType == Enum.UserInputType.MouseButton1 then
         draggingSlider = true
-        Frame.Draggable = false
     end
 end)
 
 SliderTrack.InputBegan:Connect(function(inp)
     if inp.UserInputType == Enum.UserInputType.MouseButton1 then
         draggingSlider = true
-        Frame.Draggable = false
         updateSlider(inp.Position.X)
     end
 end)
@@ -1039,12 +1096,44 @@ end))
 track(UserInputService.InputEnded:Connect(function(inp)
     if draggingSlider and inp.UserInputType == Enum.UserInputType.MouseButton1 then
         draggingSlider = false
-        Frame.Draggable = true
     end
 end))
 
+local zonePlatform = nil
+local function clearZonePlatform()
+    if zonePlatform and zonePlatform.Parent then
+        zonePlatform:Destroy()
+    end
+    zonePlatform = nil
+end
+
+local function ensureAirPlatform(part)
+    if not part then return end
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local excl = { LocalPlayer.Character }
+    if zonePlatform then table.insert(excl, zonePlatform) end
+    params.FilterDescendantsInstances = excl
+    local hit = workspace:Raycast(part.Position, Vector3.new(0, -12, 0), params)
+    if hit then
+        clearZonePlatform()
+    else
+        if not (zonePlatform and zonePlatform.Parent) then
+            zonePlatform = Instance.new("Part")
+            zonePlatform.Name = "SPTSZonePlatform"
+            zonePlatform.Anchored = true
+            zonePlatform.CanCollide = true
+            zonePlatform.Transparency = 1
+            zonePlatform.Size = Vector3.new(14, 1, 14)
+            zonePlatform.Parent = workspace
+        end
+        zonePlatform.Position = part.Position - Vector3.new(0, 3.5, 0)
+    end
+end
+
 local function stopActiveZoneTools(prevZone)
     zoneGeneration += 1
+    clearZonePlatform()
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not (char and hum) then return end
@@ -1055,7 +1144,7 @@ local function stopActiveZoneTools(prevZone)
     end
 end
 
-MainQuestBtn.MouseButton1Click:Connect(function()
+MainQuestBtn.Activated:Connect(function()
     autoMainQuest = not autoMainQuest
     MainQuestBtn.Text = autoMainQuest and "MainQuest: ON" or "MainQuest: OFF"
     MainQuestBtn.BackgroundColor3 = autoMainQuest and Color3.fromRGB(46, 160, 95) or Color3.fromRGB(42, 46, 58)
@@ -1065,7 +1154,7 @@ MainQuestBtn.MouseButton1Click:Connect(function()
     end
 end)
 
-QuestClaimBtn.MouseButton1Click:Connect(function()
+QuestClaimBtn.Activated:Connect(function()
     autoQuestClaim = not autoQuestClaim
     QuestClaimBtn.Text = autoQuestClaim and "Auto Claim: ON" or "Auto Claim: OFF"
     QuestClaimBtn.BackgroundColor3 = autoQuestClaim and Color3.fromRGB(46, 160, 95) or Color3.fromRGB(42, 46, 58)
@@ -1080,35 +1169,79 @@ local function refreshZoneButtons()
     ZonePSBtn.BackgroundColor3 = activeZoneStat == "PS" and Color3.fromRGB(130, 70, 200) or Color3.fromRGB(42, 46, 58)
 end
 
-ZoneBTBtn.MouseButton1Click:Connect(function()
+ZoneBTBtn.Activated:Connect(function()
     local prev = activeZoneStat
     activeZoneStat = (activeZoneStat == "BT") and nil or "BT"
     refreshZoneButtons()
     zoneGeneration += 1
     if prev and prev ~= activeZoneStat then stopActiveZoneTools(prev) end
+    if not activeZoneStat then clearZonePlatform() end
 end)
 
-ZoneFSBtn.MouseButton1Click:Connect(function()
+ZoneFSBtn.Activated:Connect(function()
     local prev = activeZoneStat
     activeZoneStat = (activeZoneStat == "FS") and nil or "FS"
     refreshZoneButtons()
     zoneGeneration += 1
     if prev and prev ~= activeZoneStat then stopActiveZoneTools(prev) end
+    if not activeZoneStat then clearZonePlatform() end
 end)
 
-ZonePSBtn.MouseButton1Click:Connect(function()
+ZonePSBtn.Activated:Connect(function()
     local prev = activeZoneStat
     activeZoneStat = (activeZoneStat == "PS") and nil or "PS"
     refreshZoneButtons()
     zoneGeneration += 1
     if prev and prev ~= activeZoneStat then stopActiveZoneTools(prev) end
+    if not activeZoneStat then clearZonePlatform() end
 end)
 
-SmartBTBtn.MouseButton1Click:Connect(function()
+SmartBTBtn.Activated:Connect(function()
     smartBTFarm = not smartBTFarm
     smartFarmState = "BT"
-    SmartBTBtn.Text = smartBTFarm and "1B BT + Bully Farm: ON" or "1B BT + Bully Farm: OFF"
+    SmartBTBtn.Text = smartBTFarm and "BT+Mob Farm: ON" or "BT+Mob Farm: OFF"
     SmartBTBtn.BackgroundColor3 = smartBTFarm and Color3.fromRGB(200, 110, 45) or Color3.fromRGB(42, 46, 58)
+end)
+
+SmartBTZoneBtn.Activated:Connect(function()
+    smartBTZoneIdx = (smartBTZoneIdx % #smartBTZones) + 1
+    SmartBTZoneBtn.Text = "BT: " .. smartBTZones[smartBTZoneIdx].label
+end)
+
+SmartMobBtn.Activated:Connect(function()
+    smartFarmMobIdx = (smartFarmMobIdx % #smartFarmMobs) + 1
+    SmartMobBtn.Text = "Mob: " .. smartFarmMobs[smartFarmMobIdx].label
+end)
+
+local lastEscClick = 0
+EscapePctBtn.Activated:Connect(function()
+    local now = tick()
+    if now - lastEscClick <= 0.45 then
+        EscapeInput.Text = tostring(smartEscapePct)
+        EscapeInput.Visible = true
+        EscapePctBtn.Visible = false
+        EscapeInput:CaptureFocus()
+    else
+        local curIdx = 1
+        for i, v in ipairs(smartEscapePresets) do
+            if v == smartEscapePct then curIdx = i break end
+        end
+        smartEscapePct = smartEscapePresets[(curIdx % #smartEscapePresets) + 1]
+        EscapePctBtn.Text = "Esc: " .. tostring(smartEscapePct) .. "%"
+    end
+    lastEscClick = now
+end)
+
+EscapeInput.FocusLost:Connect(function(enterPressed)
+    if enterPressed then
+        local num = tonumber((EscapeInput.Text or ""):gsub("[^%d%.]", ""))
+        if num then
+            smartEscapePct = math.clamp(math.floor(num), 1, 95)
+            EscapePctBtn.Text = "Esc: " .. tostring(smartEscapePct) .. "%"
+        end
+    end
+    EscapeInput.Visible = false
+    EscapePctBtn.Visible = true
 end)
 
 -- === CHARACTER / ANTI-IDLE HOOKS ===
@@ -1249,13 +1382,13 @@ task.spawn(function()
     end
 end)
 
--- Fast 1B BT + Bully Farm loop (checks HP every 0.15s)
-local function getBullyAreaCFrame()
+-- Fast Configurable BT + Mob Farm loop (checks HP every 0.15s)
+local function getMobAreaCFrame(spawnKey)
     local ms = workspace:FindFirstChild("MonsterSpawns")
-    local s1 = ms and ms:FindFirstChild("1")
-    if s1 then
+    local sFolder = ms and ms:FindFirstChild(spawnKey or "1")
+    if sFolder then
         local sum, count = Vector3.zero, 0
-        for _, c in ipairs(s1:GetChildren()) do
+        for _, c in ipairs(sFolder:GetChildren()) do
             if c:IsA("BasePart") then
                 sum += c.Position
                 count += 1
@@ -1276,22 +1409,24 @@ task.spawn(function()
             local root = char and char:FindFirstChild("HumanoidRootPart")
             if hum and root and hum.Health > 0 and hum.MaxHealth > 0 then
                 local hpPct = hum.Health / hum.MaxHealth
-                if smartFarmState == "BT" and hpPct <= 0.15 then
+                local mobCfg = smartFarmMobs[smartFarmMobIdx]
+                local btCfg = smartBTZones[smartBTZoneIdx]
+                if smartFarmState == "BT" and hpPct <= (smartEscapePct / 100) then
                     smartFarmState = "BULLY"
-                    tpTo(getBullyAreaCFrame())
+                    tpTo(getMobAreaCFrame(mobCfg.spawnKey))
                 elseif smartFarmState == "BULLY" and hpPct >= 0.99 then
                     smartFarmState = "BT"
                 end
 
                 if smartFarmState == "BT" then
-                    local gfPart = findZonePart("BodyToughness", "GreenFirePart")
-                    if gfPart and not isInsidePart(root.Position, gfPart) then
-                        tpTo(CFrame.new(gfPart.Position + Vector3.new(0, 2, 0)))
+                    local btPart = findZonePart("BodyToughness", btCfg.part)
+                    if btPart and not isInsidePart(root.Position, btPart) then
+                        tpTo(CFrame.new(btPart.Position + Vector3.new(0, 2, 0)))
                     end
                 elseif smartFarmState == "BULLY" then
-                    local bullyCF = getBullyAreaCFrame()
-                    if (root.Position - bullyCF.Position).Magnitude > 140 then
-                        tpTo(bullyCF)
+                    local mobCF = getMobAreaCFrame(mobCfg.spawnKey)
+                    if (root.Position - mobCF.Position).Magnitude > 140 then
+                        tpTo(mobCF)
                     end
                 end
             end
@@ -1382,6 +1517,7 @@ task.spawn(function()
                             hum:UnequipTools()
                             task.wait(0.05)
                         end
+                        ensureAirPlatform(bestZ.part)
                         tpTo(CFrame.new(bestZ.part.Position + Vector3.new(0, 2, 0)))
                     end
                     -- Auto-equip matching training tool for the active zone
@@ -1410,7 +1546,9 @@ task.spawn(function()
                     zoneStatus = string.format("Zone (%s): Locked", desiredZone)
                 end
             elseif smartBTFarm then
-                zoneStatus = "Zone: 1B BT Farm (" .. smartFarmState .. ")"
+                zoneStatus = "Zone: " .. smartBTZones[smartBTZoneIdx].label .. " (" .. smartFarmState .. ")"
+            else
+                clearZonePlatform()
             end
 
             if (autoMed or mqMed) and char and hum and hum.Health > 0 and not char:FindFirstChild("Meditate") then
