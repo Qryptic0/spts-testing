@@ -92,19 +92,48 @@ local zoneConfig = {
     PS = { modKey = "PP_Training", folder = "PsychicPower",  stat = "PsychicPower" },
 }
 
-local function findZonePart(folderName, partName)
-    if not partName then return nil end
+local btFallbackReqs = {
+    Water = 100,
+    FirePart = 1e4,
+    IcePart = 1e5,
+    TornadoTouchPart = 1e6,
+    LavaPart = 1e7,
+    GreenFirePart = 1e9,
+    AcidPart = 1e11,
+    LavaPart2 = 1e13,
+}
+
+local function findZonePart(folderName, partRef)
+    if not partRef then return nil end
+    if typeof(partRef) == "Instance" and partRef:IsA("BasePart") then
+        return partRef
+    end
+    if type(partRef) ~= "string" then return nil end
     local map = workspace:FindFirstChild("Map")
     local col = map and map:FindFirstChild("Training_Collisions")
     local folder = col and col:FindFirstChild(folderName)
-    if folder and folder:FindFirstChild(partName) then
-        return folder[partName]
+    if folder and folder:FindFirstChild(partRef) then
+        return folder[partRef]
     end
     local ta = map and map:FindFirstChild("TrainingArea")
-    if ta and ta:FindFirstChild(partName) then
-        return ta[partName]
+    if ta and ta:FindFirstChild(partRef) then
+        return ta[partRef]
     end
     return nil
+end
+
+local function getBTZoneReq(partName)
+    local map = workspace:FindFirstChild("Map")
+    local warnFolder = map and map:FindFirstChild("Training_WarnBbGuis")
+    local btFolder = warnFolder and warnFolder:FindFirstChild("BodyToughness")
+    local warnPart = btFolder and btFolder:FindFirstChild(partName)
+    if warnPart then
+        local lbl = warnPart:FindFirstChildWhichIsA("TextLabel", true)
+        local raw = lbl and lbl.Text:match("Require%s*:%s*([%d%.]+%a*)%+")
+        local parsed = parseNum(raw)
+        if parsed then return parsed end
+    end
+    return btFallbackReqs[partName] or 0
 end
 
 local function getBestZone(shortKey, data)
@@ -120,15 +149,18 @@ local function getBestZone(shortKey, data)
     for i = 1, #list do
         local entry = list[i]
         local req = entry.Req or {}
-        local partName = req.BeInPart
-        local part = findZonePart(cfg.folder, partName)
+        local part = findZonePart(cfg.folder, req.BeInPart)
         if part then
-            local statReq = req[cfg.stat] or 0
+            local statReq = req[cfg.stat]
+            if not statReq and shortKey == "BT" then
+                statReq = getBTZoneReq(part.Name)
+            end
+            statReq = statReq or 0
             local mqReq = req.MainQuest or 0
             if statVal >= statReq and mqNo >= mqReq then
-                best = { idx = i, name = partName, part = part, req = statReq, mqReq = mqReq }
+                best = { idx = i, name = part.Name, part = part, req = statReq, mqReq = mqReq }
             elseif not nextZone then
-                nextZone = { idx = i, name = partName, part = part, req = statReq, mqReq = mqReq }
+                nextZone = { idx = i, name = part.Name, part = part, req = statReq, mqReq = mqReq }
             end
         end
     end
