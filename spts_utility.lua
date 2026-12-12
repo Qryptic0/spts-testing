@@ -255,7 +255,7 @@ local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, -80, 1, 0)
 Title.Position = UDim2.new(0, 14, 0, 0)
 Title.BackgroundTransparency = 1
-Title.Text = "SPTS Utility v2.1 [RShift]"
+Title.Text = "SPTS Utility v2.2 [RShift]"
 Title.TextXAlignment = Enum.TextXAlignment.Left
 Title.TextColor3 = Color3.fromRGB(235, 238, 245)
 Title.Font = Enum.Font.GothamBold
@@ -1005,10 +1005,25 @@ track(UserInputService.InputEnded:Connect(function(inp)
     end
 end))
 
+local function stopActiveZoneTools(prevZone)
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not (char and hum) then return end
+    if prevZone == "PS" and not autoMed then
+        task.spawn(applyMeditation, false)
+    elseif prevZone == "FS" and char:FindFirstChild("Fist Training") then
+        hum:UnequipTools()
+    end
+end
+
 MainQuestBtn.MouseButton1Click:Connect(function()
     autoMainQuest = not autoMainQuest
     MainQuestBtn.Text = autoMainQuest and "MainQuest: ON" or "MainQuest: OFF"
     MainQuestBtn.BackgroundColor3 = autoMainQuest and Color3.fromRGB(46, 160, 95) or Color3.fromRGB(42, 46, 58)
+    if not autoMainQuest then
+        stopActiveZoneTools("PS")
+        stopActiveZoneTools("FS")
+    end
 end)
 
 QuestClaimBtn.MouseButton1Click:Connect(function()
@@ -1027,18 +1042,24 @@ local function refreshZoneButtons()
 end
 
 ZoneBTBtn.MouseButton1Click:Connect(function()
+    local prev = activeZoneStat
     activeZoneStat = (activeZoneStat == "BT") and nil or "BT"
     refreshZoneButtons()
+    if prev and prev ~= activeZoneStat then stopActiveZoneTools(prev) end
 end)
 
 ZoneFSBtn.MouseButton1Click:Connect(function()
+    local prev = activeZoneStat
     activeZoneStat = (activeZoneStat == "FS") and nil or "FS"
     refreshZoneButtons()
+    if prev and prev ~= activeZoneStat then stopActiveZoneTools(prev) end
 end)
 
 ZonePSBtn.MouseButton1Click:Connect(function()
+    local prev = activeZoneStat
     activeZoneStat = (activeZoneStat == "PS") and nil or "PS"
     refreshZoneButtons()
+    if prev and prev ~= activeZoneStat then stopActiveZoneTools(prev) end
 end)
 
 SmartBTBtn.MouseButton1Click:Connect(function()
@@ -1296,6 +1317,7 @@ task.spawn(function()
             local mqNo, mqTask = getMainQuestStatus(data)
             local mqStatus = mqNo and ("MainQuest #" .. tostring(mqNo)) or "MainQuest: --"
             mqTrainMS, mqTrainJF = false, false
+            local mqMed = false
             local desiredZone = activeZoneStat
 
             if autoMainQuest and mqTask then
@@ -1314,23 +1336,18 @@ task.spawn(function()
                         desiredZone = "FS"
                     elseif mqTask.stat == "PsychicPower" then
                         desiredZone = "PS"
-                        if not autoMed then
-                            autoMed = true
-                            MedBtn.Text = "Meditate: ON"
-                            MedBtn.BackgroundColor3 = Color3.fromRGB(130, 70, 200)
-                        end
+                        mqMed = true
                     end
                 end
             end
 
-            -- Keep Meditate alive if enabled (fixes death/unequip reset)
             local char = LocalPlayer.Character
             local hum = char and char:FindFirstChildOfClass("Humanoid")
             local root = char and char:FindFirstChild("HumanoidRootPart")
 
-            -- Auto Zone logic (runs for manual Zone toggle OR Auto MainQuest)
+            -- Auto Zone logic (runs for manual Zone toggle OR Auto MainQuest, unless smartBTFarm owns BT)
             local zoneStatus = "Zone: OFF"
-            if desiredZone then
+            if desiredZone and not (smartBTFarm and desiredZone == "BT") then
                 local bestZ, nextZ = getBestZone(desiredZone, data)
                 if bestZ and bestZ.part and bestZ.part.Parent then
                     if root and hum and hum.Health > 0 and not isInsidePart(root.Position, bestZ.part) then
@@ -1360,9 +1377,11 @@ task.spawn(function()
                 else
                     zoneStatus = string.format("Zone (%s): Locked", desiredZone)
                 end
+            elseif smartBTFarm then
+                zoneStatus = "Zone: 1B BT Farm (" .. smartFarmState .. ")"
             end
 
-            if autoMed and char and hum and hum.Health > 0 and not char:FindFirstChild("Meditate") then
+            if (autoMed or mqMed) and char and hum and hum.Health > 0 and not char:FindFirstChild("Meditate") then
                 task.spawn(applyMeditation, true)
             end
 
