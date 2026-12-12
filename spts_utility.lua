@@ -8,9 +8,9 @@ local ClientDataStorage = require(ReplicatedStorage:WaitForChild("Modules"):Wait
 
 local waypoints = {}
 local autoTP = false
-local autoFly = true
+local autoFly = false
 local autoRespawn = true
-local tpBackOnRespawn = true
+local tpBackOnRespawn = false
 local antiIdle = true
 local autoMS = true
 local autoJF = true
@@ -291,7 +291,7 @@ local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, -50, 1, 0)
 Title.Position = UDim2.new(0, 14, 0, 0)
 Title.BackgroundTransparency = 1
-Title.Text = "SPTS Utility v2.9 [RShift]"
+Title.Text = "SPTS Utility v2.10 [RShift]"
 Title.TextXAlignment = Enum.TextXAlignment.Left
 Title.TextColor3 = Color3.fromRGB(235, 238, 245)
 Title.Font = Enum.Font.GothamBold
@@ -404,10 +404,10 @@ local ClearBtn = makeBtn(WPPage, UDim2.new(0.28, 0, 0, 28), UDim2.new(0.34, 0, 0
 ClearBtn.TextColor3 = Color3.fromRGB(220, 110, 110)
 local AutoBtn = makeBtn(WPPage, UDim2.new(0.36, 0, 0, 28), UDim2.new(0.64, 0, 0, 0), "Auto TP: OFF", Color3.fromRGB(42, 46, 58))
 
-local FlyBtn = makeBtn(WPPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0, 0, 0, 34), "Auto Fly: ON", Color3.fromRGB(56, 120, 220))
+local FlyBtn = makeBtn(WPPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0, 0, 0, 34), "Auto Fly: OFF", Color3.fromRGB(42, 46, 58))
 local RespawnBtn = makeBtn(WPPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 0, 0, 34), "Respawn: ON", Color3.fromRGB(56, 120, 220))
 
-local TPBackBtn = makeBtn(WPPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0, 0, 0, 68), "TP Back: ON", Color3.fromRGB(56, 120, 220))
+local TPBackBtn = makeBtn(WPPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0, 0, 0, 68), "TP Back: OFF", Color3.fromRGB(42, 46, 58))
 local IdleBtn = makeBtn(WPPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 0, 0, 68), "Anti-Idle: ON", Color3.fromRGB(56, 120, 220))
 
 local List = Instance.new("ScrollingFrame")
@@ -1333,45 +1333,87 @@ task.spawn(function()
     end
 end)
 
--- Quick-Fire Skills + Auto Hit NPCs loop
-local function getNearestMonster(maxRange)
+-- Auto Hit NPCs + Early-Game Safe Bully Killer
+local mqKillBully = false
+local function getNearestMonster(maxRange, preferType)
     local monsters = workspace:FindFirstChild("Monsters")
     local char = LocalPlayer.Character
     local myRoot = char and char:FindFirstChild("HumanoidRootPart")
     if not (monsters and myRoot) then return nil, nil end
 
-    local bestRoot, bestDist = nil, maxRange or math.huge
+    local bestRoot, bestDist, bestHP = nil, maxRange or math.huge, math.huge
     for _, m in ipairs(monsters:GetChildren()) do
-        local hum = m:FindFirstChildOfClass("Humanoid")
-        local root = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart")
-        if hum and hum.Health > 0 and root then
-            local d = (root.Position - myRoot.Position).Magnitude
-            if d <= bestDist then
-                bestDist = d
-                bestRoot = root
+        if not preferType or m.Name == preferType then
+            local hum = m:FindFirstChildOfClass("Humanoid")
+            local root = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart")
+            if hum and hum.Health > 0 and root then
+                local d = (root.Position - myRoot.Position).Magnitude
+                if d <= (maxRange or math.huge) then
+                    -- Prefer lowest HP (to finish weakened enemies fast), tie-break by distance
+                    if hum.Health < bestHP - 1 or (math.abs(hum.Health - bestHP) <= 1 and d < bestDist) then
+                        bestHP = hum.Health
+                        bestDist = d
+                        bestRoot = root
+                    end
+                end
             end
         end
     end
     return bestRoot, bestDist
 end
 
+local mqHealingWait = false
 task.spawn(function()
     local hand = "Right"
     while ScreenGui.Parent do
-        if autoHitNPC or (smartBTFarm and smartFarmState == "BULLY") then
-            local range = (smartBTFarm and smartFarmState == "BULLY") and math.max(npcMaxRange, 180) or npcMaxRange
-            local targetRoot, dist = getNearestMonster(range)
+        if autoHitNPC or mqKillBully or (smartBTFarm and smartFarmState == "BULLY") then
+            local char = LocalPlayer.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local myRoot = char and char:FindFirstChild("HumanoidRootPart")
+
+            if mqKillBully and hum and hum.MaxHealth > 0 and hum.Health > 0 then
+                local hpPct = hum.Health / hum.MaxHealth
+                if hpPct <= 0.25 then
+                    mqHealingWait = true
+                elseif hpPct >= 0.85 then
+                    mqHealingWait = false
+                end
+                if mqHealingWait and myRoot then
+                    -- Retreat safely up in the air to regen before finishing the bully
+                    if myRoot.Position.Y < 450 then
+                        tpTo(CFrame.new(myRoot.Position.X, 460, myRoot.Position.Z))
+                    end
+                    myRoot.Anchored = true
+                    task.wait(0.25)
+                    continue
+                elseif myRoot and myRoot.Anchored then
+                    myRoot.Anchored = false
+                end
+            else
+                mqHealingWait = false
+                if myRoot and myRoot.Anchored then myRoot.Anchored = false end
+            end
+
+            local range = (mqKillBully or (smartBTFarm and smartFarmState == "BULLY")) and math.huge or npcMaxRange
+            local preferType = mqKillBully and "1" or nil
+            local targetRoot, dist = getNearestMonster(range, preferType)
             if targetRoot then
-                if tpToNPC and dist and dist > 20 then
-                    tpTo(targetRoot.CFrame * CFrame.new(0, 12, 8))
+                if (tpToNPC or mqKillBully) and dist and dist > 6 then
+                    -- Position behind & slightly above enemy so their melee swings miss more often
+                    tpTo(CFrame.new((targetRoot.CFrame * CFrame.new(0, 5.5, 4.5)).Position, targetRoot.Position))
                 end
                 local pos = targetRoot.Position
                 RemoteEvent:FireServer({ "Skill_SpherePunch", pos })
                 hand = (hand == "Right") and "Left" or "Right"
                 RemoteEvent:FireServer({ "Skill_BulletPunch", hand, pos })
+                -- Also punch with Fist Training for early-game accounts without ranged skills
+                if myRoot and (pos - myRoot.Position).Magnitude <= 16 then
+                    equipToolByName("Fist Training", true)
+                end
             end
             task.wait(SKILL_DELAY)
         else
+            mqHealingWait = false
             task.wait(0.2)
         end
     end
@@ -1474,6 +1516,7 @@ task.spawn(function()
             local mqNo, mqTask = getMainQuestStatus(data)
             local mqStatus = mqNo and ("MainQuest #" .. tostring(mqNo)) or "MainQuest: --"
             mqTrainMS, mqTrainJF = false, false
+            mqKillBully = false
             local mqMed = false
             local desiredZone = activeZoneStat
 
@@ -1494,6 +1537,8 @@ task.spawn(function()
                     elseif mqTask.stat == "PsychicPower" then
                         desiredZone = "PS"
                         mqMed = true
+                    elseif mqTask.label and mqTask.label:find("Defeat") then
+                        mqKillBully = true
                     end
                 end
             end
