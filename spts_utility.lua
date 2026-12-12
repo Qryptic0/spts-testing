@@ -55,26 +55,55 @@ local TP_DELAY = 1.5
 local TRAIN_DELAY = 0.2
 local SKILL_DELAY = 0.12
 
--- === THEME (Fluent / Rayfield inspired) ===
+-- === THEME (OLED Black + Gemini Dark) ===
 local THEME = {
-    WindowBg      = Color3.fromRGB(16, 17, 22),
-    SidebarBg     = Color3.fromRGB(12, 13, 17),
-    HeaderBg      = Color3.fromRGB(20, 22, 29),
-    CardBg        = Color3.fromRGB(24, 26, 34),
-    CardHover     = Color3.fromRGB(31, 34, 44),
-    InputBg       = Color3.fromRGB(15, 17, 23),
-    Border        = Color3.fromRGB(42, 46, 60),
-    BorderSoft    = Color3.fromRGB(32, 35, 46),
-    Accent        = Color3.fromRGB(64, 132, 245),
-    Success       = Color3.fromRGB(46, 175, 108),
-    Warning       = Color3.fromRGB(218, 128, 48),
-    Danger        = Color3.fromRGB(218, 76, 82),
-    Purple        = Color3.fromRGB(145, 86, 226),
-    TextPrimary   = Color3.fromRGB(240, 243, 250),
-    TextSecondary = Color3.fromRGB(148, 155, 174),
-    TextMuted     = Color3.fromRGB(102, 109, 128),
-    TrackOff      = Color3.fromRGB(46, 50, 64),
+    WindowBg          = Color3.fromRGB(7, 7, 9),
+    SidebarBg         = Color3.fromRGB(4, 4, 6),
+    HeaderBg          = Color3.fromRGB(10, 10, 13),
+    CardBg            = Color3.fromRGB(15, 15, 19),
+    CardHover         = Color3.fromRGB(22, 23, 29),
+    SurfaceActive     = Color3.fromRGB(20, 24, 34),
+    InputBg           = Color3.fromRGB(8, 8, 11),
+    Border            = Color3.fromRGB(36, 38, 46),
+    BorderSoft        = Color3.fromRGB(24, 25, 31),
+    ScrollBar         = Color3.fromRGB(52, 55, 68),
+    Accent            = Color3.fromRGB(106, 154, 255),
+    AccentBright      = Color3.fromRGB(138, 180, 248),
+    AccentViolet      = Color3.fromRGB(168, 118, 255),
+    AccentDeep        = Color3.fromRGB(18, 25, 42),
+    AccentBorder      = Color3.fromRGB(38, 56, 92),
+    Success           = Color3.fromRGB(52, 168, 114),
+    SuccessTintBg     = Color3.fromRGB(14, 28, 22),
+    SuccessTintBorder = Color3.fromRGB(32, 68, 50),
+    SuccessText       = Color3.fromRGB(116, 224, 166),
+    Warning           = Color3.fromRGB(178, 96, 34),
+    WarningBorder     = Color3.fromRGB(224, 130, 56),
+    Danger            = Color3.fromRGB(218, 76, 86),
+    DangerTintBg      = Color3.fromRGB(26, 15, 18),
+    DangerTintBorder  = Color3.fromRGB(62, 32, 38),
+    DangerText        = Color3.fromRGB(238, 124, 130),
+    Purple            = Color3.fromRGB(126, 68, 204),
+    PurpleBorder      = Color3.fromRGB(172, 122, 248),
+    AccentZone        = Color3.fromRGB(54, 108, 218),
+    AccentZoneBorder  = Color3.fromRGB(108, 158, 255),
+    TextPrimary       = Color3.fromRGB(236, 239, 245),
+    TextSecondary     = Color3.fromRGB(150, 156, 170),
+    TextMuted         = Color3.fromRGB(96, 102, 116),
+    TrackOff          = Color3.fromRGB(34, 36, 44),
+    KnobOff           = Color3.fromRGB(176, 182, 196),
+    KnobOn            = Color3.fromRGB(255, 255, 255),
 }
+
+local function addGeminiGradient(inst, rotation)
+    local g = Instance.new("UIGradient")
+    g.Rotation = rotation or 0
+    g.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, THEME.Accent),
+        ColorSequenceKeypoint.new(1, THEME.AccentViolet),
+    })
+    g.Parent = inst
+    return g
+end
 
 local weightThresholds = {
     { tier = 1, name = "100 LB",   req = 100 },
@@ -286,7 +315,7 @@ Window.AnchorPoint = Vector2.new(0.5, 0.5)
 Window.Size = UDim2.new(0, 560, 0, 440)
 Window.Position = UDim2.new(0.5, 0, 0.5, 0)
 Window.BackgroundColor3 = THEME.WindowBg
-Window.BackgroundTransparency = 0.03
+Window.BackgroundTransparency = 0
 Window.BorderSizePixel = 0
 Window.ClipsDescendants = true
 Window.Parent = ScreenGui
@@ -296,8 +325,8 @@ addStroke(Window, THEME.Border, 1)
 local winGrad = Instance.new("UIGradient")
 winGrad.Rotation = 135
 winGrad.Color = ColorSequence.new({
-    ColorSequenceKeypoint.new(0, Color3.fromRGB(22, 24, 32)),
-    ColorSequenceKeypoint.new(1, Color3.fromRGB(14, 15, 20)),
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(11, 11, 14)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(5, 5, 7)),
 })
 winGrad.Parent = Window
 
@@ -313,10 +342,24 @@ end))
 local Header = Instance.new("Frame")
 Header.Size = UDim2.new(1, 0, 0, 44)
 Header.BackgroundColor3 = THEME.HeaderBg
-Header.BackgroundTransparency = 0.25
+Header.BackgroundTransparency = 0
 Header.BorderSizePixel = 0
 Header.Active = true
 Header.Parent = Window
+
+local TopGlow = Instance.new("Frame")
+TopGlow.Size = UDim2.new(1, 0, 0, 1)
+TopGlow.BackgroundColor3 = Color3.new(1, 1, 1)
+TopGlow.BorderSizePixel = 0
+TopGlow.Parent = Header
+addGeminiGradient(TopGlow, 0)
+local topGlowTrans = NumberSequence.new({
+    NumberSequenceKeypoint.new(0, 1),
+    NumberSequenceKeypoint.new(0.25, 0.25),
+    NumberSequenceKeypoint.new(0.75, 0.25),
+    NumberSequenceKeypoint.new(1, 1),
+})
+TopGlow:FindFirstChildOfClass("UIGradient").Transparency = topGlowTrans
 
 local HeaderLine = Instance.new("Frame")
 HeaderLine.Size = UDim2.new(1, 0, 0, 1)
@@ -348,12 +391,13 @@ do
 end
 
 local BrandDot = Instance.new("Frame")
-BrandDot.Size = UDim2.new(0, 8, 0, 8)
+BrandDot.Size = UDim2.new(0, 9, 0, 9)
 BrandDot.Position = UDim2.new(0, 16, 0.5, -4)
-BrandDot.BackgroundColor3 = THEME.Accent
+BrandDot.BackgroundColor3 = Color3.new(1, 1, 1)
 BrandDot.BorderSizePixel = 0
 BrandDot.Parent = Header
 addCorner(BrandDot, 4)
+addGeminiGradient(BrandDot, 45)
 
 local TitleLbl = Instance.new("TextLabel")
 TitleLbl.Size = UDim2.new(0, 220, 1, 0)
@@ -369,13 +413,14 @@ TitleLbl.Parent = Header
 local VersionBadge = Instance.new("TextLabel")
 VersionBadge.Size = UDim2.new(0, 44, 0, 20)
 VersionBadge.Position = UDim2.new(0, 128, 0.5, -10)
-VersionBadge.BackgroundColor3 = Color3.fromRGB(30, 44, 72)
+VersionBadge.BackgroundColor3 = THEME.AccentDeep
 VersionBadge.Text = "v3.0"
-VersionBadge.TextColor3 = Color3.fromRGB(130, 180, 255)
+VersionBadge.TextColor3 = THEME.AccentBright
 VersionBadge.Font = Enum.Font.GothamBold
 VersionBadge.TextSize = 10
 VersionBadge.Parent = Header
 addCorner(VersionBadge, 6)
+addStroke(VersionBadge, THEME.AccentBorder, 1)
 
 local KeybindHint = Instance.new("TextLabel")
 KeybindHint.Size = UDim2.new(0, 120, 1, 0)
@@ -391,18 +436,18 @@ KeybindHint.Parent = Header
 local CloseBtn = Instance.new("TextButton")
 CloseBtn.Size = UDim2.new(0, 28, 0, 26)
 CloseBtn.Position = UDim2.new(1, -38, 0.5, -13)
-CloseBtn.BackgroundColor3 = Color3.fromRGB(36, 28, 34)
+CloseBtn.BackgroundColor3 = THEME.CardBg
 CloseBtn.Text = "×"
-CloseBtn.TextColor3 = Color3.fromRGB(235, 115, 115)
+CloseBtn.TextColor3 = THEME.DangerText
 CloseBtn.Font = Enum.Font.GothamBold
 CloseBtn.TextSize = 15
 CloseBtn.AutoButtonColor = false
 CloseBtn.Parent = Header
 addCorner(CloseBtn, 7)
-addStroke(CloseBtn, Color3.fromRGB(68, 42, 48), 1)
+addStroke(CloseBtn, THEME.Border, 1)
 
-CloseBtn.MouseEnter:Connect(function() tween(CloseBtn, { BackgroundColor3 = Color3.fromRGB(175, 52, 60), TextColor3 = Color3.new(1, 1, 1) }) end)
-CloseBtn.MouseLeave:Connect(function() tween(CloseBtn, { BackgroundColor3 = Color3.fromRGB(36, 28, 34), TextColor3 = Color3.fromRGB(235, 115, 115) }) end)
+CloseBtn.MouseEnter:Connect(function() tween(CloseBtn, { BackgroundColor3 = Color3.fromRGB(172, 44, 54), TextColor3 = Color3.new(1, 1, 1) }) end)
+CloseBtn.MouseLeave:Connect(function() tween(CloseBtn, { BackgroundColor3 = THEME.CardBg, TextColor3 = THEME.DangerText }) end)
 
 -- Body: Left Sidebar + Right Content Area
 local Body = Instance.new("Frame")
@@ -414,7 +459,7 @@ Body.Parent = Window
 local Sidebar = Instance.new("Frame")
 Sidebar.Size = UDim2.new(0, 148, 1, 0)
 Sidebar.BackgroundColor3 = THEME.SidebarBg
-Sidebar.BackgroundTransparency = 0.2
+Sidebar.BackgroundTransparency = 0
 Sidebar.BorderSizePixel = 0
 Sidebar.Parent = Body
 
@@ -465,7 +510,7 @@ local function selectTab(tabObj)
         local isSel = (t == tabObj)
         t.page.Visible = isSel
         tween(t.btn, {
-            BackgroundColor3 = isSel and Color3.fromRGB(30, 38, 54) or THEME.SidebarBg,
+            BackgroundColor3 = isSel and THEME.SurfaceActive or THEME.SidebarBg,
             BackgroundTransparency = isSel and 0 or 1,
         }, 0.14)
         tween(t.label, { TextColor3 = isSel and THEME.TextPrimary or THEME.TextSecondary }, 0.14)
@@ -487,11 +532,12 @@ local function createTab(name, order)
     local indicator = Instance.new("Frame")
     indicator.Size = UDim2.new(0, 3, 0, 18)
     indicator.Position = UDim2.new(0, 4, 0.5, -9)
-    indicator.BackgroundColor3 = THEME.Accent
+    indicator.BackgroundColor3 = Color3.new(1, 1, 1)
     indicator.BackgroundTransparency = 1
     indicator.BorderSizePixel = 0
     indicator.Parent = btn
     addCorner(indicator, 2)
+    addGeminiGradient(indicator, 90)
 
     local lbl = Instance.new("TextLabel")
     lbl.Size = UDim2.new(1, -18, 1, 0)
@@ -511,7 +557,7 @@ local function createTab(name, order)
     page.AutomaticCanvasSize = Enum.AutomaticSize.Y
     page.CanvasSize = UDim2.new(0, 0, 0, 0)
     page.ScrollBarThickness = 3
-    page.ScrollBarImageColor3 = Color3.fromRGB(68, 74, 94)
+    page.ScrollBarImageColor3 = THEME.ScrollBar
     page.Visible = false
     page.Parent = ContentArea
     addPad(page, 12, 14, 14, 14)
@@ -527,7 +573,7 @@ local function createTab(name, order)
     btn.Activated:Connect(function() selectTab(tabObj) end)
     btn.MouseEnter:Connect(function()
         if activeTab ~= tabObj then
-            tween(btn, { BackgroundColor3 = THEME.CardBg, BackgroundTransparency = 0.3 })
+            tween(btn, { BackgroundColor3 = THEME.CardBg, BackgroundTransparency = 0 })
         end
     end)
     btn.MouseLeave:Connect(function()
@@ -611,7 +657,7 @@ local function createToggle(parent, title, desc, defaultVal, order, onChanged)
     local knob = Instance.new("Frame")
     knob.Size = UDim2.new(0, 14, 0, 14)
     knob.Position = defaultVal and UDim2.new(1, -17, 0.5, -7) or UDim2.new(0, 3, 0.5, -7)
-    knob.BackgroundColor3 = Color3.new(1, 1, 1)
+    knob.BackgroundColor3 = defaultVal and THEME.KnobOn or THEME.KnobOff
     knob.BorderSizePixel = 0
     knob.Parent = trackBg
     addCorner(knob, 7)
@@ -620,7 +666,10 @@ local function createToggle(parent, title, desc, defaultVal, order, onChanged)
     local function setVisual(val)
         state = val
         tween(trackBg, { BackgroundColor3 = val and THEME.Accent or THEME.TrackOff }, 0.15)
-        tween(knob, { Position = val and UDim2.new(1, -17, 0.5, -7) or UDim2.new(0, 3, 0.5, -7) }, 0.15)
+        tween(knob, {
+            Position = val and UDim2.new(1, -17, 0.5, -7) or UDim2.new(0, 3, 0.5, -7),
+            BackgroundColor3 = val and THEME.KnobOn or THEME.KnobOff,
+        }, 0.15)
     end
 
     card.MouseEnter:Connect(function() tween(card, { BackgroundColor3 = THEME.CardHover }, 0.12) end)
@@ -647,12 +696,14 @@ local function createActionBtn(parent, size, pos, text, color, callback)
     addCorner(b, 8)
     addStroke(b, THEME.Border, 1)
 
-    local baseCol = b.BackgroundColor3
+    b:SetAttribute("BaseColor", b.BackgroundColor3)
     b.MouseEnter:Connect(function()
-        tween(b, { BackgroundColor3 = baseCol:Lerp(Color3.new(1, 1, 1), 0.08) }, 0.1)
+        local base = b:GetAttribute("BaseColor") or THEME.CardHover
+        tween(b, { BackgroundColor3 = base:Lerp(Color3.new(1, 1, 1), 0.08) }, 0.1)
     end)
     b.MouseLeave:Connect(function()
-        tween(b, { BackgroundColor3 = baseCol }, 0.1)
+        local base = b:GetAttribute("BaseColor") or THEME.CardHover
+        tween(b, { BackgroundColor3 = base }, 0.1)
     end)
     if callback then
         b.Activated:Connect(callback)
@@ -690,7 +741,7 @@ wpScroll.BorderSizePixel = 0
 wpScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 wpScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 wpScroll.ScrollBarThickness = 3
-wpScroll.ScrollBarImageColor3 = Color3.fromRGB(70, 76, 96)
+wpScroll.ScrollBarImageColor3 = THEME.ScrollBar
 wpScroll.Parent = wpListFrame
 addPad(wpScroll, 6, 6, 6, 6)
 
@@ -843,10 +894,11 @@ addCorner(SliderTrack, 4)
 
 local SliderFill = Instance.new("Frame")
 SliderFill.Size = UDim2.new((80 - 15) / (600 - 15), 0, 1, 0)
-SliderFill.BackgroundColor3 = THEME.Danger
+SliderFill.BackgroundColor3 = Color3.new(1, 1, 1)
 SliderFill.BorderSizePixel = 0
 SliderFill.Parent = SliderTrack
 addCorner(SliderFill, 4)
+addGeminiGradient(SliderFill, 0)
 
 local SliderKnob = Instance.new("TextButton")
 SliderKnob.Size = UDim2.new(0, 16, 0, 16)
@@ -877,14 +929,14 @@ local function makeStatRow(y, col)
     return l
 end
 
-local btRow     = makeStatRow(0,   Color3.fromRGB(255, 165, 92))
-local fsRow     = makeStatRow(22,  Color3.fromRGB(115, 190, 255))
-local psRow     = makeStatRow(44,  Color3.fromRGB(205, 130, 255))
-local msRow     = makeStatRow(66,  Color3.fromRGB(96, 225, 195))
-local jfRow     = makeStatRow(88,  Color3.fromRGB(115, 228, 125))
-local tokRow    = makeStatRow(110, Color3.fromRGB(250, 215, 95))
-local weightRow = makeStatRow(132, Color3.fromRGB(190, 200, 220))
-local hpRow     = makeStatRow(152, Color3.fromRGB(235, 120, 120))
+local btRow     = makeStatRow(0,   Color3.fromRGB(246, 173, 122))
+local fsRow     = makeStatRow(22,  THEME.AccentBright)
+local psRow     = makeStatRow(44,  Color3.fromRGB(197, 152, 252))
+local msRow     = makeStatRow(66,  Color3.fromRGB(114, 214, 204))
+local jfRow     = makeStatRow(88,  Color3.fromRGB(129, 209, 150))
+local tokRow    = makeStatRow(110, Color3.fromRGB(244, 208, 118))
+local weightRow = makeStatRow(132, Color3.fromRGB(184, 191, 208))
+local hpRow     = makeStatRow(152, Color3.fromRGB(240, 134, 138))
 
 addSectionHeader(pageStats, "Goal ETA Calculator", 3)
 local calcCard = createCard(pageStats, 124, 4)
@@ -915,7 +967,7 @@ CalcOutput.Position = UDim2.new(0, 0, 0, 38)
 CalcOutput.BackgroundTransparency = 1
 CalcOutput.TextXAlignment = Enum.TextXAlignment.Left
 CalcOutput.TextYAlignment = Enum.TextYAlignment.Top
-CalcOutput.TextColor3 = Color3.fromRGB(130, 220, 255)
+CalcOutput.TextColor3 = THEME.AccentBright
 CalcOutput.Font = Enum.Font.GothamMedium
 CalcOutput.TextSize = 11
 CalcOutput.Text = "Progress: --\nRemaining: --\nETA: ---"
@@ -1240,15 +1292,17 @@ local function refreshList()
         tpBtn.Parent = row
         tpBtn.Activated:Connect(function() tpTo(wp) end)
 
-        local delBtn = createActionBtn(row, UDim2.new(0, 22, 0, 22), UDim2.new(1, -26, 0.5, -11), "×", Color3.fromRGB(48, 30, 34), function()
+        local delBtn = createActionBtn(row, UDim2.new(0, 22, 0, 22), UDim2.new(1, -26, 0.5, -11), "×", THEME.DangerTintBg, function()
             table.remove(waypoints, i)
             refreshList()
         end)
-        delBtn.TextColor3 = Color3.fromRGB(235, 110, 110)
+        delBtn.TextColor3 = THEME.DangerText
+        local delStroke = delBtn:FindFirstChildOfClass("UIStroke")
+        if delStroke then delStroke.Color = THEME.DangerTintBorder end
     end
 end
 
-createActionBtn(wpActionRow, UDim2.new(0.49, 0, 1, 0), UDim2.new(0, 0, 0, 0), "+ Add Position", THEME.Success, function()
+local addWpBtn = createActionBtn(wpActionRow, UDim2.new(0.49, 0, 1, 0), UDim2.new(0, 0, 0, 0), "+ Add Position", THEME.SuccessTintBg, function()
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
     if root then
@@ -1256,12 +1310,17 @@ createActionBtn(wpActionRow, UDim2.new(0.49, 0, 1, 0), UDim2.new(0, 0, 0, 0), "+
         refreshList()
     end
 end)
+addWpBtn.TextColor3 = THEME.SuccessText
+local addWpStroke = addWpBtn:FindFirstChildOfClass("UIStroke")
+if addWpStroke then addWpStroke.Color = THEME.SuccessTintBorder end
 
-local clearAllBtn = createActionBtn(wpActionRow, UDim2.new(0.49, 0, 1, 0), UDim2.new(0.51, 0, 0, 0), "Clear All", Color3.fromRGB(46, 30, 34), function()
+local clearAllBtn = createActionBtn(wpActionRow, UDim2.new(0.49, 0, 1, 0), UDim2.new(0.51, 0, 0, 0), "Clear All", THEME.DangerTintBg, function()
     table.clear(waypoints)
     refreshList()
 end)
-clearAllBtn.TextColor3 = Color3.fromRGB(235, 115, 115)
+clearAllBtn.TextColor3 = THEME.DangerText
+local clearStroke = clearAllBtn:FindFirstChildOfClass("UIStroke")
+if clearStroke then clearStroke.Color = THEME.DangerTintBorder end
 
 -- === CLOSE BUTTON ===
 CloseBtn.Activated:Connect(function()
@@ -1285,14 +1344,26 @@ CloseBtn.Activated:Connect(function()
 end)
 
 -- === ZONE BUTTONS & SLIDERS ===
-local function refreshZoneButtons()
-    ZoneBTBtn.Text = activeZoneStat == "BT" and "Zone BT: ON" or "Zone BT: OFF"
-    tween(ZoneBTBtn, { BackgroundColor3 = activeZoneStat == "BT" and THEME.Warning or THEME.CardHover }, 0.12)
-    ZoneFSBtn.Text = activeZoneStat == "FS" and "Zone FS: ON" or "Zone FS: OFF"
-    tween(ZoneFSBtn, { BackgroundColor3 = activeZoneStat == "FS" and THEME.Accent or THEME.CardHover }, 0.12)
-    ZonePSBtn.Text = activeZoneStat == "PS" and "Zone PS: ON" or "Zone PS: OFF"
-    tween(ZonePSBtn, { BackgroundColor3 = activeZoneStat == "PS" and THEME.Purple or THEME.CardHover }, 0.12)
+local function styleZoneBtn(btn, key, activeBg, activeStroke)
+    local isOn = (activeZoneStat == key)
+    local bg = isOn and activeBg or THEME.CardHover
+    local border = isOn and activeStroke or THEME.Border
+    btn.Text = "Zone " .. key .. ": " .. (isOn and "ON" or "OFF")
+    btn:SetAttribute("BaseColor", bg)
+    tween(btn, {
+        BackgroundColor3 = bg,
+        TextColor3 = isOn and THEME.TextPrimary or THEME.TextSecondary,
+    }, 0.12)
+    local st = btn:FindFirstChildOfClass("UIStroke")
+    if st then st.Color = border end
 end
+
+local function refreshZoneButtons()
+    styleZoneBtn(ZoneBTBtn, "BT", THEME.Warning, THEME.WarningBorder)
+    styleZoneBtn(ZoneFSBtn, "FS", THEME.AccentZone, THEME.AccentZoneBorder)
+    styleZoneBtn(ZonePSBtn, "PS", THEME.Purple, THEME.PurpleBorder)
+end
+refreshZoneButtons()
 
 local function toggleZone(key)
     local prev = activeZoneStat
