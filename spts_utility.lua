@@ -1,24 +1,30 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local VirtualUser = game:GetService("VirtualUser")
+
 local LocalPlayer = Players.LocalPlayer
 local RemoteEvent = ReplicatedStorage:WaitForChild("RemoteEvent")
 local ClientDataStorage = require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("ClientDataStorage_Module"))
 
+-- === STATE ===
 local waypoints = {}
 local autoTP = false
 local autoFly = false
 local autoRespawn = true
 local tpBackOnRespawn = false
 local antiIdle = true
+
 local autoMS = true
 local autoJF = true
 local autoMed = false
 local autoBestWeight = true
+
 local autoHitNPC = false
 local tpToNPC = false
 local npcMaxRange = 80
+
 local smartBTFarm = false
 local smartFarmState = "BT" -- "BT" | "BULLY"
 local smartBTZones = {
@@ -31,13 +37,14 @@ local smartBTZones = {
     { label = "100B Acid",     part = "AcidPart" },
     { label = "10T Lava2",     part = "LavaPart2" },
 }
-local smartBTZoneIdx = 6 -- default 1B GreenFire
+local smartBTZoneIdx = 6
 local smartFarmMobs = {
     { label = "City Bully", spawnKey = "1" },
 }
 local smartFarmMobIdx = 1
 local smartEscapePct = 15
 local smartEscapePresets = { 10, 15, 20, 25, 30, 40, 50 }
+
 local autoQuestClaim = false
 local autoMainQuest = false
 local activeZoneStat = nil -- nil | "BT" | "FS" | "PS"
@@ -47,6 +54,27 @@ local lastDeathCFrame = nil
 local TP_DELAY = 1.5
 local TRAIN_DELAY = 0.2
 local SKILL_DELAY = 0.12
+
+-- === THEME (Fluent / Rayfield inspired) ===
+local THEME = {
+    WindowBg      = Color3.fromRGB(16, 17, 22),
+    SidebarBg     = Color3.fromRGB(12, 13, 17),
+    HeaderBg      = Color3.fromRGB(20, 22, 29),
+    CardBg        = Color3.fromRGB(24, 26, 34),
+    CardHover     = Color3.fromRGB(31, 34, 44),
+    InputBg       = Color3.fromRGB(15, 17, 23),
+    Border        = Color3.fromRGB(42, 46, 60),
+    BorderSoft    = Color3.fromRGB(32, 35, 46),
+    Accent        = Color3.fromRGB(64, 132, 245),
+    Success       = Color3.fromRGB(46, 175, 108),
+    Warning       = Color3.fromRGB(218, 128, 48),
+    Danger        = Color3.fromRGB(218, 76, 82),
+    Purple        = Color3.fromRGB(145, 86, 226),
+    TextPrimary   = Color3.fromRGB(240, 243, 250),
+    TextSecondary = Color3.fromRGB(148, 155, 174),
+    TextMuted     = Color3.fromRGB(102, 109, 128),
+    TrackOff      = Color3.fromRGB(46, 50, 64),
+}
 
 local weightThresholds = {
     { tier = 1, name = "100 LB",   req = 100 },
@@ -99,7 +127,7 @@ local function fmtTime(secs)
     return string.format("%.0fs", secs)
 end
 
--- Zone definitions (matching Workspace.Map.Training_Collisions)
+-- === ZONE DATA ===
 local zoneData = {
     BT = {
         folder = "BodyToughness",
@@ -185,7 +213,7 @@ local function getBestZone(shortKey, data)
     return best, nextZone
 end
 
--- Rolling 30s rate tracker
+-- === ROLLING 30S STAT TRACKER ===
 local statSamples = { BT = {}, FS = {}, PS = {}, MS = {}, JF = {}, TOK = {} }
 local function recordStat(key, val)
     local tbl = statSamples[key]
@@ -204,7 +232,7 @@ local function getRate(key)
     return math.max(0, (tbl[#tbl].v - tbl[1].v) / dt)
 end
 
--- Clean up old UI
+-- === UI CLEANUP & SETUP ===
 local pGui = LocalPlayer:WaitForChild("PlayerGui")
 local old = pGui:FindFirstChild("WaypointUI")
 if old then old:Destroy() end
@@ -218,52 +246,84 @@ end
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "WaypointUI"
 ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 ScreenGui.Parent = pGui
+
+local function tween(obj, props, dur)
+    TweenService:Create(obj, TweenInfo.new(dur or 0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
+end
 
 local function addCorner(inst, radius)
     local c = Instance.new("UICorner")
     c.CornerRadius = UDim.new(0, radius or 8)
     c.Parent = inst
+    return c
 end
 
 local function addStroke(inst, color, thickness)
     local s = Instance.new("UIStroke")
-    s.Color = color or Color3.fromRGB(55, 58, 70)
+    s.Color = color or THEME.Border
     s.Thickness = thickness or 1
     s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     s.Parent = inst
+    return s
 end
 
-local FULL_SIZE = UDim2.new(0, 325, 0, 560)
+local function addPad(inst, t, r, b, l)
+    local p = Instance.new("UIPadding")
+    p.PaddingTop = UDim.new(0, t or 8)
+    p.PaddingRight = UDim.new(0, r or t or 8)
+    p.PaddingBottom = UDim.new(0, b or t or 8)
+    p.PaddingLeft = UDim.new(0, l or r or t or 8)
+    p.Parent = inst
+    return p
+end
 
-local Frame = Instance.new("Frame")
-Frame.Size = FULL_SIZE
-Frame.Position = UDim2.new(0, 24, 0.5, -280)
-Frame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
-Frame.BorderSizePixel = 0
-Frame.ClipsDescendants = true
-Frame.Active = true
-Frame.Draggable = false
-Frame.Parent = ScreenGui
-addCorner(Frame, 12)
-addStroke(Frame, Color3.fromRGB(50, 54, 68), 1)
+-- Main Window (centered, Master-Detail Sidebar layout)
+local Window = Instance.new("Frame")
+Window.Name = "MainWindow"
+Window.AnchorPoint = Vector2.new(0.5, 0.5)
+Window.Size = UDim2.new(0, 560, 0, 440)
+Window.Position = UDim2.new(0.5, 0, 0.5, 0)
+Window.BackgroundColor3 = THEME.WindowBg
+Window.BackgroundTransparency = 0.03
+Window.BorderSizePixel = 0
+Window.ClipsDescendants = true
+Window.Parent = ScreenGui
+addCorner(Window, 12)
+addStroke(Window, THEME.Border, 1)
 
--- RightShift hides/shows the menu completely while keeping everything running
+local winGrad = Instance.new("UIGradient")
+winGrad.Rotation = 135
+winGrad.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(22, 24, 32)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(14, 15, 20)),
+})
+winGrad.Parent = Window
+
+-- RightShift hides/shows cleanly while keeping everything running
 track(UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.KeyCode == Enum.KeyCode.RightShift then
-        Frame.Visible = not Frame.Visible
+        Window.Visible = not Window.Visible
     end
 end))
 
--- Header (drag window from Header only so button clicks never get swallowed)
+-- Header Bar (drag handle + Close)
 local Header = Instance.new("Frame")
-Header.Size = UDim2.new(1, 0, 0, 40)
-Header.BackgroundColor3 = Color3.fromRGB(26, 29, 37)
+Header.Size = UDim2.new(1, 0, 0, 44)
+Header.BackgroundColor3 = THEME.HeaderBg
+Header.BackgroundTransparency = 0.25
 Header.BorderSizePixel = 0
 Header.Active = true
-Header.Parent = Frame
-addCorner(Header, 12)
+Header.Parent = Window
+
+local HeaderLine = Instance.new("Frame")
+HeaderLine.Size = UDim2.new(1, 0, 0, 1)
+HeaderLine.Position = UDim2.new(0, 0, 1, -1)
+HeaderLine.BackgroundColor3 = THEME.BorderSoft
+HeaderLine.BorderSizePixel = 0
+HeaderLine.Parent = Header
 
 do
     local draggingWin, dragStart, startPos = false, nil, nil
@@ -271,13 +331,13 @@ do
         if inp.UserInputType == Enum.UserInputType.MouseButton1 then
             draggingWin = true
             dragStart = inp.Position
-            startPos = Frame.Position
+            startPos = Window.Position
         end
     end)
     track(UserInputService.InputChanged:Connect(function(inp)
         if draggingWin and inp.UserInputType == Enum.UserInputType.MouseMovement then
             local delta = inp.Position - dragStart
-            Frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+            Window.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
         end
     end))
     track(UserInputService.InputEnded:Connect(function(inp)
@@ -287,345 +347,581 @@ do
     end))
 end
 
-local Title = Instance.new("TextLabel")
-Title.Size = UDim2.new(1, -50, 1, 0)
-Title.Position = UDim2.new(0, 14, 0, 0)
-Title.BackgroundTransparency = 1
-Title.Text = "SPTS Utility v2.10 [RShift]"
-Title.TextXAlignment = Enum.TextXAlignment.Left
-Title.TextColor3 = Color3.fromRGB(235, 238, 245)
-Title.Font = Enum.Font.GothamBold
-Title.TextSize = 14
-Title.Parent = Header
+local BrandDot = Instance.new("Frame")
+BrandDot.Size = UDim2.new(0, 8, 0, 8)
+BrandDot.Position = UDim2.new(0, 16, 0.5, -4)
+BrandDot.BackgroundColor3 = THEME.Accent
+BrandDot.BorderSizePixel = 0
+BrandDot.Parent = Header
+addCorner(BrandDot, 4)
+
+local TitleLbl = Instance.new("TextLabel")
+TitleLbl.Size = UDim2.new(0, 220, 1, 0)
+TitleLbl.Position = UDim2.new(0, 32, 0, 0)
+TitleLbl.BackgroundTransparency = 1
+TitleLbl.Text = "SPTS Utility"
+TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+TitleLbl.TextColor3 = THEME.TextPrimary
+TitleLbl.Font = Enum.Font.GothamBold
+TitleLbl.TextSize = 14
+TitleLbl.Parent = Header
+
+local VersionBadge = Instance.new("TextLabel")
+VersionBadge.Size = UDim2.new(0, 44, 0, 20)
+VersionBadge.Position = UDim2.new(0, 128, 0.5, -10)
+VersionBadge.BackgroundColor3 = Color3.fromRGB(30, 44, 72)
+VersionBadge.Text = "v3.0"
+VersionBadge.TextColor3 = Color3.fromRGB(130, 180, 255)
+VersionBadge.Font = Enum.Font.GothamBold
+VersionBadge.TextSize = 10
+VersionBadge.Parent = Header
+addCorner(VersionBadge, 6)
+
+local KeybindHint = Instance.new("TextLabel")
+KeybindHint.Size = UDim2.new(0, 120, 1, 0)
+KeybindHint.Position = UDim2.new(1, -165, 0, 0)
+KeybindHint.BackgroundTransparency = 1
+KeybindHint.Text = "RShift to toggle"
+KeybindHint.TextXAlignment = Enum.TextXAlignment.Right
+KeybindHint.TextColor3 = THEME.TextMuted
+KeybindHint.Font = Enum.Font.Gotham
+KeybindHint.TextSize = 11
+KeybindHint.Parent = Header
 
 local CloseBtn = Instance.new("TextButton")
-CloseBtn.Size = UDim2.new(0, 26, 0, 24)
-CloseBtn.Position = UDim2.new(1, -32, 0.5, -12)
-CloseBtn.BackgroundColor3 = Color3.fromRGB(55, 34, 38)
+CloseBtn.Size = UDim2.new(0, 28, 0, 26)
+CloseBtn.Position = UDim2.new(1, -38, 0.5, -13)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(36, 28, 34)
 CloseBtn.Text = "×"
-CloseBtn.TextColor3 = Color3.fromRGB(235, 110, 110)
+CloseBtn.TextColor3 = Color3.fromRGB(235, 115, 115)
 CloseBtn.Font = Enum.Font.GothamBold
-CloseBtn.TextSize = 14
+CloseBtn.TextSize = 15
+CloseBtn.AutoButtonColor = false
 CloseBtn.Parent = Header
-addCorner(CloseBtn, 6)
+addCorner(CloseBtn, 7)
+addStroke(CloseBtn, Color3.fromRGB(68, 42, 48), 1)
 
--- Tabs Bar (3 tabs)
-local TabBar = Instance.new("Frame")
-TabBar.Size = UDim2.new(1, -20, 0, 30)
-TabBar.Position = UDim2.new(0, 10, 0, 46)
-TabBar.BackgroundColor3 = Color3.fromRGB(15, 17, 22)
-TabBar.BorderSizePixel = 0
-TabBar.Parent = Frame
-addCorner(TabBar, 8)
+CloseBtn.MouseEnter:Connect(function() tween(CloseBtn, { BackgroundColor3 = Color3.fromRGB(175, 52, 60), TextColor3 = Color3.new(1, 1, 1) }) end)
+CloseBtn.MouseLeave:Connect(function() tween(CloseBtn, { BackgroundColor3 = Color3.fromRGB(36, 28, 34), TextColor3 = Color3.fromRGB(235, 115, 115) }) end)
 
-local function makeTabBtn(text, idx)
-    local b = Instance.new("TextButton")
-    b.Size = UDim2.new(1 / 3, -4, 1, -4)
-    b.Position = UDim2.new((idx - 1) / 3, 2, 0, 2)
-    b.BackgroundColor3 = idx == 1 and Color3.fromRGB(56, 120, 220) or Color3.fromRGB(15, 17, 22)
-    b.Text = text
-    b.TextColor3 = idx == 1 and Color3.new(1, 1, 1) or Color3.fromRGB(180, 185, 200)
-    b.Font = Enum.Font.GothamSemibold
-    b.TextSize = 11
-    b.Parent = TabBar
-    addCorner(b, 6)
-    return b
-end
+-- Body: Left Sidebar + Right Content Area
+local Body = Instance.new("Frame")
+Body.Size = UDim2.new(1, 0, 1, -44)
+Body.Position = UDim2.new(0, 0, 0, 44)
+Body.BackgroundTransparency = 1
+Body.Parent = Window
 
-local WPTabBtn = makeTabBtn("Waypoints", 1)
-local TrainTabBtn = makeTabBtn("Train / Quest", 2)
-local StatsTabBtn = makeTabBtn("Stats & ETA", 3)
+local Sidebar = Instance.new("Frame")
+Sidebar.Size = UDim2.new(0, 148, 1, 0)
+Sidebar.BackgroundColor3 = THEME.SidebarBg
+Sidebar.BackgroundTransparency = 0.2
+Sidebar.BorderSizePixel = 0
+Sidebar.Parent = Body
 
-local function makePage()
-    local p = Instance.new("Frame")
-    p.Size = UDim2.new(1, -20, 1, -90)
-    p.Position = UDim2.new(0, 10, 0, 82)
-    p.BackgroundTransparency = 1
-    p.Visible = false
-    p.Parent = Frame
-    return p
-end
+local SideBorder = Instance.new("Frame")
+SideBorder.Size = UDim2.new(0, 1, 1, 0)
+SideBorder.Position = UDim2.new(1, -1, 0, 0)
+SideBorder.BackgroundColor3 = THEME.BorderSoft
+SideBorder.BorderSizePixel = 0
+SideBorder.Parent = Sidebar
 
-local WPPage = makePage()
-WPPage.Visible = true
-local TrainPage = makePage()
-local StatsPage = makePage()
+local SideList = Instance.new("Frame")
+SideList.Size = UDim2.new(1, 0, 1, -44)
+SideList.BackgroundTransparency = 1
+SideList.Parent = Sidebar
+addPad(SideList, 10, 10, 10, 10)
 
-local function selectTab(activeBtn)
-    for _, pair in ipairs({{WPTabBtn, WPPage}, {TrainTabBtn, TrainPage}, {StatsTabBtn, StatsPage}}) do
-        local isSel = pair[1] == activeBtn
-        pair[2].Visible = isSel
-        pair[1].BackgroundColor3 = isSel and Color3.fromRGB(56, 120, 220) or Color3.fromRGB(15, 17, 22)
-        pair[1].TextColor3 = isSel and Color3.new(1, 1, 1) or Color3.fromRGB(180, 185, 200)
+local SideLayout = Instance.new("UIListLayout")
+SideLayout.Padding = UDim.new(0, 6)
+SideLayout.SortOrder = Enum.SortOrder.LayoutOrder
+SideLayout.Parent = SideList
+
+local SideFooter = Instance.new("TextLabel")
+SideFooter.Size = UDim2.new(1, -20, 0, 28)
+SideFooter.Position = UDim2.new(0, 10, 1, -34)
+SideFooter.BackgroundColor3 = THEME.CardBg
+SideFooter.Text = "MQ #-- | Idle"
+SideFooter.TextColor3 = THEME.TextSecondary
+SideFooter.Font = Enum.Font.GothamMedium
+SideFooter.TextSize = 10
+SideFooter.TextTruncate = Enum.TextTruncate.AtEnd
+SideFooter.Parent = Sidebar
+addCorner(SideFooter, 6)
+addStroke(SideFooter, THEME.BorderSoft, 1)
+
+local ContentArea = Instance.new("Frame")
+ContentArea.Size = UDim2.new(1, -148, 1, 0)
+ContentArea.Position = UDim2.new(0, 148, 0, 0)
+ContentArea.BackgroundTransparency = 1
+ContentArea.Parent = Body
+
+-- === COMPONENT FACTORY ===
+local tabs = {}
+local activeTab = nil
+
+local function selectTab(tabObj)
+    activeTab = tabObj
+    for _, t in ipairs(tabs) do
+        local isSel = (t == tabObj)
+        t.page.Visible = isSel
+        tween(t.btn, {
+            BackgroundColor3 = isSel and Color3.fromRGB(30, 38, 54) or THEME.SidebarBg,
+            BackgroundTransparency = isSel and 0 or 1,
+        }, 0.14)
+        tween(t.label, { TextColor3 = isSel and THEME.TextPrimary or THEME.TextSecondary }, 0.14)
+        tween(t.indicator, { BackgroundTransparency = isSel and 0 or 1 }, 0.14)
     end
 end
 
-WPTabBtn.MouseButton1Click:Connect(function() selectTab(WPTabBtn) end)
-TrainTabBtn.MouseButton1Click:Connect(function() selectTab(TrainTabBtn) end)
-StatsTabBtn.MouseButton1Click:Connect(function() selectTab(StatsTabBtn) end)
+local function createTab(name, order)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, 0, 0, 34)
+    btn.BackgroundColor3 = THEME.SidebarBg
+    btn.BackgroundTransparency = 1
+    btn.Text = ""
+    btn.AutoButtonColor = false
+    btn.LayoutOrder = order
+    btn.Parent = SideList
+    addCorner(btn, 8)
 
-CloseBtn.Activated:Connect(function()
-    autoTP = false
-    autoMS = false
-    autoJF = false
-    autoMed = false
-    autoBestWeight = false
-    autoRespawn = false
-    autoHitNPC = false
-    tpToNPC = false
-    smartBTFarm = false
-    autoQuestClaim = false
-    autoMainQuest = false
-    activeZoneStat = nil
-    pcall(clearZonePlatform)
-    for _, c in ipairs(connections) do
-        pcall(function() c:Disconnect() end)
+    local indicator = Instance.new("Frame")
+    indicator.Size = UDim2.new(0, 3, 0, 18)
+    indicator.Position = UDim2.new(0, 4, 0.5, -9)
+    indicator.BackgroundColor3 = THEME.Accent
+    indicator.BackgroundTransparency = 1
+    indicator.BorderSizePixel = 0
+    indicator.Parent = btn
+    addCorner(indicator, 2)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -18, 1, 0)
+    lbl.Position = UDim2.new(0, 14, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = name
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextColor3 = THEME.TextSecondary
+    lbl.Font = Enum.Font.GothamSemibold
+    lbl.TextSize = 12
+    lbl.Parent = btn
+
+    local page = Instance.new("ScrollingFrame")
+    page.Size = UDim2.new(1, 0, 1, 0)
+    page.BackgroundTransparency = 1
+    page.BorderSizePixel = 0
+    page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    page.CanvasSize = UDim2.new(0, 0, 0, 0)
+    page.ScrollBarThickness = 3
+    page.ScrollBarImageColor3 = Color3.fromRGB(68, 74, 94)
+    page.Visible = false
+    page.Parent = ContentArea
+    addPad(page, 12, 14, 14, 14)
+
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 8)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Parent = page
+
+    local tabObj = { btn = btn, label = lbl, indicator = indicator, page = page }
+    table.insert(tabs, tabObj)
+
+    btn.Activated:Connect(function() selectTab(tabObj) end)
+    btn.MouseEnter:Connect(function()
+        if activeTab ~= tabObj then
+            tween(btn, { BackgroundColor3 = THEME.CardBg, BackgroundTransparency = 0.3 })
+        end
+    end)
+    btn.MouseLeave:Connect(function()
+        if activeTab ~= tabObj then
+            tween(btn, { BackgroundTransparency = 1 })
+        end
+    end)
+
+    return page
+end
+
+local function addSectionHeader(parent, title, order)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, 0, 0, 18)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = string.upper(title)
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextColor3 = THEME.TextMuted
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 10
+    lbl.LayoutOrder = order
+    lbl.Parent = parent
+    return lbl
+end
+
+local function createCard(parent, height, order)
+    local card = Instance.new("Frame")
+    card.Size = UDim2.new(1, 0, 0, height)
+    card.BackgroundColor3 = THEME.CardBg
+    card.BorderSizePixel = 0
+    card.LayoutOrder = order
+    card.Parent = parent
+    addCorner(card, 9)
+    addStroke(card, THEME.BorderSoft, 1)
+    return card
+end
+
+local function createToggle(parent, title, desc, defaultVal, order, onChanged)
+    local card = Instance.new("TextButton")
+    card.Size = UDim2.new(1, 0, 0, desc and 46 or 36)
+    card.BackgroundColor3 = THEME.CardBg
+    card.Text = ""
+    card.AutoButtonColor = false
+    card.LayoutOrder = order
+    card.Parent = parent
+    addCorner(card, 9)
+    addStroke(card, THEME.BorderSoft, 1)
+
+    local tLbl = Instance.new("TextLabel")
+    tLbl.Size = UDim2.new(1, -64, 0, 18)
+    tLbl.Position = UDim2.new(0, 12, 0, desc and 6 or 9)
+    tLbl.BackgroundTransparency = 1
+    tLbl.Text = title
+    tLbl.TextXAlignment = Enum.TextXAlignment.Left
+    tLbl.TextColor3 = THEME.TextPrimary
+    tLbl.Font = Enum.Font.GothamSemibold
+    tLbl.TextSize = 12
+    tLbl.Parent = card
+
+    if desc then
+        local dLbl = Instance.new("TextLabel")
+        dLbl.Size = UDim2.new(1, -64, 0, 14)
+        dLbl.Position = UDim2.new(0, 12, 0, 25)
+        dLbl.BackgroundTransparency = 1
+        dLbl.Text = desc
+        dLbl.TextXAlignment = Enum.TextXAlignment.Left
+        dLbl.TextColor3 = THEME.TextSecondary
+        dLbl.Font = Enum.Font.Gotham
+        dLbl.TextSize = 10
+        dLbl.Parent = card
     end
-    ScreenGui:Destroy()
-end)
 
-local function makeBtn(parent, size, pos, text, bg)
+    local trackBg = Instance.new("Frame")
+    trackBg.Size = UDim2.new(0, 38, 0, 20)
+    trackBg.Position = UDim2.new(1, -50, 0.5, -10)
+    trackBg.BackgroundColor3 = defaultVal and THEME.Accent or THEME.TrackOff
+    trackBg.BorderSizePixel = 0
+    trackBg.Parent = card
+    addCorner(trackBg, 10)
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, 14, 0, 14)
+    knob.Position = defaultVal and UDim2.new(1, -17, 0.5, -7) or UDim2.new(0, 3, 0.5, -7)
+    knob.BackgroundColor3 = Color3.new(1, 1, 1)
+    knob.BorderSizePixel = 0
+    knob.Parent = trackBg
+    addCorner(knob, 7)
+
+    local state = defaultVal
+    local function setVisual(val)
+        state = val
+        tween(trackBg, { BackgroundColor3 = val and THEME.Accent or THEME.TrackOff }, 0.15)
+        tween(knob, { Position = val and UDim2.new(1, -17, 0.5, -7) or UDim2.new(0, 3, 0.5, -7) }, 0.15)
+    end
+
+    card.MouseEnter:Connect(function() tween(card, { BackgroundColor3 = THEME.CardHover }, 0.12) end)
+    card.MouseLeave:Connect(function() tween(card, { BackgroundColor3 = THEME.CardBg }, 0.12) end)
+    card.Activated:Connect(function()
+        setVisual(not state)
+        onChanged(state)
+    end)
+
+    return { set = setVisual, card = card }
+end
+
+local function createActionBtn(parent, size, pos, text, color, callback)
     local b = Instance.new("TextButton")
     b.Size = size
     b.Position = pos
-    b.BackgroundColor3 = bg
+    b.BackgroundColor3 = color or THEME.CardHover
     b.Text = text
-    b.TextColor3 = Color3.new(1, 1, 1)
+    b.TextColor3 = THEME.TextPrimary
     b.Font = Enum.Font.GothamSemibold
     b.TextSize = 11
+    b.AutoButtonColor = false
     b.Parent = parent
     addCorner(b, 8)
+    addStroke(b, THEME.Border, 1)
+
+    local baseCol = b.BackgroundColor3
+    b.MouseEnter:Connect(function()
+        tween(b, { BackgroundColor3 = baseCol:Lerp(Color3.new(1, 1, 1), 0.08) }, 0.1)
+    end)
+    b.MouseLeave:Connect(function()
+        tween(b, { BackgroundColor3 = baseCol }, 0.1)
+    end)
+    if callback then
+        b.Activated:Connect(callback)
+    end
     return b
 end
 
--- === WAYPOINTS PAGE ===
-local AddBtn = makeBtn(WPPage, UDim2.new(0.32, 0, 0, 28), UDim2.new(0, 0, 0, 0), "+ Add", Color3.fromRGB(46, 160, 95))
-local ClearBtn = makeBtn(WPPage, UDim2.new(0.28, 0, 0, 28), UDim2.new(0.34, 0, 0, 0), "Clear", Color3.fromRGB(45, 48, 60))
-ClearBtn.TextColor3 = Color3.fromRGB(220, 110, 110)
-local AutoBtn = makeBtn(WPPage, UDim2.new(0.36, 0, 0, 28), UDim2.new(0.64, 0, 0, 0), "Auto TP: OFF", Color3.fromRGB(42, 46, 58))
+-- === FORWARD DECLARATIONS FOR UI CALLBACKS ===
+local equipBestWeight, applyMeditation, stopActiveZoneTools
 
-local FlyBtn = makeBtn(WPPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0, 0, 0, 34), "Auto Fly: OFF", Color3.fromRGB(42, 46, 58))
-local RespawnBtn = makeBtn(WPPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 0, 0, 34), "Respawn: ON", Color3.fromRGB(56, 120, 220))
+-- === BUILD 5 TABS ===
+local pageWaypoints = createTab("Waypoints", 1)
+local pageTraining  = createTab("Training", 2)
+local pageZones     = createTab("Zones & Farm", 3)
+local pageCombat    = createTab("Combat", 4)
+local pageStats     = createTab("Stats & ETA", 5)
 
-local TPBackBtn = makeBtn(WPPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0, 0, 0, 68), "TP Back: OFF", Color3.fromRGB(42, 46, 58))
-local IdleBtn = makeBtn(WPPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 0, 0, 68), "Anti-Idle: ON", Color3.fromRGB(56, 120, 220))
+selectTab(tabs[1])
 
-local List = Instance.new("ScrollingFrame")
-List.Size = UDim2.new(1, 0, 1, -104)
-List.Position = UDim2.new(0, 0, 0, 104)
-List.BackgroundColor3 = Color3.fromRGB(15, 17, 22)
-List.BorderSizePixel = 0
-List.AutomaticCanvasSize = Enum.AutomaticSize.Y
-List.CanvasSize = UDim2.new(0, 0, 0, 0)
-List.ScrollBarThickness = 4
-List.ScrollBarImageColor3 = Color3.fromRGB(80, 85, 105)
-List.Parent = WPPage
-addCorner(List, 8)
-addStroke(List, Color3.fromRGB(38, 41, 52), 1)
+-- === TAB 1: WAYPOINTS ===
+addSectionHeader(pageWaypoints, "Waypoint Controls", 1)
 
-local Padding = Instance.new("UIPadding")
-Padding.PaddingTop = UDim.new(0, 6)
-Padding.PaddingBottom = UDim.new(0, 6)
-Padding.PaddingLeft = UDim.new(0, 6)
-Padding.PaddingRight = UDim.new(0, 6)
-Padding.Parent = List
+local wpActionRow = Instance.new("Frame")
+wpActionRow.Size = UDim2.new(1, 0, 0, 32)
+wpActionRow.BackgroundTransparency = 1
+wpActionRow.LayoutOrder = 2
+wpActionRow.Parent = pageWaypoints
 
-local Layout = Instance.new("UIListLayout")
-Layout.Padding = UDim.new(0, 6)
-Layout.SortOrder = Enum.SortOrder.LayoutOrder
-Layout.Parent = List
+local wpListFrame = createCard(pageWaypoints, 160, 3)
+wpListFrame.ClipsDescendants = true
+local wpScroll = Instance.new("ScrollingFrame")
+wpScroll.Size = UDim2.new(1, 0, 1, 0)
+wpScroll.BackgroundTransparency = 1
+wpScroll.BorderSizePixel = 0
+wpScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+wpScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+wpScroll.ScrollBarThickness = 3
+wpScroll.ScrollBarImageColor3 = Color3.fromRGB(70, 76, 96)
+wpScroll.Parent = wpListFrame
+addPad(wpScroll, 6, 6, 6, 6)
 
--- === TRAIN / QUEST PAGE ===
-local MSBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0, 0, 0, 0), "Auto MS: ON", Color3.fromRGB(46, 160, 95))
-local JFBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 0, 0, 0), "Auto JF: ON", Color3.fromRGB(46, 160, 95))
-local MedBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0, 0, 0, 34), "Meditate: OFF", Color3.fromRGB(42, 46, 58))
-local WeightBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 0, 0, 34), "Best Weight: ON", Color3.fromRGB(56, 120, 220))
+local wpScrollLayout = Instance.new("UIListLayout")
+wpScrollLayout.Padding = UDim.new(0, 5)
+wpScrollLayout.SortOrder = Enum.SortOrder.LayoutOrder
+wpScrollLayout.Parent = wpScroll
 
-local HitNPCBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0, 0, 0, 68), "Auto Hit: OFF", Color3.fromRGB(42, 46, 58))
-local TPNPCBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0.51, 0, 0, 68), "TP: OFF", Color3.fromRGB(42, 46, 58))
+addSectionHeader(pageWaypoints, "Movement & Survival", 4)
+createToggle(pageWaypoints, "Auto Cycle Waypoints", "Automatically teleport through saved points", autoTP, 5, function(v) autoTP = v end)
+createToggle(pageWaypoints, "Auto Fly on Teleport", "Engage built-in flight when teleporting", autoFly, 6, function(v) autoFly = v end)
+createToggle(pageWaypoints, "Auto Respawn", "Press Play automatically on IntroGui after death", autoRespawn, 7, function(v) autoRespawn = v end)
+createToggle(pageWaypoints, "Teleport Back on Death", "Return to death spot after respawning", tpBackOnRespawn, 8, function(v) tpBackOnRespawn = v end)
+createToggle(pageWaypoints, "Anti-Idle Protection", "Prevent 20-minute Roblox AFK kick", antiIdle, 9, function(v) antiIdle = v end)
 
--- NPC Range Slider (15 - 600 studs)
-local SliderWrap = Instance.new("Frame")
-SliderWrap.Size = UDim2.new(1, 0, 0, 26)
-SliderWrap.Position = UDim2.new(0, 0, 0, 98)
-SliderWrap.BackgroundColor3 = Color3.fromRGB(15, 17, 22)
-SliderWrap.BorderSizePixel = 0
-SliderWrap.Parent = TrainPage
-addCorner(SliderWrap, 6)
-addStroke(SliderWrap, Color3.fromRGB(38, 41, 52), 1)
+-- === TAB 2: TRAINING ===
+addSectionHeader(pageTraining, "Stat Automation", 1)
+createToggle(pageTraining, "Auto Movement Speed", "Fires Add_MS_Request continuously", autoMS, 2, function(v) autoMS = v end)
+createToggle(pageTraining, "Auto Jump Force", "Fires Add_JF_Request continuously", autoJF, 3, function(v) autoJF = v end)
+local medToggle = createToggle(pageTraining, "Auto Meditate (Psychic)", "Equips Meditate and syncs Meditation_Request", autoMed, 4, function(v)
+    autoMed = v
+    task.spawn(applyMeditation, v)
+end)
+createToggle(pageTraining, "Auto Best Weight", "Equips heaviest weight matching your MS & JF", autoBestWeight, 5, function(v)
+    autoBestWeight = v
+    if v then task.spawn(equipBestWeight) end
+end)
 
-local SliderLbl = Instance.new("TextButton")
-SliderLbl.Size = UDim2.new(0, 96, 1, 0)
-SliderLbl.Position = UDim2.new(0, 8, 0, 0)
-SliderLbl.BackgroundTransparency = 1
-SliderLbl.Text = "Range: 80"
-SliderLbl.TextXAlignment = Enum.TextXAlignment.Left
-SliderLbl.TextColor3 = Color3.fromRGB(200, 206, 220)
-SliderLbl.Font = Enum.Font.GothamSemibold
-SliderLbl.TextSize = 11
-SliderLbl.Parent = SliderWrap
+addSectionHeader(pageTraining, "Live Training Summary", 6)
+local trainSummaryCard = createCard(pageTraining, 76, 7)
+addPad(trainSummaryCard, 10, 12, 10, 12)
+local TrainStatsBox = Instance.new("TextLabel")
+TrainStatsBox.Size = UDim2.new(1, 0, 1, 0)
+TrainStatsBox.BackgroundTransparency = 1
+TrainStatsBox.Text = "MS: -- (+--/s)  |  JF: -- (+--/s)\nWeight: Tier --/--  |  Next: ---"
+TrainStatsBox.TextXAlignment = Enum.TextXAlignment.Left
+TrainStatsBox.TextYAlignment = Enum.TextYAlignment.Top
+TrainStatsBox.TextColor3 = THEME.TextSecondary
+TrainStatsBox.Font = Enum.Font.GothamMedium
+TrainStatsBox.TextSize = 11
+TrainStatsBox.Parent = trainSummaryCard
 
-local RangeInput = Instance.new("TextBox")
-RangeInput.Size = UDim2.new(0, 88, 0, 20)
-RangeInput.Position = UDim2.new(0, 6, 0.5, -10)
-RangeInput.BackgroundColor3 = Color3.fromRGB(28, 32, 42)
-RangeInput.Text = "80"
-RangeInput.PlaceholderText = "num / inf"
-RangeInput.TextColor3 = Color3.new(1, 1, 1)
-RangeInput.Font = Enum.Font.GothamSemibold
-RangeInput.TextSize = 11
-RangeInput.Visible = false
-RangeInput.ClearTextOnFocus = true
-RangeInput.Parent = SliderWrap
-addCorner(RangeInput, 4)
+-- === TAB 3: ZONES & FARM ===
+addSectionHeader(pageZones, "Quests", 1)
+createToggle(pageZones, "Auto Main Quest", "Auto trains required stats, kills Bullies & turns in", autoMainQuest, 2, function(v)
+    autoMainQuest = v
+    if not v then
+        stopActiveZoneTools("PS")
+        stopActiveZoneTools("FS")
+        stopActiveZoneTools("BT")
+    end
+end)
+createToggle(pageZones, "Auto Claim Quests", "Claims finished Daily, Weekly & Main quests", autoQuestClaim, 3, function(v) autoQuestClaim = v end)
 
-local SliderTrack = Instance.new("Frame")
-SliderTrack.Size = UDim2.new(1, -116, 0, 6)
-SliderTrack.Position = UDim2.new(0, 104, 0.5, -3)
-SliderTrack.BackgroundColor3 = Color3.fromRGB(40, 44, 56)
-SliderTrack.BorderSizePixel = 0
-SliderTrack.Parent = SliderWrap
-addCorner(SliderTrack, 3)
+addSectionHeader(pageZones, "Training Zone Lock", 4)
+local zoneBarCard = createCard(pageZones, 42, 5)
+addPad(zoneBarCard, 6, 8, 6, 8)
+local zoneBtnRow = Instance.new("Frame")
+zoneBtnRow.Size = UDim2.new(1, 0, 1, 0)
+zoneBtnRow.BackgroundTransparency = 1
+zoneBtnRow.Parent = zoneBarCard
 
-local SliderFill = Instance.new("Frame")
-SliderFill.Size = UDim2.new((80 - 15) / (600 - 15), 0, 1, 0)
-SliderFill.BackgroundColor3 = Color3.fromRGB(200, 75, 75)
-SliderFill.BorderSizePixel = 0
-SliderFill.Parent = SliderTrack
-addCorner(SliderFill, 3)
+local ZoneBTBtn = createActionBtn(zoneBtnRow, UDim2.new(0.32, 0, 1, 0), UDim2.new(0, 0, 0, 0), "Zone BT: OFF", THEME.CardHover)
+local ZoneFSBtn = createActionBtn(zoneBtnRow, UDim2.new(0.32, 0, 1, 0), UDim2.new(0.34, 0, 0, 0), "Zone FS: OFF", THEME.CardHover)
+local ZonePSBtn = createActionBtn(zoneBtnRow, UDim2.new(0.32, 0, 1, 0), UDim2.new(0.68, 0, 0, 0), "Zone PS: OFF", THEME.CardHover)
 
-local SliderKnob = Instance.new("TextButton")
-SliderKnob.Size = UDim2.new(0, 14, 0, 14)
-SliderKnob.AnchorPoint = Vector2.new(0.5, 0.5)
-SliderKnob.Position = UDim2.new((80 - 15) / (600 - 15), 0, 0.5, 0)
-SliderKnob.BackgroundColor3 = Color3.new(1, 1, 1)
-SliderKnob.Text = ""
-SliderKnob.Parent = SliderTrack
-addCorner(SliderKnob, 7)
+addSectionHeader(pageZones, "BT + Mob Safe Farm", 6)
+createToggle(pageZones, "BT + Mob Farm", "Trains BT until Escape HP%, then farms mobs to 100%", smartBTFarm, 7, function(v)
+    smartBTFarm = v
+    smartFarmState = "BT"
+end)
 
-local MainQuestBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0, 0, 0, 130), "MainQuest: OFF", Color3.fromRGB(42, 46, 58))
-local QuestClaimBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0.51, 0, 0, 130), "Auto Claim: OFF", Color3.fromRGB(42, 46, 58))
+local farmConfigCard = createCard(pageZones, 78, 8)
+addPad(farmConfigCard, 8, 8, 8, 8)
 
-local ZoneBTBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0, 0, 0, 162), "Zone BT: OFF", Color3.fromRGB(42, 46, 58))
-local ZoneFSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0.34, 0, 0, 162), "Zone FS: OFF", Color3.fromRGB(42, 46, 58))
-local ZonePSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0.68, 0, 0, 162), "Zone PS: OFF", Color3.fromRGB(42, 46, 58))
-
-local SmartBTBtn = makeBtn(TrainPage, UDim2.new(0.55, 0, 0, 26), UDim2.new(0, 0, 0, 194), "BT+Mob Farm: OFF", Color3.fromRGB(42, 46, 58))
-local EscapePctBtn = makeBtn(TrainPage, UDim2.new(0.43, 0, 0, 26), UDim2.new(0.57, 0, 0, 194), "Esc: 15%", Color3.fromRGB(45, 48, 60))
-
+local SmartBTZoneBtn = createActionBtn(farmConfigCard, UDim2.new(0.56, 0, 0, 28), UDim2.new(0, 0, 0, 0), "BT: 1B GreenFire", THEME.CardHover)
+local EscapePctBtn = createActionBtn(farmConfigCard, UDim2.new(0.42, 0, 0, 28), UDim2.new(0.58, 0, 0, 0), "Esc: 15% (dbl-click)", THEME.CardHover)
 local EscapeInput = Instance.new("TextBox")
-EscapeInput.Size = UDim2.new(0.43, 0, 0, 26)
-EscapeInput.Position = UDim2.new(0.57, 0, 0, 194)
-EscapeInput.BackgroundColor3 = Color3.fromRGB(28, 32, 42)
+EscapeInput.Size = UDim2.new(0.42, 0, 0, 28)
+EscapeInput.Position = UDim2.new(0.58, 0, 0, 0)
+EscapeInput.BackgroundColor3 = THEME.InputBg
 EscapeInput.Text = "15"
 EscapeInput.PlaceholderText = "HP %"
-EscapeInput.TextColor3 = Color3.new(1, 1, 1)
+EscapeInput.TextColor3 = THEME.TextPrimary
 EscapeInput.Font = Enum.Font.GothamSemibold
 EscapeInput.TextSize = 11
 EscapeInput.Visible = false
 EscapeInput.ClearTextOnFocus = true
-EscapeInput.Parent = TrainPage
+EscapeInput.Parent = farmConfigCard
 addCorner(EscapeInput, 8)
+addStroke(EscapeInput, THEME.Accent, 1)
 
-local SmartBTZoneBtn = makeBtn(TrainPage, UDim2.new(0.55, 0, 0, 24), UDim2.new(0, 0, 0, 224), "BT: 1B GreenFire", Color3.fromRGB(45, 48, 60))
-local SmartMobBtn = makeBtn(TrainPage, UDim2.new(0.43, 0, 0, 24), UDim2.new(0.57, 0, 0, 224), "Mob: City Bully", Color3.fromRGB(45, 48, 60))
+local SmartMobBtn = createActionBtn(farmConfigCard, UDim2.new(1, 0, 0, 28), UDim2.new(0, 0, 0, 34), "Target Mob: City Bully", THEME.CardHover)
 
-local TrainStatsBox = Instance.new("TextLabel")
-TrainStatsBox.Size = UDim2.new(1, 0, 1, -256)
-TrainStatsBox.Position = UDim2.new(0, 0, 0, 256)
-TrainStatsBox.BackgroundColor3 = Color3.fromRGB(15, 17, 22)
-TrainStatsBox.Text = "MS: --  |  JF: --\nWeight: --  |  Next: ---\nZone: OFF | Quest: --"
-TrainStatsBox.TextColor3 = Color3.fromRGB(185, 192, 210)
-TrainStatsBox.Font = Enum.Font.Gotham
-TrainStatsBox.TextSize = 11
-TrainStatsBox.Parent = TrainPage
-addCorner(TrainStatsBox, 8)
-addStroke(TrainStatsBox, Color3.fromRGB(38, 41, 52), 1)
+local zoneStatusCard = createCard(pageZones, 64, 9)
+addPad(zoneStatusCard, 8, 12, 8, 12)
+local ZoneStatusLbl = Instance.new("TextLabel")
+ZoneStatusLbl.Size = UDim2.new(1, 0, 1, 0)
+ZoneStatusLbl.BackgroundTransparency = 1
+ZoneStatusLbl.Text = "Zone: OFF\nMainQuest: --"
+ZoneStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
+ZoneStatusLbl.TextYAlignment = Enum.TextYAlignment.Top
+ZoneStatusLbl.TextWrapped = true
+ZoneStatusLbl.TextColor3 = THEME.TextSecondary
+ZoneStatusLbl.Font = Enum.Font.GothamMedium
+ZoneStatusLbl.TextSize = 11
+ZoneStatusLbl.Parent = zoneStatusCard
 
--- === STATS & ETA PAGE ===
-local StatsCard = Instance.new("Frame")
-StatsCard.Size = UDim2.new(1, 0, 0, 175)
-StatsCard.BackgroundColor3 = Color3.fromRGB(15, 17, 22)
-StatsCard.BorderSizePixel = 0
-StatsCard.Parent = StatsPage
-addCorner(StatsCard, 8)
-addStroke(StatsCard, Color3.fromRGB(38, 41, 52), 1)
+-- === TAB 4: COMBAT ===
+addSectionHeader(pageCombat, "Auto Target & Attack", 1)
+createToggle(pageCombat, "Auto Hit NPCs", "Fires skills (and Fist Training in melee) at nearest low-HP mob", autoHitNPC, 2, function(v) autoHitNPC = v end)
+createToggle(pageCombat, "TP Behind NPC", "Teleports behind & slightly above target while attacking", tpToNPC, 3, function(v) tpToNPC = v end)
 
-local function makeStatRow(y, color)
+addSectionHeader(pageCombat, "Targeting Range", 4)
+local sliderCard = createCard(pageCombat, 62, 5)
+addPad(sliderCard, 8, 12, 8, 12)
+
+local SliderLbl = Instance.new("TextButton")
+SliderLbl.Size = UDim2.new(1, 0, 0, 20)
+SliderLbl.BackgroundTransparency = 1
+SliderLbl.Text = "Range: 80 studs  (double-click to edit)"
+SliderLbl.TextXAlignment = Enum.TextXAlignment.Left
+SliderLbl.TextColor3 = THEME.TextPrimary
+SliderLbl.Font = Enum.Font.GothamSemibold
+SliderLbl.TextSize = 11
+SliderLbl.Parent = sliderCard
+
+local RangeInput = Instance.new("TextBox")
+RangeInput.Size = UDim2.new(0, 120, 0, 22)
+RangeInput.Position = UDim2.new(0, 0, 0, 0)
+RangeInput.BackgroundColor3 = THEME.InputBg
+RangeInput.Text = "80"
+RangeInput.PlaceholderText = "studs or inf"
+RangeInput.TextColor3 = THEME.TextPrimary
+RangeInput.Font = Enum.Font.GothamSemibold
+RangeInput.TextSize = 11
+RangeInput.Visible = false
+RangeInput.ClearTextOnFocus = true
+RangeInput.Parent = sliderCard
+addCorner(RangeInput, 6)
+addStroke(RangeInput, THEME.Accent, 1)
+
+local SliderTrack = Instance.new("Frame")
+SliderTrack.Size = UDim2.new(1, 0, 0, 8)
+SliderTrack.Position = UDim2.new(0, 0, 0, 30)
+SliderTrack.BackgroundColor3 = THEME.TrackOff
+SliderTrack.BorderSizePixel = 0
+SliderTrack.Parent = sliderCard
+addCorner(SliderTrack, 4)
+
+local SliderFill = Instance.new("Frame")
+SliderFill.Size = UDim2.new((80 - 15) / (600 - 15), 0, 1, 0)
+SliderFill.BackgroundColor3 = THEME.Danger
+SliderFill.BorderSizePixel = 0
+SliderFill.Parent = SliderTrack
+addCorner(SliderFill, 4)
+
+local SliderKnob = Instance.new("TextButton")
+SliderKnob.Size = UDim2.new(0, 16, 0, 16)
+SliderKnob.AnchorPoint = Vector2.new(0.5, 0.5)
+SliderKnob.Position = UDim2.new((80 - 15) / (600 - 15), 0, 0.5, 0)
+SliderKnob.BackgroundColor3 = Color3.new(1, 1, 1)
+SliderKnob.Text = ""
+SliderKnob.AutoButtonColor = false
+SliderKnob.Parent = SliderTrack
+addCorner(SliderKnob, 8)
+
+-- === TAB 5: STATS & ETA ===
+addSectionHeader(pageStats, "Live Stats & Gain Rates", 1)
+local statsCard = createCard(pageStats, 188, 2)
+addPad(statsCard, 8, 12, 8, 12)
+
+local function makeStatRow(y, col)
     local l = Instance.new("TextLabel")
-    l.Size = UDim2.new(1, -16, 0, 22)
-    l.Position = UDim2.new(0, 8, 0, y)
+    l.Size = UDim2.new(1, 0, 0, 20)
+    l.Position = UDim2.new(0, 0, 0, y)
     l.BackgroundTransparency = 1
     l.TextXAlignment = Enum.TextXAlignment.Left
-    l.TextColor3 = color
+    l.TextColor3 = col
     l.Font = Enum.Font.GothamMedium
     l.TextSize = 11
     l.Text = "..."
-    l.Parent = StatsCard
+    l.Parent = statsCard
     return l
 end
 
-local btRow = makeStatRow(8, Color3.fromRGB(255, 160, 80))
-local fsRow = makeStatRow(32, Color3.fromRGB(110, 185, 255))
-local psRow = makeStatRow(56, Color3.fromRGB(200, 125, 255))
-local msRow = makeStatRow(80, Color3.fromRGB(100, 220, 190))
-local jfRow = makeStatRow(104, Color3.fromRGB(110, 225, 120))
-local weightRow = makeStatRow(128, Color3.fromRGB(215, 225, 120))
-local hpRow = makeStatRow(150, Color3.fromRGB(185, 192, 210))
+local btRow     = makeStatRow(0,   Color3.fromRGB(255, 165, 92))
+local fsRow     = makeStatRow(22,  Color3.fromRGB(115, 190, 255))
+local psRow     = makeStatRow(44,  Color3.fromRGB(205, 130, 255))
+local msRow     = makeStatRow(66,  Color3.fromRGB(96, 225, 195))
+local jfRow     = makeStatRow(88,  Color3.fromRGB(115, 228, 125))
+local tokRow    = makeStatRow(110, Color3.fromRGB(250, 215, 95))
+local weightRow = makeStatRow(132, Color3.fromRGB(190, 200, 220))
+local hpRow     = makeStatRow(152, Color3.fromRGB(235, 120, 120))
 
--- Custom Goal ETA Calculator
-local CalcCard = Instance.new("Frame")
-CalcCard.Size = UDim2.new(1, 0, 1, -183)
-CalcCard.Position = UDim2.new(0, 0, 0, 183)
-CalcCard.BackgroundColor3 = Color3.fromRGB(15, 17, 22)
-CalcCard.BorderSizePixel = 0
-CalcCard.Parent = StatsPage
-addCorner(CalcCard, 8)
-addStroke(CalcCard, Color3.fromRGB(38, 41, 52), 1)
-
-local CalcTitle = Instance.new("TextLabel")
-CalcTitle.Size = UDim2.new(1, -16, 0, 22)
-CalcTitle.Position = UDim2.new(0, 8, 0, 6)
-CalcTitle.BackgroundTransparency = 1
-CalcTitle.TextXAlignment = Enum.TextXAlignment.Left
-CalcTitle.Text = "Goal ETA Calculator"
-CalcTitle.TextColor3 = Color3.fromRGB(230, 234, 245)
-CalcTitle.Font = Enum.Font.GothamBold
-CalcTitle.TextSize = 12
-CalcTitle.Parent = CalcCard
+addSectionHeader(pageStats, "Goal ETA Calculator", 3)
+local calcCard = createCard(pageStats, 124, 4)
+addPad(calcCard, 10, 12, 10, 12)
 
 local statKeys = {"MS", "JF", "BT", "FS", "PS", "TOK"}
 local selectedStatIdx = 1
 
-local StatCycleBtn = makeBtn(CalcCard, UDim2.new(0.32, 0, 0, 28), UDim2.new(0, 8, 0, 32), "Stat: MS", Color3.fromRGB(45, 48, 60))
+local StatCycleBtn = createActionBtn(calcCard, UDim2.new(0.32, 0, 0, 28), UDim2.new(0, 0, 0, 0), "Stat: MS", THEME.CardHover)
 
 local GoalBox = Instance.new("TextBox")
-GoalBox.Size = UDim2.new(0.62, -16, 0, 28)
-GoalBox.Position = UDim2.new(0.34, 4, 0, 32)
-GoalBox.BackgroundColor3 = Color3.fromRGB(26, 29, 37)
+GoalBox.Size = UDim2.new(0.65, 0, 0, 28)
+GoalBox.Position = UDim2.new(0.35, 0, 0, 0)
+GoalBox.BackgroundColor3 = THEME.InputBg
 GoalBox.Text = "250K"
-GoalBox.PlaceholderText = "Goal (e.g. 1M, 100M)"
-GoalBox.TextColor3 = Color3.new(1, 1, 1)
-GoalBox.Font = Enum.Font.Gotham
+GoalBox.PlaceholderText = "Target (e.g. 1M, 100M)"
+GoalBox.TextColor3 = THEME.TextPrimary
+GoalBox.Font = Enum.Font.GothamSemibold
 GoalBox.TextSize = 12
 GoalBox.ClearTextOnFocus = false
-GoalBox.Parent = CalcCard
-addCorner(GoalBox, 6)
-addStroke(GoalBox, Color3.fromRGB(50, 54, 68), 1)
+GoalBox.Parent = calcCard
+addCorner(GoalBox, 8)
+addStroke(GoalBox, THEME.Border, 1)
 
 local CalcOutput = Instance.new("TextLabel")
-CalcOutput.Size = UDim2.new(1, -16, 1, -70)
-CalcOutput.Position = UDim2.new(0, 8, 0, 66)
+CalcOutput.Size = UDim2.new(1, 0, 0, 62)
+CalcOutput.Position = UDim2.new(0, 0, 0, 38)
 CalcOutput.BackgroundTransparency = 1
 CalcOutput.TextXAlignment = Enum.TextXAlignment.Left
 CalcOutput.TextYAlignment = Enum.TextYAlignment.Top
 CalcOutput.TextColor3 = Color3.fromRGB(130, 220, 255)
-CalcOutput.Font = Enum.Font.Gotham
+CalcOutput.Font = Enum.Font.GothamMedium
 CalcOutput.TextSize = 11
 CalcOutput.Text = "Progress: --\nRemaining: --\nETA: ---"
-CalcOutput.Parent = CalcCard
+CalcOutput.Parent = calcCard
 
-StatCycleBtn.MouseButton1Click:Connect(function()
+StatCycleBtn.Activated:Connect(function()
     selectedStatIdx = (selectedStatIdx % #statKeys) + 1
     StatCycleBtn.Text = "Stat: " .. statKeys[selectedStatIdx]
 end)
@@ -655,7 +951,7 @@ local function getTargetWeightTier(data)
     return bestTier, nextWeight
 end
 
-local function equipBestWeight()
+equipBestWeight = function()
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     local env = getMainEnv()
@@ -739,7 +1035,7 @@ local function equipToolByName(toolName, activate)
     return false
 end
 
-local function applyMeditation(active)
+applyMeditation = function(active)
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not (char and hum and hum.Health > 0) then return end
@@ -752,6 +1048,53 @@ local function applyMeditation(active)
         if char:FindFirstChild("Meditate") then
             hum:UnequipTools()
         end
+    end
+end
+
+local zonePlatform = nil
+local function clearZonePlatform()
+    if zonePlatform and zonePlatform.Parent then
+        zonePlatform:Destroy()
+    end
+    zonePlatform = nil
+end
+
+local function ensureAirPlatform(part)
+    if not part then return end
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local excl = { LocalPlayer.Character }
+    if zonePlatform then table.insert(excl, zonePlatform) end
+    params.FilterDescendantsInstances = excl
+    local hit = workspace:Raycast(part.Position, Vector3.new(0, -12, 0), params)
+    if hit then
+        clearZonePlatform()
+    else
+        if not (zonePlatform and zonePlatform.Parent) then
+            zonePlatform = Instance.new("Part")
+            zonePlatform.Name = "SPTSZonePlatform"
+            zonePlatform.Anchored = true
+            zonePlatform.CanCollide = true
+            zonePlatform.Transparency = 1
+            zonePlatform.Size = Vector3.new(14, 1, 14)
+            zonePlatform.Parent = workspace
+        end
+        zonePlatform.Position = part.Position - Vector3.new(0, 3.5, 0)
+    end
+end
+
+stopActiveZoneTools = function(prevZone)
+    zoneGeneration += 1
+    clearZonePlatform()
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not (char and hum) then return end
+    if prevZone == "PS" and not autoMed then
+        task.spawn(applyMeditation, false)
+    elseif prevZone == "FS" and char:FindFirstChild("Fist Training") then
+        hum:UnequipTools()
+    elseif prevZone == "BT" and char:FindFirstChild("Push Up") then
+        hum:UnequipTools()
     end
 end
 
@@ -807,7 +1150,6 @@ local function claimCompletedQuests(data)
         end
     end
 
-    -- Also auto-turn-in MainQuest if Done
     local mq = data.QuestData.MainQuest
     if mq and mq.Done then
         task.spawn(talkToSathopian)
@@ -822,7 +1164,6 @@ local function getMainQuestStatus(data)
         return mq.No, { done = true }
     end
 
-    -- Read active requirements directly from visible MainQuestFrame entries
     local sg = pGui:FindFirstChild("ScreenGui")
     local mf = sg and sg:FindFirstChild("MainQuestFrame")
     if mf then
@@ -872,54 +1213,42 @@ local function fireButton(btn)
     end
 end
 
+-- === WAYPOINT LIST LOGIC ===
 local function refreshList()
-    for _, child in ipairs(List:GetChildren()) do
-        if child:IsA("Frame") then
-            child:Destroy()
-        end
+    for _, child in ipairs(wpScroll:GetChildren()) do
+        if child:IsA("Frame") then child:Destroy() end
     end
 
     for i, wp in ipairs(waypoints) do
         local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, 0, 0, 32)
-        row.BackgroundColor3 = Color3.fromRGB(28, 31, 40)
+        row.Size = UDim2.new(1, 0, 0, 30)
+        row.BackgroundColor3 = THEME.HeaderBg
         row.BorderSizePixel = 0
         row.LayoutOrder = i
-        row.Parent = List
+        row.Parent = wpScroll
         addCorner(row, 6)
+        addStroke(row, THEME.BorderSoft, 1)
 
         local tpBtn = Instance.new("TextButton")
-        tpBtn.Size = UDim2.new(1, -36, 1, 0)
+        tpBtn.Size = UDim2.new(1, -34, 1, 0)
         tpBtn.BackgroundTransparency = 1
-        tpBtn.Text = string.format("  Waypoint %d  (%.0f, %.0f, %.0f)", i, wp.Position.X, wp.Position.Y, wp.Position.Z)
+        tpBtn.Text = string.format("  #%d  (%.0f, %.0f, %.0f)", i, wp.Position.X, wp.Position.Y, wp.Position.Z)
         tpBtn.TextXAlignment = Enum.TextXAlignment.Left
-        tpBtn.TextColor3 = Color3.fromRGB(230, 234, 242)
-        tpBtn.Font = Enum.Font.Gotham
-        tpBtn.TextSize = 12
+        tpBtn.TextColor3 = THEME.TextPrimary
+        tpBtn.Font = Enum.Font.GothamMedium
+        tpBtn.TextSize = 11
         tpBtn.Parent = row
-        tpBtn.MouseButton1Click:Connect(function()
-            tpTo(wp)
-        end)
+        tpBtn.Activated:Connect(function() tpTo(wp) end)
 
-        local delBtn = Instance.new("TextButton")
-        delBtn.Size = UDim2.new(0, 24, 0, 24)
-        delBtn.Position = UDim2.new(1, -28, 0.5, -12)
-        delBtn.BackgroundColor3 = Color3.fromRGB(48, 32, 36)
-        delBtn.Text = "×"
-        delBtn.TextColor3 = Color3.fromRGB(235, 100, 100)
-        delBtn.Font = Enum.Font.GothamBold
-        delBtn.TextSize = 14
-        delBtn.Parent = row
-        addCorner(delBtn, 5)
-        delBtn.MouseButton1Click:Connect(function()
+        local delBtn = createActionBtn(row, UDim2.new(0, 22, 0, 22), UDim2.new(1, -26, 0.5, -11), "×", Color3.fromRGB(48, 30, 34), function()
             table.remove(waypoints, i)
             refreshList()
         end)
+        delBtn.TextColor3 = Color3.fromRGB(235, 110, 110)
     end
 end
 
--- === BUTTON CONNECTIONS ===
-AddBtn.MouseButton1Click:Connect(function()
+createActionBtn(wpActionRow, UDim2.new(0.49, 0, 1, 0), UDim2.new(0, 0, 0, 0), "+ Add Position", THEME.Success, function()
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
     if root then
@@ -928,93 +1257,114 @@ AddBtn.MouseButton1Click:Connect(function()
     end
 end)
 
-ClearBtn.MouseButton1Click:Connect(function()
+local clearAllBtn = createActionBtn(wpActionRow, UDim2.new(0.49, 0, 1, 0), UDim2.new(0.51, 0, 0, 0), "Clear All", Color3.fromRGB(46, 30, 34), function()
     table.clear(waypoints)
     refreshList()
 end)
+clearAllBtn.TextColor3 = Color3.fromRGB(235, 115, 115)
 
-AutoBtn.MouseButton1Click:Connect(function()
-    autoTP = not autoTP
-    AutoBtn.Text = autoTP and "Auto TP: ON" or "Auto TP: OFF"
-    AutoBtn.BackgroundColor3 = autoTP and Color3.fromRGB(56, 120, 220) or Color3.fromRGB(42, 46, 58)
-end)
-
-FlyBtn.MouseButton1Click:Connect(function()
-    autoFly = not autoFly
-    FlyBtn.Text = autoFly and "Auto Fly: ON" or "Auto Fly: OFF"
-    FlyBtn.BackgroundColor3 = autoFly and Color3.fromRGB(56, 120, 220) or Color3.fromRGB(42, 46, 58)
-end)
-
-RespawnBtn.MouseButton1Click:Connect(function()
-    autoRespawn = not autoRespawn
-    RespawnBtn.Text = autoRespawn and "Respawn: ON" or "Respawn: OFF"
-    RespawnBtn.BackgroundColor3 = autoRespawn and Color3.fromRGB(56, 120, 220) or Color3.fromRGB(42, 46, 58)
-end)
-
-TPBackBtn.MouseButton1Click:Connect(function()
-    tpBackOnRespawn = not tpBackOnRespawn
-    TPBackBtn.Text = tpBackOnRespawn and "TP Back: ON" or "TP Back: OFF"
-    TPBackBtn.BackgroundColor3 = tpBackOnRespawn and Color3.fromRGB(56, 120, 220) or Color3.fromRGB(42, 46, 58)
-end)
-
-IdleBtn.MouseButton1Click:Connect(function()
-    antiIdle = not antiIdle
-    IdleBtn.Text = antiIdle and "Anti-Idle: ON" or "Anti-Idle: OFF"
-    IdleBtn.BackgroundColor3 = antiIdle and Color3.fromRGB(56, 120, 220) or Color3.fromRGB(42, 46, 58)
-end)
-
-MSBtn.MouseButton1Click:Connect(function()
-    autoMS = not autoMS
-    MSBtn.Text = autoMS and "Auto MS: ON" or "Auto MS: OFF"
-    MSBtn.BackgroundColor3 = autoMS and Color3.fromRGB(46, 160, 95) or Color3.fromRGB(42, 46, 58)
-end)
-
-JFBtn.MouseButton1Click:Connect(function()
-    autoJF = not autoJF
-    JFBtn.Text = autoJF and "Auto JF: ON" or "Auto JF: OFF"
-    JFBtn.BackgroundColor3 = autoJF and Color3.fromRGB(46, 160, 95) or Color3.fromRGB(42, 46, 58)
-end)
-
-MedBtn.MouseButton1Click:Connect(function()
-    autoMed = not autoMed
-    MedBtn.Text = autoMed and "Meditate: ON" or "Meditate: OFF"
-    MedBtn.BackgroundColor3 = autoMed and Color3.fromRGB(130, 70, 200) or Color3.fromRGB(42, 46, 58)
-    task.spawn(applyMeditation, autoMed)
-end)
-
-WeightBtn.MouseButton1Click:Connect(function()
-    autoBestWeight = not autoBestWeight
-    WeightBtn.Text = autoBestWeight and "Best Weight: ON" or "Best Weight: OFF"
-    WeightBtn.BackgroundColor3 = autoBestWeight and Color3.fromRGB(56, 120, 220) or Color3.fromRGB(42, 46, 58)
-    if autoBestWeight then
-        task.spawn(equipBestWeight)
+-- === CLOSE BUTTON ===
+CloseBtn.Activated:Connect(function()
+    autoTP = false
+    autoMS = false
+    autoJF = false
+    autoMed = false
+    autoBestWeight = false
+    autoRespawn = false
+    autoHitNPC = false
+    tpToNPC = false
+    smartBTFarm = false
+    autoQuestClaim = false
+    autoMainQuest = false
+    activeZoneStat = nil
+    pcall(clearZonePlatform)
+    for _, c in ipairs(connections) do
+        pcall(function() c:Disconnect() end)
     end
+    ScreenGui:Destroy()
 end)
 
-HitNPCBtn.MouseButton1Click:Connect(function()
-    autoHitNPC = not autoHitNPC
-    HitNPCBtn.Text = autoHitNPC and "Auto Hit: ON" or "Auto Hit: OFF"
-    HitNPCBtn.BackgroundColor3 = autoHitNPC and Color3.fromRGB(200, 75, 75) or Color3.fromRGB(42, 46, 58)
+-- === ZONE BUTTONS & SLIDERS ===
+local function refreshZoneButtons()
+    ZoneBTBtn.Text = activeZoneStat == "BT" and "Zone BT: ON" or "Zone BT: OFF"
+    tween(ZoneBTBtn, { BackgroundColor3 = activeZoneStat == "BT" and THEME.Warning or THEME.CardHover }, 0.12)
+    ZoneFSBtn.Text = activeZoneStat == "FS" and "Zone FS: ON" or "Zone FS: OFF"
+    tween(ZoneFSBtn, { BackgroundColor3 = activeZoneStat == "FS" and THEME.Accent or THEME.CardHover }, 0.12)
+    ZonePSBtn.Text = activeZoneStat == "PS" and "Zone PS: ON" or "Zone PS: OFF"
+    tween(ZonePSBtn, { BackgroundColor3 = activeZoneStat == "PS" and THEME.Purple or THEME.CardHover }, 0.12)
+end
+
+local function toggleZone(key)
+    local prev = activeZoneStat
+    if activeZoneStat == key then
+        activeZoneStat = nil
+    else
+        activeZoneStat = key
+    end
+    refreshZoneButtons()
+    zoneGeneration += 1
+    if prev and prev ~= activeZoneStat then stopActiveZoneTools(prev) end
+    if not activeZoneStat then clearZonePlatform() end
+end
+
+ZoneBTBtn.Activated:Connect(function() toggleZone("BT") end)
+ZoneFSBtn.Activated:Connect(function() toggleZone("FS") end)
+ZonePSBtn.Activated:Connect(function() toggleZone("PS") end)
+
+SmartBTZoneBtn.Activated:Connect(function()
+    smartBTZoneIdx = (smartBTZoneIdx % #smartBTZones) + 1
+    SmartBTZoneBtn.Text = "BT: " .. smartBTZones[smartBTZoneIdx].label
 end)
 
-TPNPCBtn.MouseButton1Click:Connect(function()
-    tpToNPC = not tpToNPC
-    TPNPCBtn.Text = tpToNPC and "TP: ON" or "TP: OFF"
-    TPNPCBtn.BackgroundColor3 = tpToNPC and Color3.fromRGB(200, 110, 45) or Color3.fromRGB(42, 46, 58)
+SmartMobBtn.Activated:Connect(function()
+    smartFarmMobIdx = (smartFarmMobIdx % #smartFarmMobs) + 1
+    SmartMobBtn.Text = "Target Mob: " .. smartFarmMobs[smartFarmMobIdx].label
 end)
 
+local lastEscClick = 0
+EscapePctBtn.Activated:Connect(function()
+    local now = tick()
+    if now - lastEscClick <= 0.45 then
+        EscapeInput.Text = tostring(smartEscapePct)
+        EscapeInput.Visible = true
+        EscapePctBtn.Visible = false
+        EscapeInput:CaptureFocus()
+    else
+        local curIdx = 1
+        for i, v in ipairs(smartEscapePresets) do
+            if v == smartEscapePct then curIdx = i break end
+        end
+        smartEscapePct = smartEscapePresets[(curIdx % #smartEscapePresets) + 1]
+        EscapePctBtn.Text = "Esc: " .. tostring(smartEscapePct) .. "% (dbl-click)"
+    end
+    lastEscClick = now
+end)
+
+EscapeInput.FocusLost:Connect(function(enterPressed)
+    if enterPressed then
+        local num = tonumber((EscapeInput.Text or ""):gsub("[^%d%.]", ""))
+        if num then
+            smartEscapePct = math.clamp(math.floor(num), 1, 95)
+            EscapePctBtn.Text = "Esc: " .. tostring(smartEscapePct) .. "% (dbl-click)"
+        end
+    end
+    EscapeInput.Visible = false
+    EscapePctBtn.Visible = true
+end)
+
+-- Range Slider & Double-Click Input
 local draggingSlider = false
 local function setRangeDisplay(val)
     npcMaxRange = val
     if val == math.huge then
         SliderFill.Size = UDim2.new(1, 0, 1, 0)
         SliderKnob.Position = UDim2.new(1, 0, 0.5, 0)
-        SliderLbl.Text = "Range: Inf"
+        SliderLbl.Text = "Range: Inf  (double-click to edit)"
     else
         local rel = math.clamp((val - 15) / (600 - 15), 0, 1)
         SliderFill.Size = UDim2.new(rel, 0, 1, 0)
         SliderKnob.Position = UDim2.new(rel, 0, 0.5, 0)
-        SliderLbl.Text = "Range: " .. tostring(val)
+        SliderLbl.Text = "Range: " .. tostring(val) .. " studs  (double-click to edit)"
     end
 end
 
@@ -1028,7 +1378,7 @@ local function updateSlider(inputX)
 end
 
 local lastRangeClick = 0
-SliderLbl.MouseButton1Click:Connect(function()
+SliderLbl.Activated:Connect(function()
     local now = tick()
     if now - lastRangeClick <= 0.45 then
         RangeInput.Text = npcMaxRange == math.huge and "inf" or tostring(npcMaxRange)
@@ -1056,9 +1406,7 @@ RangeInput.FocusLost:Connect(function(enterPressed)
 end)
 
 SliderKnob.InputBegan:Connect(function(inp)
-    if inp.UserInputType == Enum.UserInputType.MouseButton1 then
-        draggingSlider = true
-    end
+    if inp.UserInputType == Enum.UserInputType.MouseButton1 then draggingSlider = true end
 end)
 
 SliderTrack.InputBegan:Connect(function(inp)
@@ -1080,165 +1428,6 @@ track(UserInputService.InputEnded:Connect(function(inp)
     end
 end))
 
-local zonePlatform = nil
-local function clearZonePlatform()
-    if zonePlatform and zonePlatform.Parent then
-        zonePlatform:Destroy()
-    end
-    zonePlatform = nil
-end
-
-local function ensureAirPlatform(part)
-    if not part then return end
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    local excl = { LocalPlayer.Character }
-    if zonePlatform then table.insert(excl, zonePlatform) end
-    params.FilterDescendantsInstances = excl
-    local hit = workspace:Raycast(part.Position, Vector3.new(0, -12, 0), params)
-    if hit then
-        clearZonePlatform()
-    else
-        if not (zonePlatform and zonePlatform.Parent) then
-            zonePlatform = Instance.new("Part")
-            zonePlatform.Name = "SPTSZonePlatform"
-            zonePlatform.Anchored = true
-            zonePlatform.CanCollide = true
-            zonePlatform.Transparency = 1
-            zonePlatform.Size = Vector3.new(14, 1, 14)
-            zonePlatform.Parent = workspace
-        end
-        zonePlatform.Position = part.Position - Vector3.new(0, 3.5, 0)
-    end
-end
-
-local function stopActiveZoneTools(prevZone)
-    zoneGeneration += 1
-    clearZonePlatform()
-    local char = LocalPlayer.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if not (char and hum) then return end
-    if prevZone == "PS" and not autoMed then
-        task.spawn(applyMeditation, false)
-    elseif prevZone == "FS" and char:FindFirstChild("Fist Training") then
-        hum:UnequipTools()
-    elseif prevZone == "BT" and char:FindFirstChild("Push Up") then
-        hum:UnequipTools()
-    end
-end
-
-MainQuestBtn.Activated:Connect(function()
-    autoMainQuest = not autoMainQuest
-    MainQuestBtn.Text = autoMainQuest and "MainQuest: ON" or "MainQuest: OFF"
-    MainQuestBtn.BackgroundColor3 = autoMainQuest and Color3.fromRGB(46, 160, 95) or Color3.fromRGB(42, 46, 58)
-    if not autoMainQuest then
-        stopActiveZoneTools("PS")
-        stopActiveZoneTools("FS")
-    end
-end)
-
-QuestClaimBtn.Activated:Connect(function()
-    autoQuestClaim = not autoQuestClaim
-    QuestClaimBtn.Text = autoQuestClaim and "Auto Claim: ON" or "Auto Claim: OFF"
-    QuestClaimBtn.BackgroundColor3 = autoQuestClaim and Color3.fromRGB(46, 160, 95) or Color3.fromRGB(42, 46, 58)
-end)
-
-local function refreshZoneButtons()
-    ZoneBTBtn.Text = activeZoneStat == "BT" and "Zone BT: ON" or "Zone BT: OFF"
-    ZoneBTBtn.BackgroundColor3 = activeZoneStat == "BT" and Color3.fromRGB(200, 110, 45) or Color3.fromRGB(42, 46, 58)
-    ZoneFSBtn.Text = activeZoneStat == "FS" and "Zone FS: ON" or "Zone FS: OFF"
-    ZoneFSBtn.BackgroundColor3 = activeZoneStat == "FS" and Color3.fromRGB(56, 120, 220) or Color3.fromRGB(42, 46, 58)
-    ZonePSBtn.Text = activeZoneStat == "PS" and "Zone PS: ON" or "Zone PS: OFF"
-    ZonePSBtn.BackgroundColor3 = activeZoneStat == "PS" and Color3.fromRGB(130, 70, 200) or Color3.fromRGB(42, 46, 58)
-end
-
-ZoneBTBtn.Activated:Connect(function()
-    local prev = activeZoneStat
-    if activeZoneStat == "BT" then
-        activeZoneStat = nil
-    else
-        activeZoneStat = "BT"
-    end
-    refreshZoneButtons()
-    zoneGeneration += 1
-    if prev and prev ~= activeZoneStat then stopActiveZoneTools(prev) end
-    if not activeZoneStat then clearZonePlatform() end
-end)
-
-ZoneFSBtn.Activated:Connect(function()
-    local prev = activeZoneStat
-    if activeZoneStat == "FS" then
-        activeZoneStat = nil
-    else
-        activeZoneStat = "FS"
-    end
-    refreshZoneButtons()
-    zoneGeneration += 1
-    if prev and prev ~= activeZoneStat then stopActiveZoneTools(prev) end
-    if not activeZoneStat then clearZonePlatform() end
-end)
-
-ZonePSBtn.Activated:Connect(function()
-    local prev = activeZoneStat
-    if activeZoneStat == "PS" then
-        activeZoneStat = nil
-    else
-        activeZoneStat = "PS"
-    end
-    refreshZoneButtons()
-    zoneGeneration += 1
-    if prev and prev ~= activeZoneStat then stopActiveZoneTools(prev) end
-    if not activeZoneStat then clearZonePlatform() end
-end)
-
-SmartBTBtn.Activated:Connect(function()
-    smartBTFarm = not smartBTFarm
-    smartFarmState = "BT"
-    SmartBTBtn.Text = smartBTFarm and "BT+Mob Farm: ON" or "BT+Mob Farm: OFF"
-    SmartBTBtn.BackgroundColor3 = smartBTFarm and Color3.fromRGB(200, 110, 45) or Color3.fromRGB(42, 46, 58)
-end)
-
-SmartBTZoneBtn.Activated:Connect(function()
-    smartBTZoneIdx = (smartBTZoneIdx % #smartBTZones) + 1
-    SmartBTZoneBtn.Text = "BT: " .. smartBTZones[smartBTZoneIdx].label
-end)
-
-SmartMobBtn.Activated:Connect(function()
-    smartFarmMobIdx = (smartFarmMobIdx % #smartFarmMobs) + 1
-    SmartMobBtn.Text = "Mob: " .. smartFarmMobs[smartFarmMobIdx].label
-end)
-
-local lastEscClick = 0
-EscapePctBtn.Activated:Connect(function()
-    local now = tick()
-    if now - lastEscClick <= 0.45 then
-        EscapeInput.Text = tostring(smartEscapePct)
-        EscapeInput.Visible = true
-        EscapePctBtn.Visible = false
-        EscapeInput:CaptureFocus()
-    else
-        local curIdx = 1
-        for i, v in ipairs(smartEscapePresets) do
-            if v == smartEscapePct then curIdx = i break end
-        end
-        smartEscapePct = smartEscapePresets[(curIdx % #smartEscapePresets) + 1]
-        EscapePctBtn.Text = "Esc: " .. tostring(smartEscapePct) .. "%"
-    end
-    lastEscClick = now
-end)
-
-EscapeInput.FocusLost:Connect(function(enterPressed)
-    if enterPressed then
-        local num = tonumber((EscapeInput.Text or ""):gsub("[^%d%.]", ""))
-        if num then
-            smartEscapePct = math.clamp(math.floor(num), 1, 95)
-            EscapePctBtn.Text = "Esc: " .. tostring(smartEscapePct) .. "%"
-        end
-    end
-    EscapeInput.Visible = false
-    EscapePctBtn.Visible = true
-end)
-
 -- === CHARACTER / ANTI-IDLE HOOKS ===
 local function hookCharacter(char)
     local hum = char:WaitForChild("Humanoid", 5)
@@ -1259,7 +1448,6 @@ end
 track(LocalPlayer.CharacterAdded:Connect(function(char)
     if not ScreenGui.Parent then return end
     hookCharacter(char)
-    -- Wait for LocalScript _G.Flying + Meditate tool to initialize
     local bp = LocalPlayer:WaitForChild("Backpack", 5)
     if bp then bp:WaitForChild("Meditate", 5) end
     task.wait(1.2)
@@ -1349,7 +1537,6 @@ local function getNearestMonster(maxRange, preferType)
             if hum and hum.Health > 0 and root then
                 local d = (root.Position - myRoot.Position).Magnitude
                 if d <= (maxRange or math.huge) then
-                    -- Prefer lowest HP (to finish weakened enemies fast), tie-break by distance
                     if hum.Health < bestHP - 1 or (math.abs(hum.Health - bestHP) <= 1 and d < bestDist) then
                         bestHP = hum.Health
                         bestDist = d
@@ -1379,7 +1566,6 @@ task.spawn(function()
                     mqHealingWait = false
                 end
                 if mqHealingWait and myRoot then
-                    -- Retreat safely up in the air to regen before finishing the bully
                     if myRoot.Position.Y < 450 then
                         tpTo(CFrame.new(myRoot.Position.X, 460, myRoot.Position.Z))
                     end
@@ -1399,14 +1585,12 @@ task.spawn(function()
             local targetRoot, dist = getNearestMonster(range, preferType)
             if targetRoot then
                 if (tpToNPC or mqKillBully) and dist and dist > 6 then
-                    -- Position behind & slightly above enemy so their melee swings miss more often
                     tpTo(CFrame.new((targetRoot.CFrame * CFrame.new(0, 5.5, 4.5)).Position, targetRoot.Position))
                 end
                 local pos = targetRoot.Position
                 RemoteEvent:FireServer({ "Skill_SpherePunch", pos })
                 hand = (hand == "Right") and "Left" or "Right"
                 RemoteEvent:FireServer({ "Skill_BulletPunch", hand, pos })
-                -- Also punch with Fist Training for early-game accounts without ranged skills
                 if myRoot and (pos - myRoot.Position).Magnitude <= 16 then
                     equipToolByName("Fist Training", true)
                 end
@@ -1547,7 +1731,7 @@ task.spawn(function()
             local hum = char and char:FindFirstChildOfClass("Humanoid")
             local root = char and char:FindFirstChild("HumanoidRootPart")
 
-            -- Auto Zone logic (runs for manual Zone toggle OR Auto MainQuest, unless smartBTFarm owns BT)
+            -- Auto Zone logic
             local zoneStatus = "Zone: OFF"
             if desiredZone and not (smartBTFarm and desiredZone == "BT") then
                 local bestZ, nextZ = getBestZone(desiredZone, data)
@@ -1561,7 +1745,6 @@ task.spawn(function()
                         ensureAirPlatform(bestZ.part)
                         tpTo(CFrame.new(bestZ.part.Position + Vector3.new(0, 2, 0)))
                     end
-                    -- Auto-equip matching training tool for the active zone
                     if char and hum and hum.Health > 0 then
                         if desiredZone == "FS" then
                             task.spawn(function()
@@ -1581,9 +1764,8 @@ task.spawn(function()
                         local eta = rem == 0 and 0 or (statRate > 0 and (rem / statRate) or math.huge)
                         nextTxt = nextZ.req > 0 and string.format("%s (%s)", fmtNum(nextZ.req), fmtTime(eta)) or ("MQ #" .. tostring(nextZ.mqReq))
                     end
-                    zoneStatus = string.format("Zone (%s): %s | Next: %s", desiredZone, bestZ.name, nextTxt)
+                    zoneStatus = string.format("Zone (%s): %s  |  Next: %s", desiredZone, bestZ.name, nextTxt)
                 else
-                    -- No zone unlocked yet: train anywhere using starter tools (Fist Training / Push Up / Meditate)
                     clearZonePlatform()
                     if char and hum and hum.Health > 0 then
                         if desiredZone == "FS" then
@@ -1601,10 +1783,10 @@ task.spawn(function()
                         end
                     end
                     local nextTxt = nextZ and (nextZ.req > 0 and fmtNum(nextZ.req) or ("MQ #" .. tostring(nextZ.mqReq))) or "Unlocked"
-                    zoneStatus = string.format("Zone (%s): Starter Tool | Next: %s", desiredZone, nextTxt)
+                    zoneStatus = string.format("Zone (%s): Starter Tool  |  Next: %s", desiredZone, nextTxt)
                 end
             elseif smartBTFarm then
-                zoneStatus = "Zone: " .. smartBTZones[smartBTZoneIdx].label .. " (" .. smartFarmState .. ")"
+                zoneStatus = "Farm: " .. smartBTZones[smartBTZoneIdx].label .. " (" .. smartFarmState .. ")"
             else
                 clearZonePlatform()
             end
@@ -1613,38 +1795,40 @@ task.spawn(function()
                 task.spawn(applyMeditation, true)
             end
 
+            -- Update UI readouts
             TrainStatsBox.Text = string.format(
-                "MS: %s (+%s/s) | JF: %s (+%s/s)\nWeight: Tier %d/%d | Next: %s\n%s\n%s",
+                "MS: %s (+%s/s)   |   JF: %s (+%s/s)\nWeight: Tier %d / %d   |   Next Tier: %s\nActive Meditate: %s",
                 fmtNum(ms), fmtNum(msRate),
                 fmtNum(jf), fmtNum(jfRate),
                 data.EquippedWeight or 0, targetTier,
                 nextWeightETA,
-                zoneStatus,
-                mqStatus
+                (autoMed or mqMed) and "ON" or "OFF"
             )
+            ZoneStatusLbl.Text = zoneStatus .. "\n" .. mqStatus
+            SideFooter.Text = mqNo and ("MQ #" .. tostring(mqNo) .. (desiredZone and (" | " .. desiredZone) or "")) or "SPTS Utility"
 
-            -- Stats & ETA tab rows
-            btRow.Text = string.format("BT: %s   (+%s/s)", fmtNum(bt), fmtNum(btRate))
-            fsRow.Text = string.format("FS: %s   (+%s/s)", fmtNum(fs), fmtNum(fsRate))
-            psRow.Text = string.format("PS: %s   (+%s/s)", fmtNum(ps), fmtNum(psRate))
-            msRow.Text = string.format("MS: %s   (+%s/s)", fmtNum(ms), fmtNum(msRate))
-            jfRow.Text = string.format("JF: %s   (+%s/s)", fmtNum(jf), fmtNum(jfRate))
-            weightRow.Text = string.format("Weight: T%d/%d  |  Tokens: %s (+%s/s)", data.EquippedWeight or 0, targetTier, fmtNum(tok), fmtNum(tokRate))
+            btRow.Text     = string.format("Body Toughness:  %s   (+%s/s)", fmtNum(bt), fmtNum(btRate))
+            fsRow.Text     = string.format("Fist Strength:   %s   (+%s/s)", fmtNum(fs), fmtNum(fsRate))
+            psRow.Text     = string.format("Psychic Power:   %s   (+%s/s)", fmtNum(ps), fmtNum(psRate))
+            msRow.Text     = string.format("Movement Speed:  %s   (+%s/s)", fmtNum(ms), fmtNum(msRate))
+            jfRow.Text     = string.format("Jump Force:      %s   (+%s/s)", fmtNum(jf), fmtNum(jfRate))
+            tokRow.Text    = string.format("Tokens:          %s   (+%s/s)", fmtNum(tok), fmtNum(tokRate))
+            weightRow.Text = string.format("Equipped Weight: Tier %d / %d", data.EquippedWeight or 0, targetTier)
 
             if hum and hum.MaxHealth > 0 then
-                hpRow.Text = string.format("HP: %d%% (%s / %s)", math.floor((hum.Health / hum.MaxHealth) * 100), fmtNum(hum.Health), fmtNum(hum.MaxHealth))
+                hpRow.Text = string.format("Health:          %d%% (%s / %s)", math.floor((hum.Health / hum.MaxHealth) * 100), fmtNum(hum.Health), fmtNum(hum.MaxHealth))
             else
-                hpRow.Text = "HP: dead"
+                hpRow.Text = "Health:          dead"
             end
 
             -- Goal ETA Calculator
             local statKey = statKeys[selectedStatIdx]
             local allStats = {
-                MS = { val = ms, rate = msRate },
-                JF = { val = jf, rate = jfRate },
-                BT = { val = bt, rate = btRate },
-                FS = { val = fs, rate = fsRate },
-                PS = { val = ps, rate = psRate },
+                MS  = { val = ms,  rate = msRate },
+                JF  = { val = jf,  rate = jfRate },
+                BT  = { val = bt,  rate = btRate },
+                FS  = { val = fs,  rate = fsRate },
+                PS  = { val = ps,  rate = psRate },
                 TOK = { val = tok, rate = tokRate },
             }
             local cur = allStats[statKey]
@@ -1654,7 +1838,7 @@ task.spawn(function()
                 local pct = math.min(100, (cur.val / goalVal) * 100)
                 local eta = rem == 0 and 0 or (cur.rate > 0 and (rem / cur.rate) or math.huge)
                 CalcOutput.Text = string.format(
-                    "Progress: %.2f%% (%s / %s)\nRemaining: %s\nETA: %s",
+                    "Progress: %.2f%%  (%s / %s)\nRemaining: %s\nEstimated ETA: %s",
                     pct, fmtNum(cur.val), fmtNum(goalVal), fmtNum(rem), fmtTime(eta)
                 )
             else
