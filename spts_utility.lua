@@ -3,7 +3,6 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 local VirtualUser = game:GetService("VirtualUser")
 local LocalPlayer = Players.LocalPlayer
-local Mouse = LocalPlayer:GetMouse()
 local RemoteEvent = ReplicatedStorage:WaitForChild("RemoteEvent")
 local ClientDataStorage = require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("ClientDataStorage_Module"))
 
@@ -13,12 +12,10 @@ local autoFly = true
 local autoRespawn = true
 local tpBackOnRespawn = true
 local antiIdle = true
-local autoMS = false
-local autoJF = false
+local autoMS = true
+local autoJF = true
 local autoMed = false
-local autoBestWeight = false
-local quickSphere = false
-local quickBullet = false
+local autoBestWeight = true
 local autoHitNPC = false
 local tpToNPC = false
 local npcMaxRange = 80
@@ -27,6 +24,7 @@ local smartFarmState = "BT" -- "BT" | "BULLY"
 local autoQuestClaim = false
 local autoMainQuest = false
 local activeZoneStat = nil -- nil | "BT" | "FS" | "PS"
+local zoneGeneration = 0
 local minimized = false
 local lastDeathCFrame = nil
 
@@ -220,12 +218,12 @@ local function addStroke(inst, color, thickness)
     s.Parent = inst
 end
 
-local FULL_SIZE = UDim2.new(0, 325, 0, 565)
+local FULL_SIZE = UDim2.new(0, 325, 0, 535)
 local MINI_SIZE = UDim2.new(0, 325, 0, 40)
 
 local Frame = Instance.new("Frame")
 Frame.Size = FULL_SIZE
-Frame.Position = UDim2.new(0, 24, 0.5, -252)
+Frame.Position = UDim2.new(0, 24, 0.5, -267)
 Frame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 Frame.BorderSizePixel = 0
 Frame.ClipsDescendants = true
@@ -255,7 +253,7 @@ local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, -80, 1, 0)
 Title.Position = UDim2.new(0, 14, 0, 0)
 Title.BackgroundTransparency = 1
-Title.Text = "SPTS Utility v2.2 [RShift]"
+Title.Text = "SPTS Utility v2.3 [RShift]"
 Title.TextXAlignment = Enum.TextXAlignment.Left
 Title.TextColor3 = Color3.fromRGB(235, 238, 245)
 Title.Font = Enum.Font.GothamBold
@@ -352,8 +350,6 @@ CloseBtn.MouseButton1Click:Connect(function()
     autoMed = false
     autoBestWeight = false
     autoRespawn = false
-    quickSphere = false
-    quickBullet = false
     autoHitNPC = false
     tpToNPC = false
     smartBTFarm = false
@@ -418,21 +414,18 @@ Layout.SortOrder = Enum.SortOrder.LayoutOrder
 Layout.Parent = List
 
 -- === TRAIN / QUEST PAGE ===
-local MSBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0, 0, 0, 0), "Auto MS: OFF", Color3.fromRGB(42, 46, 58))
-local JFBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 0, 0, 0), "Auto JF: OFF", Color3.fromRGB(42, 46, 58))
+local MSBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0, 0, 0, 0), "Auto MS: ON", Color3.fromRGB(46, 160, 95))
+local JFBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 0, 0, 0), "Auto JF: ON", Color3.fromRGB(46, 160, 95))
 local MedBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0, 0, 0, 34), "Meditate: OFF", Color3.fromRGB(42, 46, 58))
-local WeightBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 0, 0, 34), "Best Weight: OFF", Color3.fromRGB(42, 46, 58))
+local WeightBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 28), UDim2.new(0.51, 0, 0, 34), "Best Weight: ON", Color3.fromRGB(56, 120, 220))
 
-local SphereBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0, 0, 0, 68), "Quick Sphere: OFF", Color3.fromRGB(42, 46, 58))
-local BulletBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0.51, 0, 0, 68), "Quick Bullet: OFF", Color3.fromRGB(42, 46, 58))
-
-local HitNPCBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0, 0, 0, 100), "Auto Hit: OFF", Color3.fromRGB(42, 46, 58))
-local TPNPCBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0.51, 0, 0, 100), "TP: OFF", Color3.fromRGB(42, 46, 58))
+local HitNPCBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0, 0, 0, 68), "Auto Hit: OFF", Color3.fromRGB(42, 46, 58))
+local TPNPCBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0.51, 0, 0, 68), "TP: OFF", Color3.fromRGB(42, 46, 58))
 
 -- NPC Range Slider (15 - 600 studs)
 local SliderWrap = Instance.new("Frame")
 SliderWrap.Size = UDim2.new(1, 0, 0, 26)
-SliderWrap.Position = UDim2.new(0, 0, 0, 130)
+SliderWrap.Position = UDim2.new(0, 0, 0, 98)
 SliderWrap.BackgroundColor3 = Color3.fromRGB(15, 17, 22)
 SliderWrap.BorderSizePixel = 0
 SliderWrap.Parent = TrainPage
@@ -474,18 +467,18 @@ SliderKnob.Text = ""
 SliderKnob.Parent = SliderTrack
 addCorner(SliderKnob, 7)
 
-local MainQuestBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0, 0, 0, 162), "MainQuest: OFF", Color3.fromRGB(42, 46, 58))
-local QuestClaimBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0.51, 0, 0, 162), "Auto Claim: OFF", Color3.fromRGB(42, 46, 58))
+local MainQuestBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0, 0, 0, 130), "MainQuest: OFF", Color3.fromRGB(42, 46, 58))
+local QuestClaimBtn = makeBtn(TrainPage, UDim2.new(0.49, 0, 0, 26), UDim2.new(0.51, 0, 0, 130), "Auto Claim: OFF", Color3.fromRGB(42, 46, 58))
 
-local ZoneBTBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0, 0, 0, 194), "Zone BT: OFF", Color3.fromRGB(42, 46, 58))
-local ZoneFSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0.34, 0, 0, 194), "Zone FS: OFF", Color3.fromRGB(42, 46, 58))
-local ZonePSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0.68, 0, 0, 194), "Zone PS: OFF", Color3.fromRGB(42, 46, 58))
+local ZoneBTBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0, 0, 0, 162), "Zone BT: OFF", Color3.fromRGB(42, 46, 58))
+local ZoneFSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0.34, 0, 0, 162), "Zone FS: OFF", Color3.fromRGB(42, 46, 58))
+local ZonePSBtn = makeBtn(TrainPage, UDim2.new(0.32, 0, 0, 26), UDim2.new(0.68, 0, 0, 162), "Zone PS: OFF", Color3.fromRGB(42, 46, 58))
 
-local SmartBTBtn = makeBtn(TrainPage, UDim2.new(1, 0, 0, 26), UDim2.new(0, 0, 0, 226), "1B BT + Bully Farm: OFF", Color3.fromRGB(42, 46, 58))
+local SmartBTBtn = makeBtn(TrainPage, UDim2.new(1, 0, 0, 26), UDim2.new(0, 0, 0, 194), "1B BT + Bully Farm: OFF", Color3.fromRGB(42, 46, 58))
 
 local TrainStatsBox = Instance.new("TextLabel")
-TrainStatsBox.Size = UDim2.new(1, 0, 1, -260)
-TrainStatsBox.Position = UDim2.new(0, 0, 0, 260)
+TrainStatsBox.Size = UDim2.new(1, 0, 1, -228)
+TrainStatsBox.Position = UDim2.new(0, 0, 0, 228)
 TrainStatsBox.BackgroundColor3 = Color3.fromRGB(15, 17, 22)
 TrainStatsBox.Text = "MS: --  |  JF: --\nWeight: --  |  Next: ---\nZone: OFF | Quest: --"
 TrainStatsBox.TextColor3 = Color3.fromRGB(185, 192, 210)
@@ -944,18 +937,6 @@ WeightBtn.MouseButton1Click:Connect(function()
     end
 end)
 
-SphereBtn.MouseButton1Click:Connect(function()
-    quickSphere = not quickSphere
-    SphereBtn.Text = quickSphere and "Quick Sphere: ON" or "Quick Sphere: OFF"
-    SphereBtn.BackgroundColor3 = quickSphere and Color3.fromRGB(200, 120, 40) or Color3.fromRGB(42, 46, 58)
-end)
-
-BulletBtn.MouseButton1Click:Connect(function()
-    quickBullet = not quickBullet
-    BulletBtn.Text = quickBullet and "Quick Bullet: ON" or "Quick Bullet: OFF"
-    BulletBtn.BackgroundColor3 = quickBullet and Color3.fromRGB(200, 120, 40) or Color3.fromRGB(42, 46, 58)
-end)
-
 HitNPCBtn.MouseButton1Click:Connect(function()
     autoHitNPC = not autoHitNPC
     HitNPCBtn.Text = autoHitNPC and "Auto Hit: ON" or "Auto Hit: OFF"
@@ -1006,6 +987,7 @@ track(UserInputService.InputEnded:Connect(function(inp)
 end))
 
 local function stopActiveZoneTools(prevZone)
+    zoneGeneration += 1
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not (char and hum) then return end
@@ -1045,6 +1027,7 @@ ZoneBTBtn.MouseButton1Click:Connect(function()
     local prev = activeZoneStat
     activeZoneStat = (activeZoneStat == "BT") and nil or "BT"
     refreshZoneButtons()
+    zoneGeneration += 1
     if prev and prev ~= activeZoneStat then stopActiveZoneTools(prev) end
 end)
 
@@ -1052,6 +1035,7 @@ ZoneFSBtn.MouseButton1Click:Connect(function()
     local prev = activeZoneStat
     activeZoneStat = (activeZoneStat == "FS") and nil or "FS"
     refreshZoneButtons()
+    zoneGeneration += 1
     if prev and prev ~= activeZoneStat then stopActiveZoneTools(prev) end
 end)
 
@@ -1059,6 +1043,7 @@ ZonePSBtn.MouseButton1Click:Connect(function()
     local prev = activeZoneStat
     activeZoneStat = (activeZoneStat == "PS") and nil or "PS"
     refreshZoneButtons()
+    zoneGeneration += 1
     if prev and prev ~= activeZoneStat then stopActiveZoneTools(prev) end
 end)
 
@@ -1201,24 +1186,6 @@ task.spawn(function()
                 RemoteEvent:FireServer({ "Skill_BulletPunch", hand, pos })
             end
             task.wait(SKILL_DELAY)
-        elseif quickSphere or quickBullet then
-            local targetPos = Mouse.Hit and Mouse.Hit.Position
-            if not targetPos then
-                local cam = workspace.CurrentCamera
-                if cam then
-                    targetPos = cam.CFrame.Position + cam.CFrame.LookVector * 200
-                end
-            end
-            if targetPos then
-                if quickSphere then
-                    RemoteEvent:FireServer({ "Skill_SpherePunch", targetPos })
-                end
-                if quickBullet then
-                    hand = (hand == "Right") and "Left" or "Right"
-                    RemoteEvent:FireServer({ "Skill_BulletPunch", hand, targetPos })
-                end
-            end
-            task.wait(SKILL_DELAY)
         else
             task.wait(0.2)
         end
@@ -1358,11 +1325,16 @@ task.spawn(function()
                         tpTo(CFrame.new(bestZ.part.Position + Vector3.new(0, 2, 0)))
                     end
                     -- Auto-equip matching training tool for the active zone
+                    local myGen = zoneGeneration
                     if char and hum and hum.Health > 0 then
                         if desiredZone == "FS" and not char:FindFirstChild("Fist Training") then
-                            task.spawn(equipToolByName, "Fist Training", true)
+                            task.spawn(function()
+                                if zoneGeneration == myGen then equipToolByName("Fist Training", true) end
+                            end)
                         elseif desiredZone == "PS" and not char:FindFirstChild("Meditate") then
-                            task.spawn(applyMeditation, true)
+                            task.spawn(function()
+                                if zoneGeneration == myGen then applyMeditation(true) end
+                            end)
                         end
                     end
                     local statRate = desiredZone == "BT" and btRate or desiredZone == "FS" and fsRate or psRate
@@ -1433,7 +1405,7 @@ task.spawn(function()
             end
 
             ticks += 1
-            if autoBestWeight and ticks % 2 == 0 then
+            if autoBestWeight and ticks % 2 == 1 then
                 equipBestWeight()
             end
             if autoQuestClaim and ticks % 3 == 0 then
