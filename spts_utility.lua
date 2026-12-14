@@ -6064,31 +6064,86 @@ local function initExtendedModules()
     end
 
     local PERF_SLICE_SEC = 0.002
+    local perfFrameId = 0
+    local perfSliceFrame = -1
+    local perfSliceStart = 0
+    local perfSliceWorkers = 0
+    local perfTickConn = nil
+
+    local function attachPerfTicker()
+        perfSliceWorkers += 1
+        if not perfTickConn and not isTornDown then
+            perfTickConn = RunService.Heartbeat:Connect(function()
+                if isTornDown then
+                    if perfTickConn then
+                        perfTickConn:Disconnect()
+                        perfTickConn = nil
+                    end
+                    return
+                end
+                perfFrameId += 1
+            end)
+        end
+    end
+
+    local function detachPerfTicker()
+        perfSliceWorkers = math.max(0, perfSliceWorkers - 1)
+        if perfSliceWorkers == 0 and perfTickConn then
+            perfTickConn:Disconnect()
+            perfTickConn = nil
+        end
+    end
+
+    local function spawnPerfWorker(fn)
+        task.spawn(function()
+            attachPerfTicker()
+            local ok, err = pcall(fn)
+            detachPerfTicker()
+            if not ok then warn("[SPTS Perf]", err) end
+        end)
+    end
 
     local function createPerfSlicer(isCancelled)
         local ops = 0
-        local sliceStart = os.clock()
+        if perfSliceFrame ~= perfFrameId then
+            perfSliceFrame = perfFrameId
+            perfSliceStart = os.clock()
+        end
         return function()
             ops += 1
-            if ops % 24 == 0 and (os.clock() - sliceStart) >= PERF_SLICE_SEC then
-                task.wait()
-                if not ScreenGui.Parent or isTornDown or (isCancelled and isCancelled()) then
-                    return true
+            if ops % 24 ~= 0 then return false end
+            if perfSliceFrame ~= perfFrameId then
+                perfSliceFrame = perfFrameId
+                perfSliceStart = os.clock()
+                return false
+            end
+            if (os.clock() - perfSliceStart) >= PERF_SLICE_SEC then
+                local waitFromFrame = perfFrameId
+                repeat
+                    task.wait()
+                    if not ScreenGui.Parent or isTornDown or (isCancelled and isCancelled()) then
+                        return true
+                    end
+                until perfFrameId ~= waitFromFrame or (os.clock() - perfSliceStart) >= 0.015
+                if perfSliceFrame ~= perfFrameId then
+                    perfSliceFrame = perfFrameId
+                    perfSliceStart = os.clock()
                 end
-                sliceStart = os.clock()
             end
             return false
         end
     end
 
     local function runSlicedDFS(roots, initTag, visitFn, isCancelled)
-        task.spawn(function()
+        spawnPerfWorker(function()
             task.wait()
             if not ScreenGui.Parent or isTornDown or isCancelled() then return end
+            local rList = type(roots) == "function" and roots() or roots
+            if not rList or #rList == 0 then return end
             local stack, tags = {}, {}
-            for i = #roots, 1, -1 do
+            for i = #rList, 1, -1 do
                 local n = #stack + 1
-                stack[n] = roots[i]
+                stack[n] = rList[i]
                 tags[n] = initTag
             end
             local slicer = createPerfSlicer(isCancelled)
@@ -6248,8 +6303,9 @@ local function initExtendedModules()
                         simplifyMapInst(d, snap)
                     end
                 end))
-                local roots = collectVisualMapRoots(map)
-                runSlicedDFS(roots, false, function(inst)
+                runSlicedDFS(function()
+                    return collectVisualMapRoots(map)
+                end, false, function(inst)
                     if isProtectedMapDescendant(inst, map) then return false end
                     simplifyMapInst(inst, snap)
                     return true
@@ -6267,7 +6323,7 @@ local function initExtendedModules()
             if isTornDown then
                 finishLowRestore()
             else
-                task.spawn(function()
+                spawnPerfWorker(function()
                     task.wait()
                     if lowRenderGen ~= myGen or isTornDown then return end
                     restoreLowSnap(snap, myGen)
@@ -6479,7 +6535,7 @@ local function initExtendedModules()
             if isTornDown then
                 finishTreeRestore()
             else
-                task.spawn(function()
+                spawnPerfWorker(function()
                     task.wait()
                     if treeGen ~= myGen or isTornDown then return end
                     restoreTrees(myGen)
@@ -6655,24 +6711,26 @@ local function initExtendedModules()
             if finishClutterRestore then finishClutterRestore(); finishClutterRestore = nil end
             local map = workspace:FindFirstChild("Map")
             if not map then updatePerfStatus(); return end
-            local mprops = map:FindFirstChild("Modern_Props")
-            local deco = map:FindFirstChild("Decorations")
-            local town = (deco and deco:FindFirstChild("Town")) or map:FindFirstChild("Town")
-            local targets = {}
-            if mprops then
-                local bl = mprops:FindFirstChild("BridgeLanterns"); if bl then table.insert(targets, bl) end
-                local ru = mprops:FindFirstChild("RoofUnits"); if ru then table.insert(targets, ru) end
-            end
-            if town then
-                for _, ch in ipairs(town:GetChildren()) do
-                    if ch.Name:match("Street%s*Light") then
-                        table.insert(targets, ch)
-                    end
-                end
-            end
             local snap = { tr = {}, sh = {}, col = {}, en = {} }
             clutterSnap = snap
-            runSlicedDFS(targets, false, function(d)
+            runSlicedDFS(function()
+                local mprops = map:FindFirstChild("Modern_Props")
+                local deco = map:FindFirstChild("Decorations")
+                local town = (deco and deco:FindFirstChild("Town")) or map:FindFirstChild("Town")
+                local targets = {}
+                if mprops then
+                    local bl = mprops:FindFirstChild("BridgeLanterns"); if bl then table.insert(targets, bl) end
+                    local ru = mprops:FindFirstChild("RoofUnits"); if ru then table.insert(targets, ru) end
+                end
+                if town then
+                    for _, ch in ipairs(town:GetChildren()) do
+                        if ch.Name:match("Street%s*Light") then
+                            table.insert(targets, ch)
+                        end
+                    end
+                end
+                return targets
+            end, false, function(d)
                 if d:IsA("BasePart") then
                     local tr = d.Transparency
                     if tr < 1 then snap.tr[d] = tr; d.Transparency = 1 end
@@ -6697,7 +6755,7 @@ local function initExtendedModules()
             if isTornDown then
                 finishClutterRestore()
             else
-                task.spawn(function()
+                spawnPerfWorker(function()
                     task.wait()
                     if clutterGen ~= myGen or isTornDown then return end
                     restoreClutter(snap, myGen)
