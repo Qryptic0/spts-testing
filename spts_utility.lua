@@ -96,6 +96,60 @@ local mapLocationOptions = {
     { label = "High Respawn Platform",  kind = "respawn",  name = "1",                  yOff = 5,                      fallback = CFrame.new(-2291, 1217, 1070) },
 }
 
+local guardHolding = false
+local cfgApi = {
+    toggles = {},
+    btns = {},
+    refreshList = nil,
+    refreshZone = nil,
+    setRange = nil,
+}
+local extState = {
+    safeEscapeEnabled = false,
+    safeEscapePctIdx = 2,
+    safeEscapeDestIdx = 1,
+    proxGuardEnabled = false,
+    proxDistIdx = 2,
+    proxFilterIdx = 1,
+    proxActionIdx = 1,
+    hopMaxIdx = 1,
+    activeProfile = "default",
+    autoLoadConfig = false,
+    safePctOptions = {
+        { label = "25%", val = 25 },
+        { label = "40%", val = 40 },
+        { label = "50%", val = 50 },
+        { label = "70%", val = 70 },
+    },
+    safeDestOptions = {
+        { label = "Main SafeZone",    kind = "mapDeco",  name = "SafeZoneEffectPart", yOff = 5, fallback = CFrame.new(445, 251, 882) },
+        { label = "Sky Spawn (Safe)", kind = "mapChild", name = "SpawnLocation",      yOff = 5, fallback = CFrame.new(342, 1780, 855) },
+    },
+    proxDistOptions = {
+        { label = "80 studs",  val = 80 },
+        { label = "120 studs", val = 120 },
+        { label = "200 studs", val = 200 },
+        { label = "350 studs", val = 350 },
+    },
+    proxFilterOptions = {
+        { label = "All Players",     mode = "all" },
+        { label = "Invis / Hostile", mode = "hostile" },
+        { label = "Invis Only",      mode = "invis" },
+    },
+    proxActionOptions = {
+        { label = "SafeZone + Wait",  mode = "wait" },
+        { label = "SafeZone + Pause", mode = "pause" },
+        { label = "Smart Server Hop", mode = "hop" },
+    },
+    hopMaxOptions = {
+        { label = "1 Player Only",      maxPlr = 1 },
+        { label = "<= 2 Players",       maxPlr = 2 },
+        { label = "<= 4 Players",       maxPlr = 4 },
+        { label = "Smallest Available", maxPlr = 999 },
+    },
+    fn = {},
+}
+
 local TP_DELAY = 1.5
 local TRAIN_DELAY = 0.2
 local SKILL_DELAY = 0.12
@@ -913,7 +967,7 @@ local function createDropdownPill(parent, size, pos, text, callback)
     return b
 end
 
-local function createToggle(groupObj, title, desc, defaultVal, onChanged)
+local function createToggle(groupObj, title, desc, defaultVal, onChanged, cfgKey)
     local row = groupObj.makeRowBase(title, desc, 72)
 
     local hit = Instance.new("TextButton")
@@ -950,14 +1004,29 @@ local function createToggle(groupObj, title, desc, defaultVal, onChanged)
         onChanged(state)
     end)
 
-    return { set = setVisual, row = row }
+    local obj = {
+        set = setVisual,
+        setAndApply = function(val)
+            if state ~= val then
+                setVisual(val)
+                onChanged(val)
+            else
+                setVisual(val)
+            end
+        end,
+        row = row,
+    }
+    if cfgKey then
+        cfgApi.toggles[cfgKey] = obj
+    end
+    return obj
 end
 
 -- === FORWARD DECLARATIONS FOR UI CALLBACKS ===
 local equipBestWeight, applyMeditation, stopActiveZoneTools, stopSoulAttackNPC, tpTo
 local setRevealInvis, setPlayerESP, setEspChams, refreshESP, refreshAllWatchedInvis, setFullbright, setNoFogBlur, setUnlockZoom, setCtrlClickTP, setNoclip, setSpectate, resolveMapLocCFrame, cleanupUtility
 
--- === SIDEBAR NAVIGATION & 6 TABS ===
+-- === SIDEBAR NAVIGATION & 7 TABS ===
 addNavCategory("In-Game", 1)
 local pageWaypoints = createTab("Waypoints", 2)
 local pageTraining  = createTab("Training", 3)
@@ -969,6 +1038,7 @@ local pageCombat    = createTab("Combat", 6)
 addNavCategory("Monitor", 7)
 local pageStats     = createTab("Stats & ETA", 8)
 local pageUtility   = createTab("Utility", 9)
+local pageSettings  = createTab("Settings", 10)
 
 selectTab(tabs[1])
 
@@ -1005,24 +1075,24 @@ wpScrollLayout.SortOrder = Enum.SortOrder.LayoutOrder
 wpScrollLayout.Parent = wpScroll
 
 local wpMoveGroup = createGroup(pageWaypoints, 2)
-createToggle(wpMoveGroup, "Auto Cycle Waypoints", "Automatically teleport through saved points.", autoTP, function(v) autoTP = v end)
-createToggle(wpMoveGroup, "Auto Fly on Teleport", "Engage built-in flight when teleporting.", autoFly, function(v) autoFly = v end)
-createToggle(wpMoveGroup, "Auto Respawn", "Press Play automatically on IntroGui after death.", autoRespawn, function(v) autoRespawn = v end)
-createToggle(wpMoveGroup, "Teleport Back on Death", "Return to death spot after respawning.", tpBackOnRespawn, function(v) tpBackOnRespawn = v end)
-createToggle(wpMoveGroup, "Anti-Idle Protection", "Prevent 20-minute Roblox AFK kick.", antiIdle, function(v) antiIdle = v end)
+createToggle(wpMoveGroup, "Auto Cycle Waypoints", "Automatically teleport through saved points.", autoTP, function(v) autoTP = v end, "autoTP")
+createToggle(wpMoveGroup, "Auto Fly on Teleport", "Engage built-in flight when teleporting.", autoFly, function(v) autoFly = v end, "autoFly")
+createToggle(wpMoveGroup, "Auto Respawn", "Press Play automatically on IntroGui after death.", autoRespawn, function(v) autoRespawn = v end, "autoRespawn")
+createToggle(wpMoveGroup, "Teleport Back on Death", "Return to death spot after respawning.", tpBackOnRespawn, function(v) tpBackOnRespawn = v end, "tpBackOnRespawn")
+createToggle(wpMoveGroup, "Anti-Idle Protection", "Prevent 20-minute Roblox AFK kick.", antiIdle, function(v) antiIdle = v end, "antiIdle")
 
 -- === TAB 2: TRAINING ===
 local trainAutoGroup = createGroup(pageTraining, 1)
-createToggle(trainAutoGroup, "Auto Movement Speed", "Fires Add_MS_Request continuously.", autoMS, function(v) autoMS = v end)
-createToggle(trainAutoGroup, "Auto Jump Force", "Fires Add_JF_Request continuously.", autoJF, function(v) autoJF = v end)
+createToggle(trainAutoGroup, "Auto Movement Speed", "Fires Add_MS_Request continuously.", autoMS, function(v) autoMS = v end, "autoMS")
+createToggle(trainAutoGroup, "Auto Jump Force", "Fires Add_JF_Request continuously.", autoJF, function(v) autoJF = v end, "autoJF")
 local medToggle = createToggle(trainAutoGroup, "Auto Meditate (Psychic)", "Equips Meditate and syncs Meditation_Request.", autoMed, function(v)
     autoMed = v
     task.spawn(applyMeditation, v)
-end)
+end, "autoMed")
 createToggle(trainAutoGroup, "Auto Best Weight", "Equips heaviest weight matching your MS & JF.", autoBestWeight, function(v)
     autoBestWeight = v
     if v then task.spawn(equipBestWeight) end
-end)
+end, "autoBestWeight")
 
 local trainSummaryGroup = createGroup(pageTraining, 2)
 trainSummaryGroup.makeRowBase("Live Training Summary", nil, 16, 40)
@@ -1056,8 +1126,8 @@ createToggle(questGroup, "Auto Main Quest", "Auto trains required stats, kills B
         stopActiveZoneTools("FS")
         stopActiveZoneTools("BT")
     end
-end)
-createToggle(questGroup, "Auto Claim Quests", "Claims finished Daily, Weekly & Main quests.", autoQuestClaim, function(v) autoQuestClaim = v end)
+end, "autoMainQuest")
+createToggle(questGroup, "Auto Claim Quests", "Claims finished Daily, Weekly & Main quests.", autoQuestClaim, function(v) autoQuestClaim = v end, "autoQuestClaim")
 
 local zoneGroup = createGroup(pageZones, 2)
 local zoneRow = zoneGroup.makeRowBase("Training Zone Lock", "Lock and train your highest unlocked zone.", 192, 58)
@@ -1090,13 +1160,15 @@ local farmGroup = createGroup(pageZones, 3)
 createToggle(farmGroup, "BT + Mob Farm", "Trains BT until Escape HP%, then farms mobs to 100%.", smartBTFarm, function(v)
     smartBTFarm = v
     smartFarmState = "BT"
-end)
+end, "smartBTFarm")
 
 local btZoneRow = farmGroup.makeRowBase("BT Training Zone", "Which Body Toughness zone to farm in.", 164, 58)
 local SmartBTZoneBtn = createDropdownPill(btZoneRow, UDim2.new(0, 144, 0, 30), UDim2.new(1, -158, 0.5, -15), "1B GreenFire")
+cfgApi.btns.SmartBTZoneBtn = SmartBTZoneBtn
 
 local escRow = farmGroup.makeRowBase("Escape Health %", "Select preset HP% or choose Custom.", 144, 58)
 local EscapePctBtn = createDropdownPill(escRow, UDim2.new(0, 124, 0, 30), UDim2.new(1, -138, 0.5, -15), "15%")
+cfgApi.btns.EscapePctBtn = EscapePctBtn
 local EscapeInput = Instance.new("TextBox")
 EscapeInput.Size = UDim2.new(0, 124, 0, 30)
 EscapeInput.Position = UDim2.new(1, -138, 0.5, -15)
@@ -1114,11 +1186,12 @@ addStroke(EscapeInput, THEME.SliderBlue, 1, 0)
 
 local mobRow = farmGroup.makeRowBase("Target Mob", "NPC area farmed while regenerating HP.", 164, 58)
 local SmartMobBtn = createDropdownPill(mobRow, UDim2.new(0, 144, 0, 30), UDim2.new(1, -158, 0.5, -15), "City Bully")
+cfgApi.btns.SmartMobBtn = SmartMobBtn
 
 -- === TAB 4: COMBAT ===
 local combatGroup = createGroup(pageCombat, 1)
-createToggle(combatGroup, "Auto Hit NPCs", "Fires skills and Fist Training at nearest low-HP mob.", autoHitNPC, function(v) autoHitNPC = v end)
-createToggle(combatGroup, "TP Behind NPC", "Teleports behind & slightly above target while attacking.", tpToNPC, function(v) tpToNPC = v end)
+createToggle(combatGroup, "Auto Hit NPCs", "Fires skills and Fist Training at nearest low-HP mob.", autoHitNPC, function(v) autoHitNPC = v end, "autoHitNPC")
+createToggle(combatGroup, "TP Behind NPC", "Teleports behind & slightly above target while attacking.", tpToNPC, function(v) tpToNPC = v end, "tpToNPC")
 
 local rangeRow = combatGroup.makeRowBase("Targeting Range", "Max distance to target mobs (double-click value for Inf).", 196, 58)
 
@@ -1221,9 +1294,11 @@ local selectedStatIdx = 1
 
 local statSelRow = calcGroup.makeRowBase("Target Stat", "Stat or Tokens to track in the Goal Calculator.", 152, 58)
 local StatCycleBtn = createDropdownPill(statSelRow, UDim2.new(0, 132, 0, 30), UDim2.new(1, -146, 0.5, -15), "MS")
+cfgApi.btns.StatCycleBtn = StatCycleBtn
 
 local goalValRow = calcGroup.makeRowBase("Goal Target", "Enter target value (e.g. 250K, 5M, 100M).", 152, 58)
 local GoalBox = Instance.new("TextBox")
+cfgApi.btns.GoalBox = GoalBox
 GoalBox.Size = UDim2.new(0, 132, 0, 30)
 GoalBox.Position = UDim2.new(1, -146, 0.5, -15)
 GoalBox.BackgroundColor3 = THEME.InputBg
@@ -1279,16 +1354,17 @@ local function initUtilityTab()
 local visGroup = createGroup(pageUtility, 1)
 createToggle(visGroup, "Reveal Invisible Players", "Locally reveals players using T-invisibility without ESP.", revealInvis, function(v)
     setRevealInvis(v)
-end)
+end, "revealInvis")
 createToggle(visGroup, "Player ESP", "Optimized name, status, HP bar & distance tags.", playerESP, function(v)
     setPlayerESP(v)
-end)
+end, "playerESP")
 createToggle(visGroup, "ESP Highlight (Chams)", "Independent see-through body outline on nearest 24 players.", espChams, function(v)
     setEspChams(v)
-end)
+end, "espChams")
 
 local espRangeRow = visGroup.makeRowBase("ESP Distance", "Maximum distance to render Player ESP.", 152, 58)
 local EspRangeBtn = createDropdownPill(espRangeRow, UDim2.new(0, 134, 0, 30), UDim2.new(1, -148, 0.5, -15), espRangeOptions[espRangeIdx].label)
+cfgApi.btns.EspRangeBtn = EspRangeBtn
 
 EspRangeBtn.Activated:Connect(function()
     openDropdown(
@@ -1306,30 +1382,135 @@ EspRangeBtn.Activated:Connect(function()
 end)
 
 local miscGroup = createGroup(pageUtility, 2)
-local tpPlrRow = miscGroup.makeRowBase("Target Player", "Pick a player to teleport or spectate.", 276, 58)
+local tpPlrRow = miscGroup.makeRowBase("Target Player", "Pick a player to inspect, teleport or spectate.", 276, 58)
 TargetPlrBtn = createDropdownPill(tpPlrRow, UDim2.new(0, 152, 0, 30), UDim2.new(1, -264, 0.5, -15), "Select...")
+cfgApi.btns.TargetPlrBtn = TargetPlrBtn
 local TpPlrBtn = createPillBtn(tpPlrRow, UDim2.new(0, 44, 0, 30), UDim2.new(1, -106, 0.5, -15), "TP", THEME.PillBg)
 local ViewPlrBtn = createPillBtn(tpPlrRow, UDim2.new(0, 48, 0, 30), UDim2.new(1, -56, 0.5, -15), "View", THEME.PillBg)
 
+local targetStatsWrap = Instance.new("Frame")
+targetStatsWrap.Size = UDim2.new(1, 0, 0, 0)
+targetStatsWrap.AutomaticSize = Enum.AutomaticSize.Y
+targetStatsWrap.BackgroundTransparency = 1
+targetStatsWrap.LayoutOrder = miscGroup.nextOrder()
+targetStatsWrap.Parent = miscGroup.frame
+addPad(targetStatsWrap, 8, 14, 10, 14)
+
+local TargetStatsBox = Instance.new("TextLabel")
+TargetStatsBox.Size = UDim2.new(1, 0, 0, 0)
+TargetStatsBox.AutomaticSize = Enum.AutomaticSize.Y
+TargetStatsBox.BackgroundTransparency = 1
+TargetStatsBox.TextXAlignment = Enum.TextXAlignment.Left
+TargetStatsBox.TextYAlignment = Enum.TextYAlignment.Top
+TargetStatsBox.TextWrapped = true
+TargetStatsBox.TextColor3 = THEME.AccentBright
+TargetStatsBox.Font = Enum.Font.BuilderSansMedium
+TargetStatsBox.TextSize = 12
+TargetStatsBox.Text = "Select a player above to inspect live status, rank & gear."
+TargetStatsBox.Parent = targetStatsWrap
+cfgApi.btns.TargetStatsBox = TargetStatsBox
+
 local mapLocRow = miscGroup.makeRowBase("Map Locations", "Teleport to NPCs, shops, safezone & landmarks.", 224, 58)
 local MapLocBtn = createDropdownPill(mapLocRow, UDim2.new(0, 148, 0, 30), UDim2.new(1, -214, 0.5, -15), mapLocationOptions[selectedMapLocIdx].label)
+cfgApi.btns.MapLocBtn = MapLocBtn
 local MapTpBtn = createPillBtn(mapLocRow, UDim2.new(0, 46, 0, 30), UDim2.new(1, -60, 0.5, -15), "TP", THEME.PillBg)
 
 createToggle(miscGroup, "Fullbright", "Keeps dark caves and night lighting bright.", fullbright, function(v)
     setFullbright(v)
-end)
+end, "fullbright")
 createToggle(miscGroup, "Clear Fog & Blur", "Removes atmospheric haze, fog, blur & depth effects.", noFogBlur, function(v)
     setNoFogBlur(v)
-end)
+end, "noFogBlur")
 createToggle(miscGroup, "Unlock Max Zoom", "Extends camera zoom distance to 1500 studs across the map.", unlockZoom, function(v)
     setUnlockZoom(v)
-end)
+end, "unlockZoom")
 createToggle(miscGroup, "Ctrl + Click TP", "Hold Ctrl + Left Click anywhere in the world to teleport.", ctrlClickTP, function(v)
     setCtrlClickTP(v)
-end)
+end, "ctrlClickTP")
 createToggle(miscGroup, "Noclip", "Pass freely through walls, caves & map collisions.", noclip, function(v)
     setNoclip(v)
+end, "noclip")
+
+local guardGroup = createGroup(pageUtility, 3)
+createToggle(guardGroup, "AFK Safe Escape", "Teleports to safe spot when HP drops below Safe %.", extState.safeEscapeEnabled, function(v)
+    if extState.fn.setSafeEscape then extState.fn.setSafeEscape(v) else extState.safeEscapeEnabled = v end
+end, "safeEscapeEnabled")
+
+local safeEscRow = guardGroup.makeRowBase("Safe Escape HP %", "Health threshold to trigger safe escape.", 144, 58)
+local SafeEscPctBtn = createDropdownPill(safeEscRow, UDim2.new(0, 124, 0, 30), UDim2.new(1, -138, 0.5, -15), extState.safePctOptions[extState.safeEscapePctIdx].label)
+cfgApi.btns.SafeEscPctBtn = SafeEscPctBtn
+SafeEscPctBtn.Activated:Connect(function()
+    openDropdown(SafeEscPctBtn, extState.safePctOptions, function(i) return i == extState.safeEscapePctIdx end, function(i, opt)
+        extState.safeEscapePctIdx = i
+        SafeEscPctBtn.Text = opt.label
+    end, 134)
 end)
+
+local safeDestRow = guardGroup.makeRowBase("Safe Destination", "Where Safe Escape & Proximity Guard teleport.", 176, 58)
+local SafeDestBtn = createDropdownPill(safeDestRow, UDim2.new(0, 156, 0, 30), UDim2.new(1, -170, 0.5, -15), extState.safeDestOptions[extState.safeEscapeDestIdx].label)
+cfgApi.btns.SafeDestBtn = SafeDestBtn
+SafeDestBtn.Activated:Connect(function()
+    openDropdown(SafeDestBtn, extState.safeDestOptions, function(i) return i == extState.safeEscapeDestIdx end, function(i, opt)
+        extState.safeEscapeDestIdx = i
+        SafeDestBtn.Text = opt.label
+    end, 168)
+end)
+
+createToggle(guardGroup, "Proximity Guard", "Escapes or server hops if nearby players threaten AFK.", extState.proxGuardEnabled, function(v)
+    if extState.fn.setProxGuard then extState.fn.setProxGuard(v) else extState.proxGuardEnabled = v end
+end, "proxGuardEnabled")
+
+local proxDistRow = guardGroup.makeRowBase("Guard Distance", "Detection radius around your AFK spot.", 154, 58)
+local ProxDistBtn = createDropdownPill(proxDistRow, UDim2.new(0, 134, 0, 30), UDim2.new(1, -148, 0.5, -15), extState.proxDistOptions[extState.proxDistIdx].label)
+cfgApi.btns.ProxDistBtn = ProxDistBtn
+ProxDistBtn.Activated:Connect(function()
+    openDropdown(ProxDistBtn, extState.proxDistOptions, function(i) return i == extState.proxDistIdx end, function(i, opt)
+        extState.proxDistIdx = i
+        ProxDistBtn.Text = opt.label
+    end, 144)
+end)
+
+local proxFilterRow = guardGroup.makeRowBase("Target Filter", "Which players trigger Proximity Guard.", 168, 58)
+local ProxFilterBtn = createDropdownPill(proxFilterRow, UDim2.new(0, 148, 0, 30), UDim2.new(1, -162, 0.5, -15), extState.proxFilterOptions[extState.proxFilterIdx].label)
+cfgApi.btns.ProxFilterBtn = ProxFilterBtn
+ProxFilterBtn.Activated:Connect(function()
+    openDropdown(ProxFilterBtn, extState.proxFilterOptions, function(i) return i == extState.proxFilterIdx end, function(i, opt)
+        extState.proxFilterIdx = i
+        ProxFilterBtn.Text = opt.label
+    end, 158)
+end)
+
+local proxActRow = guardGroup.makeRowBase("Guard Action", "Response when a player triggers Proximity Guard.", 168, 58)
+local ProxActionBtn = createDropdownPill(proxActRow, UDim2.new(0, 148, 0, 30), UDim2.new(1, -162, 0.5, -15), extState.proxActionOptions[extState.proxActionIdx].label)
+cfgApi.btns.ProxActionBtn = ProxActionBtn
+ProxActionBtn.Activated:Connect(function()
+    openDropdown(ProxActionBtn, extState.proxActionOptions, function(i) return i == extState.proxActionIdx end, function(i, opt)
+        extState.proxActionIdx = i
+        ProxActionBtn.Text = opt.label
+    end, 162)
+end)
+
+local guardWrap = Instance.new("Frame")
+guardWrap.Size = UDim2.new(1, 0, 0, 0)
+guardWrap.AutomaticSize = Enum.AutomaticSize.Y
+guardWrap.BackgroundTransparency = 1
+guardWrap.LayoutOrder = guardGroup.nextOrder()
+guardWrap.Parent = guardGroup.frame
+addPad(guardWrap, 8, 14, 10, 14)
+
+local GuardStatusLbl = Instance.new("TextLabel")
+GuardStatusLbl.Size = UDim2.new(1, 0, 0, 0)
+GuardStatusLbl.AutomaticSize = Enum.AutomaticSize.Y
+GuardStatusLbl.BackgroundTransparency = 1
+GuardStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
+GuardStatusLbl.TextYAlignment = Enum.TextYAlignment.Top
+GuardStatusLbl.TextWrapped = true
+GuardStatusLbl.TextColor3 = THEME.TextSecondary
+GuardStatusLbl.Font = Enum.Font.BuilderSansMedium
+GuardStatusLbl.TextSize = 12
+GuardStatusLbl.Text = "Guard: Idle  |  Enable Safe Escape or Proximity Guard"
+GuardStatusLbl.Parent = guardWrap
+cfgApi.btns.GuardStatusLbl = GuardStatusLbl
 
 MapLocBtn.Activated:Connect(function()
     openDropdown(
@@ -1372,6 +1553,7 @@ TargetPlrBtn.Activated:Connect(function()
                 targetPlayer = opt.plr
                 TargetPlrBtn.Text = opt.label
                 if spectateTarget then setSpectate(true) end
+                if extState.fn.refreshTargetStats then extState.fn.refreshTargetStats() end
             end
         end,
         176
@@ -1410,6 +1592,162 @@ ViewPlrBtn.Activated:Connect(function()
 end)
 end
 initUtilityTab()
+
+-- === TAB 7: SETTINGS (CONFIG & SMART SERVER HOP) ===
+local function initSettingsTab()
+    local cfgGroup = createGroup(pageSettings, 1)
+    local profRow = cfgGroup.makeRowBase("Config Profile", "Save, load or switch waypoints & all settings.", 254, 58)
+    local ProfileBtn = createDropdownPill(profRow, UDim2.new(0, 126, 0, 30), UDim2.new(1, -244, 0.5, -15), extState.activeProfile)
+    local SaveCfgBtn = createPillBtn(profRow, UDim2.new(0, 46, 0, 30), UDim2.new(1, -112, 0.5, -15), "Save", THEME.SuccessTintBg)
+    SaveCfgBtn.TextColor3 = THEME.SuccessText
+    local svSt = SaveCfgBtn:FindFirstChildOfClass("UIStroke")
+    if svSt then svSt.Color = THEME.SuccessTintBorder; svSt.Transparency = 0 end
+
+    local LoadCfgBtn = createPillBtn(profRow, UDim2.new(0, 46, 0, 30), UDim2.new(1, -60, 0.5, -15), "Load", THEME.AccentZone)
+    local ldSt = LoadCfgBtn:FindFirstChildOfClass("UIStroke")
+    if ldSt then ldSt.Color = THEME.AccentZoneBorder; ldSt.Transparency = 0 end
+    cfgApi.btns.ProfileBtn = ProfileBtn
+
+    local manageRow = cfgGroup.makeRowBase("Manage Profile", "Create a profile, delete active or reset all.", 278, 58)
+    local ProfileNameBox = Instance.new("TextBox")
+    ProfileNameBox.Size = UDim2.new(0, 104, 0, 30)
+    ProfileNameBox.Position = UDim2.new(1, -270, 0.5, -15)
+    ProfileNameBox.BackgroundColor3 = THEME.InputBg
+    ProfileNameBox.Text = ""
+    ProfileNameBox.PlaceholderText = "name..."
+    ProfileNameBox.TextXAlignment = Enum.TextXAlignment.Left
+    ProfileNameBox.TextColor3 = THEME.TextPrimary
+    ProfileNameBox.PlaceholderColor3 = THEME.TextMuted
+    ProfileNameBox.Font = Enum.Font.BuilderSansMedium
+    ProfileNameBox.TextSize = 12
+    ProfileNameBox.ClearTextOnFocus = false
+    ProfileNameBox.Parent = manageRow
+    addCorner(ProfileNameBox, 7)
+    addStroke(ProfileNameBox, THEME.BorderSoft, 1)
+    addPad(ProfileNameBox, 0, 8, 0, 8)
+
+    local CreateCfgBtn = createPillBtn(manageRow, UDim2.new(0, 44, 0, 30), UDim2.new(1, -160, 0.5, -15), "New", THEME.PillBg)
+    local DelCfgBtn = createPillBtn(manageRow, UDim2.new(0, 42, 0, 30), UDim2.new(1, -110, 0.5, -15), "Del", THEME.DangerTintBg)
+    DelCfgBtn.TextColor3 = THEME.DangerText
+    local dlSt = DelCfgBtn:FindFirstChildOfClass("UIStroke")
+    if dlSt then dlSt.Color = THEME.DangerTintBorder; dlSt.Transparency = 0 end
+    local ResetCfgBtn = createPillBtn(manageRow, UDim2.new(0, 48, 0, 30), UDim2.new(1, -62, 0.5, -15), "Reset", THEME.PillBg)
+
+    local autoLoadToggle = createToggle(cfgGroup, "Auto-Load Profile", "Automatically apply active profile when launching script.", extState.autoLoadConfig, function(v)
+        if extState.fn.setAutoLoad then extState.fn.setAutoLoad(v) else extState.autoLoadConfig = v end
+    end, "autoLoadConfig")
+    cfgApi.btns.autoLoadToggle = autoLoadToggle
+
+    local cfgWrap = Instance.new("Frame")
+    cfgWrap.Size = UDim2.new(1, 0, 0, 0)
+    cfgWrap.AutomaticSize = Enum.AutomaticSize.Y
+    cfgWrap.BackgroundTransparency = 1
+    cfgWrap.LayoutOrder = cfgGroup.nextOrder()
+    cfgWrap.Parent = cfgGroup.frame
+    addPad(cfgWrap, 8, 14, 10, 14)
+
+    local CfgStatusLbl = Instance.new("TextLabel")
+    CfgStatusLbl.Size = UDim2.new(1, 0, 0, 0)
+    CfgStatusLbl.AutomaticSize = Enum.AutomaticSize.Y
+    CfgStatusLbl.BackgroundTransparency = 1
+    CfgStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
+    CfgStatusLbl.TextYAlignment = Enum.TextYAlignment.Top
+    CfgStatusLbl.TextWrapped = true
+    CfgStatusLbl.TextColor3 = THEME.TextSecondary
+    CfgStatusLbl.Font = Enum.Font.BuilderSansMedium
+    CfgStatusLbl.TextSize = 12
+    CfgStatusLbl.Text = "Config: Ready  |  Folder: SPTS_Tekkit"
+    CfgStatusLbl.Parent = cfgWrap
+    cfgApi.btns.CfgStatusLbl = CfgStatusLbl
+
+    ProfileBtn.Activated:Connect(function()
+        local list = extState.fn.listProfiles and extState.fn.listProfiles() or { "default" }
+        local opts = {}
+        for _, nm in ipairs(list) do
+            table.insert(opts, { label = nm })
+        end
+        openDropdown(ProfileBtn, opts, function(_, o) return o.label == extState.activeProfile end, function(_, o)
+            extState.activeProfile = o.label
+            ProfileBtn.Text = o.label
+            if extState.fn.saveMeta then extState.fn.saveMeta() end
+        end, 150)
+    end)
+
+    SaveCfgBtn.Activated:Connect(function()
+        if extState.fn.saveProfile then extState.fn.saveProfile(extState.activeProfile) end
+    end)
+    LoadCfgBtn.Activated:Connect(function()
+        if extState.fn.loadProfile then extState.fn.loadProfile(extState.activeProfile) end
+    end)
+    CreateCfgBtn.Activated:Connect(function()
+        local raw = (ProfileNameBox.Text or ""):gsub("[^%w_%-%s]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if raw == "" then
+            CfgStatusLbl.Text = "Config: Enter a profile name first."
+            return
+        end
+        extState.activeProfile = raw
+        ProfileBtn.Text = raw
+        ProfileNameBox.Text = ""
+        if extState.fn.saveProfile then extState.fn.saveProfile(raw) end
+    end)
+    DelCfgBtn.Activated:Connect(function()
+        if extState.fn.deleteProfile then extState.fn.deleteProfile(extState.activeProfile) end
+    end)
+    ResetCfgBtn.Activated:Connect(function()
+        if extState.fn.resetDefaults then extState.fn.resetDefaults() end
+    end)
+
+    local srvGroup = createGroup(pageSettings, 2)
+    local hopRow = srvGroup.makeRowBase("Hop Threshold", "Max player count required before switching.", 176, 58)
+    local HopMaxBtn = createDropdownPill(hopRow, UDim2.new(0, 156, 0, 30), UDim2.new(1, -170, 0.5, -15), extState.hopMaxOptions[extState.hopMaxIdx].label)
+    cfgApi.btns.HopMaxBtn = HopMaxBtn
+    HopMaxBtn.Activated:Connect(function()
+        openDropdown(HopMaxBtn, extState.hopMaxOptions, function(i) return i == extState.hopMaxIdx end, function(i, opt)
+            extState.hopMaxIdx = i
+            HopMaxBtn.Text = opt.label
+        end, 166)
+    end)
+
+    local actRow = srvGroup.makeRowBase("Server Hop", "Scans for a matching low-pop server before switching.", 234, 58)
+    local ScanSrvBtn = createPillBtn(actRow, UDim2.new(0, 56, 0, 30), UDim2.new(1, -226, 0.5, -15), "Scan", THEME.PillBg)
+    local SmartHopBtn = createPillBtn(actRow, UDim2.new(0, 84, 0, 30), UDim2.new(1, -164, 0.5, -15), "Smart Hop", THEME.AccentZone)
+    local hpSt = SmartHopBtn:FindFirstChildOfClass("UIStroke")
+    if hpSt then hpSt.Color = THEME.AccentZoneBorder; hpSt.Transparency = 0 end
+    local RejoinBtn = createPillBtn(actRow, UDim2.new(0, 60, 0, 30), UDim2.new(1, -74, 0.5, -15), "Rejoin", THEME.PillBg)
+
+    local srvWrap = Instance.new("Frame")
+    srvWrap.Size = UDim2.new(1, 0, 0, 0)
+    srvWrap.AutomaticSize = Enum.AutomaticSize.Y
+    srvWrap.BackgroundTransparency = 1
+    srvWrap.LayoutOrder = srvGroup.nextOrder()
+    srvWrap.Parent = srvGroup.frame
+    addPad(srvWrap, 8, 14, 10, 14)
+
+    local SrvStatusLbl = Instance.new("TextLabel")
+    SrvStatusLbl.Size = UDim2.new(1, 0, 0, 0)
+    SrvStatusLbl.AutomaticSize = Enum.AutomaticSize.Y
+    SrvStatusLbl.BackgroundTransparency = 1
+    SrvStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
+    SrvStatusLbl.TextYAlignment = Enum.TextYAlignment.Top
+    SrvStatusLbl.TextWrapped = true
+    SrvStatusLbl.TextColor3 = THEME.TextSecondary
+    SrvStatusLbl.Font = Enum.Font.BuilderSansMedium
+    SrvStatusLbl.TextSize = 12
+    SrvStatusLbl.Text = string.format("Current: %s (%d players)  |  Press Scan or Smart Hop", string.sub(game.JobId, 1, 8), #Players:GetPlayers())
+    SrvStatusLbl.Parent = srvWrap
+    cfgApi.btns.SrvStatusLbl = SrvStatusLbl
+
+    ScanSrvBtn.Activated:Connect(function()
+        if extState.fn.scanServers then task.spawn(extState.fn.scanServers) end
+    end)
+    SmartHopBtn.Activated:Connect(function()
+        if extState.fn.smartHop then task.spawn(extState.fn.smartHop) end
+    end)
+    RejoinBtn.Activated:Connect(function()
+        if extState.fn.rejoinServer then task.spawn(extState.fn.rejoinServer) end
+    end)
+end
+initSettingsTab()
 
 -- === GAME HELPERS ===
 local function getMainEnv()
@@ -1738,6 +2076,7 @@ local function refreshList()
         end
     end
 end
+cfgApi.refreshList = refreshList
 
 local addWpBtn = createPillBtn(wpActionRow, UDim2.new(0, 74, 0, 30), UDim2.new(0, 0, 0, 0), "+ Add", THEME.SuccessTintBg, function()
     local char = LocalPlayer.Character
@@ -1781,8 +2120,12 @@ CloseBtn.Activated:Connect(function()
     activeZoneStat = nil
     revealInvis = false
     playerESP = false
+    espChams = false
     fullbright = false
     spectateTarget = false
+    guardHolding = false
+    extState.safeEscapeEnabled = false
+    extState.proxGuardEnabled = false
     pcall(clearZonePlatform)
     pcall(stopSoulAttackNPC)
     pcall(cleanupUtility)
@@ -1815,6 +2158,7 @@ local function refreshZoneButtons()
     styleZoneBtn(ZoneFSBtn, "FS", THEME.AccentZone, THEME.AccentZoneBorder)
     styleZoneBtn(ZonePSBtn, "PS", THEME.Purple, THEME.PurpleBorder)
 end
+cfgApi.refreshZone = refreshZoneButtons
 refreshZoneButtons()
 
 local function toggleZone(key)
@@ -1913,6 +2257,7 @@ local function setRangeDisplay(val)
         SliderLbl.Text = tostring(val)
     end
 end
+cfgApi.setRange = setRangeDisplay
 
 local function updateSlider(inputX)
     local rel = math.clamp((inputX - SliderTrack.AbsolutePosition.X) / math.max(1, SliderTrack.AbsoluteSize.X), 0, 1)
@@ -1993,6 +2338,7 @@ end
 
 track(LocalPlayer.CharacterAdded:Connect(function(char)
     if not ScreenGui.Parent then return end
+    guardHolding = false
     hookCharacter(char)
     local bp = LocalPlayer:WaitForChild("Backpack", 5)
     if bp then bp:WaitForChild("Meditate", 5) end
@@ -2022,9 +2368,9 @@ end))
 -- Auto TP loop
 task.spawn(function()
     while ScreenGui.Parent do
-        if autoTP and #waypoints > 0 then
+        if autoTP and not guardHolding and #waypoints > 0 then
             for _, wp in ipairs(waypoints) do
-                if not autoTP or not ScreenGui.Parent then break end
+                if not autoTP or guardHolding or not ScreenGui.Parent then break end
                 tpTo(wp)
                 task.wait(TP_DELAY)
             end
@@ -2108,7 +2454,7 @@ end
 task.spawn(function()
     local hand = "Right"
     while ScreenGui.Parent do
-        if autoHitNPC or mqKillBully or (smartBTFarm and smartFarmState == "BULLY") then
+        if (autoHitNPC or mqKillBully or (smartBTFarm and smartFarmState == "BULLY")) and not guardHolding then
             local char = LocalPlayer.Character
             local hum = char and char:FindFirstChildOfClass("Humanoid")
             local myRoot = char and char:FindFirstChild("HumanoidRootPart")
@@ -2203,7 +2549,7 @@ end
 
 task.spawn(function()
     while ScreenGui.Parent do
-        if smartBTFarm then
+        if smartBTFarm and not guardHolding then
             local char = LocalPlayer.Character
             local hum = char and char:FindFirstChildOfClass("Humanoid")
             local root = char and char:FindFirstChild("HumanoidRootPart")
@@ -2283,7 +2629,7 @@ task.spawn(function()
             local mqMed = false
             local desiredZone = activeZoneStat
 
-            if autoMainQuest and mqTask then
+            if autoMainQuest and not guardHolding and mqTask then
                 if mqTask.done then
                     mqStatus = "MainQuest #" .. tostring(mqNo) .. " -> Turning in!"
                     task.spawn(talkToSathopian)
@@ -2312,7 +2658,10 @@ task.spawn(function()
 
             -- Auto Zone logic
             local zoneStatus = "Zone: OFF"
-            if desiredZone and not (smartBTFarm and desiredZone == "BT") then
+            if guardHolding then
+                clearZonePlatform()
+                zoneStatus = "Zone: Paused (Safe Guard)"
+            elseif desiredZone and not (smartBTFarm and desiredZone == "BT") then
                 local bestZ, nextZ = getBestZone(desiredZone, data)
                 local myGen = zoneGeneration
                 if bestZ and bestZ.part and bestZ.part.Parent then
@@ -2370,7 +2719,7 @@ task.spawn(function()
                 clearZonePlatform()
             end
 
-            if (autoMed or mqMed) and char and hum and hum.Health > 0 and not char:FindFirstChild("Meditate") then
+            if (autoMed or mqMed) and not guardHolding and char and hum and hum.Health > 0 and not char:FindFirstChild("Meditate") then
                 task.spawn(applyMeditation, true)
             end
 
@@ -3466,6 +3815,9 @@ track(Players.PlayerRemoving:Connect(function(plr)
             setSpectate(false)
             refreshViewBtn()
         end
+        if extState.fn.refreshTargetStats then
+            extState.fn.refreshTargetStats()
+        end
     end
 end))
 
@@ -3482,3 +3834,753 @@ task.spawn(function()
 end)
 end
 initUtilityModule()
+
+-- === EXTENDED MODULES (TARGET STATS, CONFIG PERSISTENCE, SMART SERVER HOP, AFK GUARD) ===
+local function initExtendedModules()
+    local HttpService = game:GetService("HttpService")
+    local TeleportService = game:GetService("TeleportService")
+    local reqFn = request or http_request or (syn and syn.request) or (http and http.request)
+    local hasFS = (type(writefile) == "function") and (type(readfile) == "function") and (type(isfile) == "function")
+
+    local CFG_DIR = "SPTS_Tekkit"
+    local META_PATH = CFG_DIR .. "/_meta.json"
+    local function ensureCfgDir()
+        if type(isfolder) == "function" and type(makefolder) == "function" then
+            if not isfolder(CFG_DIR) then
+                pcall(makefolder, CFG_DIR)
+            end
+        end
+    end
+    local function sanitizeName(name)
+        local s = tostring(name or "default"):gsub("[^%w_%-%s]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if s == "" or s == "_meta" then return "default" end
+        return s
+    end
+    local function profilePath(name)
+        return CFG_DIR .. "/" .. sanitizeName(name) .. ".json"
+    end
+
+    -- === 1. TARGET PLAYER STAT CHECK ===
+    local function updateTargetStats()
+        local box = cfgApi.btns.TargetStatsBox
+        if not box then return end
+        local plr = targetPlayer
+        if not (plr and plr.Parent) then
+            box.TextColor3 = THEME.TextSecondary
+            box.Text = "Select a player above to inspect live status, rank & gear."
+            return
+        end
+
+        local ls = plr:FindFirstChild("leaderstats")
+        local statusVal = ls and ls:FindFirstChild("Status") and tostring(ls.Status.Value) or "Innocent"
+        local rep = plr:GetAttribute("Reputation") or 0
+        local wRank = plr:GetAttribute("WorldRank") or 0
+        local guideBonus = plr:GetAttribute("GuideDamageBonus")
+        local invisPower = plr:GetAttribute("SPTS_Invisible")
+        local isVip = plr:GetAttribute("VIPTag") == true
+        local isMod = plr:GetAttribute("IsModerator") == true
+
+        local char = plr.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local inSafe = char and char:FindFirstChild("SafeZoneShield") ~= nil
+        local hasWeight = char and char:FindFirstChild("SPTS_Weight") ~= nil
+
+        local myChar = LocalPlayer.Character
+        local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+        local distTxt = (myRoot and hrp) and (tostring(math.floor((myRoot.Position - hrp.Position).Magnitude)) .. "m") or "--"
+        local hpTxt = hum and string.format("%s / %s", fmtNum(hum.Health), fmtNum(hum.MaxHealth)) or "--"
+
+        local squadTxt, vetTxt = "", ""
+        local pn = hrp and hrp:FindFirstChild("SPTS_PN_BG")
+        if pn then
+            local sqF = pn:FindFirstChild("Squad_Frame")
+            local sqL = sqF and sqF:FindFirstChild("Squad_Txt")
+            local rlL = sqF and sqF:FindFirstChild("SQ_Role")
+            local vtL = pn:FindFirstChild("Veteran_Txt")
+            if sqL and sqL.Text ~= "" then
+                squadTxt = sqL.Text .. (rlL and rlL.Text ~= "" and (" (" .. rlL.Text .. ")") or "")
+            end
+            if vtL and vtL.Text ~= "" then vetTxt = vtL.Text end
+        end
+
+        local gear = {}
+        if char then
+            for _, ch in ipairs(char:GetChildren()) do
+                if ch.Name:sub(1, 12) == "SPTS_InvAcc_" then
+                    table.insert(gear, ch.Name:sub(13))
+                end
+            end
+            table.sort(gear)
+        end
+
+        local flags = {}
+        if invisPower ~= nil then table.insert(flags, "INVIS (" .. fmtNum(tonumber(invisPower) or 0) .. ")") end
+        if inSafe then table.insert(flags, "SafeZone") else table.insert(flags, "Open") end
+        if isVip then table.insert(flags, "VIP") end
+        if isMod then table.insert(flags, "MOD") end
+
+        local line1 = string.format("Status: %s  |  %s  |  Dist: %s  |  HP: %s", statusVal, table.concat(flags, ", "), distTxt, hpTxt)
+        local line2 = string.format("Guide Bonus: %s  |  Rep: %s  |  WorldRank: %s  |  Weight: %s",
+            guideBonus and ("+" .. tostring(guideBonus)) or "--",
+            fmtNum(tonumber(rep) or 0),
+            tostring(wRank),
+            hasWeight and "Equipped" or "None"
+        )
+        local extra = {}
+        if squadTxt ~= "" then table.insert(extra, "Squad: " .. squadTxt) end
+        if vetTxt ~= "" then table.insert(extra, vetTxt) end
+        table.insert(extra, "Gear: " .. (#gear > 0 and table.concat(gear, ", ") or "None visible"))
+
+        box.TextColor3 = THEME.AccentBright
+        box.Text = line1 .. "\n" .. line2 .. "\n" .. table.concat(extra, "  |  ")
+    end
+    extState.fn.refreshTargetStats = updateTargetStats
+
+    -- === 2. CONFIG SAVE / LOAD / RESET ===
+    local toggleKeys = {
+        "autoTP", "autoFly", "autoRespawn", "tpBackOnRespawn", "antiIdle",
+        "autoMS", "autoJF", "autoMed", "autoBestWeight",
+        "autoMainQuest", "autoQuestClaim", "smartBTFarm",
+        "autoHitNPC", "tpToNPC",
+        "revealInvis", "playerESP", "espChams", "fullbright", "noFogBlur", "unlockZoom", "ctrlClickTP", "noclip",
+        "safeEscapeEnabled", "proxGuardEnabled",
+    }
+
+    local function collectConfig()
+        local wpList = {}
+        for _, wp in ipairs(waypoints) do
+            table.insert(wpList, { wp:GetComponents() })
+        end
+        return {
+            waypoints = wpList,
+            toggles = {
+                autoTP = autoTP,
+                autoFly = autoFly,
+                autoRespawn = autoRespawn,
+                tpBackOnRespawn = tpBackOnRespawn,
+                antiIdle = antiIdle,
+                autoMS = autoMS,
+                autoJF = autoJF,
+                autoMed = autoMed,
+                autoBestWeight = autoBestWeight,
+                autoMainQuest = autoMainQuest,
+                autoQuestClaim = autoQuestClaim,
+                smartBTFarm = smartBTFarm,
+                autoHitNPC = autoHitNPC,
+                tpToNPC = tpToNPC,
+                revealInvis = revealInvis,
+                playerESP = playerESP,
+                espChams = espChams,
+                fullbright = fullbright,
+                noFogBlur = noFogBlur,
+                unlockZoom = unlockZoom,
+                ctrlClickTP = ctrlClickTP,
+                noclip = noclip,
+                safeEscapeEnabled = extState.safeEscapeEnabled,
+                proxGuardEnabled = extState.proxGuardEnabled,
+            },
+            activeZoneStat = activeZoneStat,
+            smartBTZoneIdx = smartBTZoneIdx,
+            smartEscapePct = smartEscapePct,
+            smartFarmMobIdx = smartFarmMobIdx,
+            npcMaxRange = (npcMaxRange == math.huge) and "inf" or npcMaxRange,
+            espRangeIdx = espRangeIdx,
+            selectedStatIdx = selectedStatIdx,
+            goalText = cfgApi.btns.GoalBox and cfgApi.btns.GoalBox.Text or "250K",
+            selectedMapLocIdx = selectedMapLocIdx,
+            safeEscapePctIdx = extState.safeEscapePctIdx,
+            safeEscapeDestIdx = extState.safeEscapeDestIdx,
+            proxDistIdx = extState.proxDistIdx,
+            proxFilterIdx = extState.proxFilterIdx,
+            proxActionIdx = extState.proxActionIdx,
+            hopMaxIdx = extState.hopMaxIdx,
+        }
+    end
+
+    local function applyConfig(data)
+        if type(data) ~= "table" then return end
+
+        if type(data.waypoints) == "table" then
+            table.clear(waypoints)
+            for _, comps in ipairs(data.waypoints) do
+                if type(comps) == "table" and #comps == 12 then
+                    table.insert(waypoints, CFrame.new(unpack(comps)))
+                end
+            end
+            if cfgApi.refreshList then cfgApi.refreshList() end
+        end
+
+        activeZoneStat = data.activeZoneStat
+        if cfgApi.refreshZone then cfgApi.refreshZone() end
+
+        if type(data.smartBTZoneIdx) == "number" and smartBTZones[data.smartBTZoneIdx] then
+            smartBTZoneIdx = data.smartBTZoneIdx
+            if cfgApi.btns.SmartBTZoneBtn then cfgApi.btns.SmartBTZoneBtn.Text = smartBTZones[smartBTZoneIdx].label end
+        end
+        if type(data.smartEscapePct) == "number" then
+            smartEscapePct = math.clamp(math.floor(data.smartEscapePct), 1, 95)
+            if cfgApi.btns.EscapePctBtn then cfgApi.btns.EscapePctBtn.Text = tostring(smartEscapePct) .. "%" end
+        end
+        if type(data.smartFarmMobIdx) == "number" and smartFarmMobs[data.smartFarmMobIdx] then
+            smartFarmMobIdx = data.smartFarmMobIdx
+            if cfgApi.btns.SmartMobBtn then cfgApi.btns.SmartMobBtn.Text = smartFarmMobs[smartFarmMobIdx].label end
+        end
+        if data.npcMaxRange ~= nil and cfgApi.setRange then
+            local r = (data.npcMaxRange == "inf") and math.huge or tonumber(data.npcMaxRange)
+            if r then cfgApi.setRange(r) end
+        end
+        if type(data.espRangeIdx) == "number" and espRangeOptions[data.espRangeIdx] then
+            espRangeIdx = data.espRangeIdx
+            espMaxDist = espRangeOptions[espRangeIdx].val
+            if cfgApi.btns.EspRangeBtn then cfgApi.btns.EspRangeBtn.Text = espRangeOptions[espRangeIdx].label end
+        end
+        if type(data.selectedStatIdx) == "number" and statOptions[data.selectedStatIdx] then
+            selectedStatIdx = data.selectedStatIdx
+            if cfgApi.btns.StatCycleBtn then cfgApi.btns.StatCycleBtn.Text = statOptions[selectedStatIdx].key end
+        end
+        if type(data.goalText) == "string" and cfgApi.btns.GoalBox then
+            cfgApi.btns.GoalBox.Text = data.goalText
+        end
+        if type(data.selectedMapLocIdx) == "number" and mapLocationOptions[data.selectedMapLocIdx] then
+            selectedMapLocIdx = data.selectedMapLocIdx
+            if cfgApi.btns.MapLocBtn then cfgApi.btns.MapLocBtn.Text = mapLocationOptions[selectedMapLocIdx].label end
+        end
+        if type(data.safeEscapePctIdx) == "number" and extState.safePctOptions[data.safeEscapePctIdx] then
+            extState.safeEscapePctIdx = data.safeEscapePctIdx
+            if cfgApi.btns.SafeEscPctBtn then cfgApi.btns.SafeEscPctBtn.Text = extState.safePctOptions[extState.safeEscapePctIdx].label end
+        end
+        if type(data.safeEscapeDestIdx) == "number" and extState.safeDestOptions[data.safeEscapeDestIdx] then
+            extState.safeEscapeDestIdx = data.safeEscapeDestIdx
+            if cfgApi.btns.SafeDestBtn then cfgApi.btns.SafeDestBtn.Text = extState.safeDestOptions[extState.safeEscapeDestIdx].label end
+        end
+        if type(data.proxDistIdx) == "number" and extState.proxDistOptions[data.proxDistIdx] then
+            extState.proxDistIdx = data.proxDistIdx
+            if cfgApi.btns.ProxDistBtn then cfgApi.btns.ProxDistBtn.Text = extState.proxDistOptions[extState.proxDistIdx].label end
+        end
+        if type(data.proxFilterIdx) == "number" and extState.proxFilterOptions[data.proxFilterIdx] then
+            extState.proxFilterIdx = data.proxFilterIdx
+            if cfgApi.btns.ProxFilterBtn then cfgApi.btns.ProxFilterBtn.Text = extState.proxFilterOptions[extState.proxFilterIdx].label end
+        end
+        if type(data.proxActionIdx) == "number" and extState.proxActionOptions[data.proxActionIdx] then
+            extState.proxActionIdx = data.proxActionIdx
+            if cfgApi.btns.ProxActionBtn then cfgApi.btns.ProxActionBtn.Text = extState.proxActionOptions[extState.proxActionIdx].label end
+        end
+        if type(data.hopMaxIdx) == "number" and extState.hopMaxOptions[data.hopMaxIdx] then
+            extState.hopMaxIdx = data.hopMaxIdx
+            if cfgApi.btns.HopMaxBtn then cfgApi.btns.HopMaxBtn.Text = extState.hopMaxOptions[extState.hopMaxIdx].label end
+        end
+
+        if type(data.toggles) == "table" then
+            for _, key in ipairs(toggleKeys) do
+                local val = data.toggles[key]
+                local tObj = cfgApi.toggles[key]
+                if type(val) == "boolean" and tObj then
+                    tObj.setAndApply(val)
+                end
+            end
+        end
+        if playerESP or espChams then
+            task.defer(refreshESP)
+        end
+    end
+
+    local defaultConfigSnapshot = collectConfig()
+
+    local function setCfgStatus(msg, col)
+        local lbl = cfgApi.btns.CfgStatusLbl
+        if lbl then
+            lbl.TextColor3 = col or THEME.TextSecondary
+            lbl.Text = msg
+        end
+    end
+
+    local function saveMeta()
+        if not hasFS then return end
+        ensureCfgDir()
+        pcall(writefile, META_PATH, HttpService:JSONEncode({
+            activeProfile = extState.activeProfile,
+            autoLoadConfig = extState.autoLoadConfig,
+        }))
+    end
+    extState.fn.saveMeta = saveMeta
+
+    extState.fn.listProfiles = function()
+        local found = { default = true }
+        if hasFS and type(listfiles) == "function" then
+            ensureCfgDir()
+            local ok, files = pcall(listfiles, CFG_DIR)
+            if ok and type(files) == "table" then
+                for _, path in ipairs(files) do
+                    local nm = tostring(path):match("([^/\\]+)%.json$")
+                    if nm and nm ~= "_meta" then
+                        found[nm] = true
+                    end
+                end
+            end
+        end
+        local list = {}
+        for nm in pairs(found) do table.insert(list, nm) end
+        table.sort(list, function(a, b)
+            if a == "default" then return true end
+            if b == "default" then return false end
+            return string.lower(a) < string.lower(b)
+        end)
+        return list
+    end
+
+    extState.fn.saveProfile = function(name)
+        if not hasFS then
+            setCfgStatus("Config: writefile unavailable on this executor.", THEME.DangerText)
+            return
+        end
+        local nm = sanitizeName(name)
+        extState.activeProfile = nm
+        if cfgApi.btns.ProfileBtn then cfgApi.btns.ProfileBtn.Text = nm end
+        ensureCfgDir()
+        local cfg = collectConfig()
+        local ok, err = pcall(function()
+            writefile(profilePath(nm), HttpService:JSONEncode(cfg))
+        end)
+        saveMeta()
+        if ok then
+            setCfgStatus(string.format("Saved '%s' (%d waypoints + all settings).", nm, #waypoints), THEME.SuccessText)
+        else
+            setCfgStatus("Save failed: " .. tostring(err), THEME.DangerText)
+        end
+    end
+
+    extState.fn.loadProfile = function(name)
+        if not hasFS then
+            setCfgStatus("Config: readfile unavailable on this executor.", THEME.DangerText)
+            return
+        end
+        local nm = sanitizeName(name)
+        local path = profilePath(nm)
+        if not isfile(path) then
+            setCfgStatus(string.format("Profile '%s' not found on disk yet.", nm), THEME.WarningBorder)
+            return
+        end
+        local ok, raw = pcall(readfile, path)
+        if not ok or type(raw) ~= "string" then
+            setCfgStatus("Failed reading profile '" .. nm .. "'.", THEME.DangerText)
+            return
+        end
+        local decOk, tbl = pcall(HttpService.JSONDecode, HttpService, raw)
+        if not decOk or type(tbl) ~= "table" then
+            setCfgStatus("Invalid JSON in profile '" .. nm .. "'.", THEME.DangerText)
+            return
+        end
+        extState.activeProfile = nm
+        if cfgApi.btns.ProfileBtn then cfgApi.btns.ProfileBtn.Text = nm end
+        applyConfig(tbl)
+        saveMeta()
+        setCfgStatus(string.format("Loaded '%s' (%d waypoints + settings).", nm, #waypoints), THEME.SuccessText)
+    end
+
+    extState.fn.deleteProfile = function(name)
+        local nm = sanitizeName(name)
+        if nm == "default" then
+            setCfgStatus("Cannot delete 'default' (use Reset to clear it).", THEME.WarningBorder)
+            return
+        end
+        if hasFS and type(delfile) == "function" and isfile(profilePath(nm)) then
+            pcall(delfile, profilePath(nm))
+        end
+        extState.activeProfile = "default"
+        if cfgApi.btns.ProfileBtn then cfgApi.btns.ProfileBtn.Text = "default" end
+        saveMeta()
+        setCfgStatus("Deleted '" .. nm .. "', switched to 'default'.", THEME.TextSecondary)
+    end
+
+    extState.fn.resetDefaults = function()
+        applyConfig(defaultConfigSnapshot)
+        setCfgStatus("Reset all waypoints & settings to defaults.", THEME.AccentBright)
+    end
+
+    extState.fn.setAutoLoad = function(v)
+        extState.autoLoadConfig = v
+        saveMeta()
+        setCfgStatus(v and ("Auto-Load ON (" .. extState.activeProfile .. ")") or "Auto-Load OFF", THEME.TextSecondary)
+    end
+
+    -- Auto-load saved meta & profile if enabled
+    if hasFS and isfile(META_PATH) then
+        local okM, rawM = pcall(readfile, META_PATH)
+        if okM and type(rawM) == "string" then
+            local decM, meta = pcall(HttpService.JSONDecode, HttpService, rawM)
+            if decM and type(meta) == "table" then
+                if type(meta.activeProfile) == "string" then
+                    extState.activeProfile = sanitizeName(meta.activeProfile)
+                    if cfgApi.btns.ProfileBtn then cfgApi.btns.ProfileBtn.Text = extState.activeProfile end
+                end
+                if meta.autoLoadConfig == true then
+                    extState.autoLoadConfig = true
+                    if cfgApi.btns.autoLoadToggle then cfgApi.btns.autoLoadToggle.set(true) end
+                    if isfile(profilePath(extState.activeProfile)) then
+                        extState.fn.loadProfile(extState.activeProfile)
+                    end
+                end
+            end
+        end
+    end
+
+    -- === 3. SMART LOW-POP SERVER HOP ===
+    local failedServers = {}
+    local hopBusy = false
+    local hopAttempts = 0
+    local pendingTargetMax = nil
+
+    local function setSrvStatus(msg, col)
+        local lbl = cfgApi.btns.SrvStatusLbl
+        if lbl then
+            lbl.TextColor3 = col or THEME.TextSecondary
+            lbl.Text = msg
+        end
+    end
+
+    local function fetchServers(targetMaxPlr)
+        local curPlayers = #Players:GetPlayers()
+        local cursor = ""
+        local scanned = 0
+        local bestPools = {} -- [playing] = { srv, ... }
+        local minFound = math.huge
+        local pages = 0
+
+        while pages < 3 do
+            pages += 1
+            local url = string.format(
+                "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100&excludeFullGames=true%s",
+                game.PlaceId,
+                cursor ~= "" and ("&cursor=" .. cursor) or ""
+            )
+            local body = nil
+            if reqFn then
+                local ok, res = pcall(reqFn, { Url = url, Method = "GET" })
+                if ok and type(res) == "table" and res.StatusCode == 200 then
+                    body = res.Body
+                end
+            else
+                local ok, raw = pcall(game.HttpGet, game, url)
+                if ok then body = raw end
+            end
+            if not body then break end
+
+            local okD, dec = pcall(HttpService.JSONDecode, HttpService, body)
+            if not okD or type(dec) ~= "table" or type(dec.data) ~= "table" then break end
+
+            for _, s in ipairs(dec.data) do
+                scanned += 1
+                local pl = tonumber(s.playing) or 0
+                local mx = tonumber(s.maxPlayers) or 30
+                if type(s.id) == "string" and s.id ~= game.JobId and not failedServers[s.id] and pl >= 1 and pl < mx then
+                    local okCount = (targetMaxPlr == 999) and (pl < curPlayers) or (pl <= targetMaxPlr)
+                    if okCount then
+                        bestPools[pl] = bestPools[pl] or {}
+                        table.insert(bestPools[pl], s)
+                        if pl < minFound then minFound = pl end
+                    end
+                end
+            end
+
+            -- Stop early once we already have 1-player candidates or matched target on page 1
+            if minFound == 1 or (targetMaxPlr < 999 and minFound <= targetMaxPlr and bestPools[minFound] and #bestPools[minFound] >= 3) then
+                break
+            end
+            if type(dec.nextPageCursor) ~= "string" or dec.nextPageCursor == "" then
+                break
+            end
+            cursor = dec.nextPageCursor
+            task.wait(0.15)
+        end
+
+        return bestPools, minFound, scanned
+    end
+
+    extState.fn.scanServers = function()
+        if hopBusy then return end
+        hopBusy = true
+        local opt = extState.hopMaxOptions[extState.hopMaxIdx]
+        local maxPlr = opt and opt.maxPlr or 1
+        setSrvStatus("Scanning public servers (" .. (opt and opt.label or "1 Player") .. ")...", THEME.AccentBright)
+
+        local pools, minPlr, scanned = fetchServers(maxPlr)
+        if minPlr < math.huge and pools[minPlr] and #pools[minPlr] > 0 then
+            local sample = pools[minPlr][1]
+            local oneCnt = pools[1] and #pools[1] or 0
+            setSrvStatus(string.format(
+                "Found %d matching server(s) at %d/%d plr (1-plr: %d, scanned %d) | Sample: %s",
+                #pools[minPlr], sample.playing, sample.maxPlayers or 30, oneCnt, scanned, string.sub(sample.id, 1, 8)
+            ), THEME.SuccessText)
+        else
+            setSrvStatus(string.format("No matching server (%s) found across %d servers. Current: %d plr.",
+                opt and opt.label or "1P", scanned, #Players:GetPlayers()), THEME.WarningBorder)
+        end
+        hopBusy = false
+    end
+
+    local function attemptHopStep()
+        local opt = extState.hopMaxOptions[extState.hopMaxIdx]
+        local maxPlr = pendingTargetMax or (opt and opt.maxPlr or 1)
+        if maxPlr == 1 and #Players:GetPlayers() <= 1 then
+            setSrvStatus("Already in a 1-player server — staying here.", THEME.SuccessText)
+            hopBusy = false
+            return
+        end
+
+        setSrvStatus("Finding low-pop server before switching...", THEME.AccentBright)
+        local pools, minPlr, scanned = fetchServers(maxPlr)
+        local pool = (minPlr < math.huge) and pools[minPlr] or nil
+        if not pool or #pool == 0 then
+            setSrvStatus(string.format("No server matching '%s' found (scanned %d) — staying here.",
+                opt and opt.label or tostring(maxPlr), scanned), THEME.WarningBorder)
+            hopBusy = false
+            return
+        end
+
+        local chosen = pool[math.random(1, #pool)]
+        hopAttempts += 1
+        setSrvStatus(string.format("Found %d/%d (%s...) [%d options] — Switching!",
+            chosen.playing, chosen.maxPlayers or 30, string.sub(chosen.id, 1, 8), #pool), THEME.SuccessText)
+        failedServers[chosen.id] = true -- avoid re-picking same server if init fails
+
+        local okTp, errTp = pcall(function()
+            TeleportService:TeleportToPlaceInstance(game.PlaceId, chosen.id, LocalPlayer)
+        end)
+        if not okTp then
+            setSrvStatus("Teleport error: " .. tostring(errTp), THEME.DangerText)
+            hopBusy = false
+        end
+    end
+
+    extState.fn.smartHop = function(overrideMax)
+        if hopBusy then return end
+        hopBusy = true
+        hopAttempts = 0
+        pendingTargetMax = overrideMax
+        attemptHopStep()
+    end
+
+    extState.fn.rejoinServer = function()
+        setSrvStatus("Rejoining current server (" .. string.sub(game.JobId, 1, 8) .. ")...", THEME.AccentBright)
+        local ok = pcall(function()
+            TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
+        end)
+        if not ok then
+            pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end)
+        end
+    end
+
+    track(TeleportService.TeleportInitFailed:Connect(function(plr, tpResult, errMsg)
+        if plr ~= LocalPlayer or not hopBusy then return end
+        if hopAttempts < 3 then
+            setSrvStatus("Server full/closed (" .. tostring(tpResult.Name) .. "), trying another...", THEME.WarningBorder)
+            task.delay(1.5, function()
+                if ScreenGui.Parent and hopBusy then
+                    attemptHopStep()
+                end
+            end)
+        else
+            hopBusy = false
+            setSrvStatus("Hop aborted after 3 failed joins: " .. tostring(errMsg), THEME.DangerText)
+        end
+    end))
+
+    -- === 4. AFK SAFE ESCAPE & PROXIMITY GUARD ===
+    local guardState = "ARMED" -- "ARMED" | "HOLDING" | "PAUSED"
+    local guardReturnCF = nil
+    local guardReason = "None"
+    local clearSince = nil
+
+    local function setGuardStatus(msg, col)
+        local lbl = cfgApi.btns.GuardStatusLbl
+        if lbl then
+            lbl.TextColor3 = col or THEME.TextSecondary
+            lbl.Text = msg
+        end
+    end
+
+    local function resetGuardHold()
+        guardHolding = false
+        guardState = "ARMED"
+        guardReturnCF = nil
+        clearSince = nil
+    end
+
+    extState.fn.setSafeEscape = function(v)
+        extState.safeEscapeEnabled = v
+        if not v and not extState.proxGuardEnabled then
+            resetGuardHold()
+            setGuardStatus("Guard: Idle  |  Enable Safe Escape or Proximity Guard", THEME.TextSecondary)
+        elseif v then
+            if guardState == "PAUSED" then guardState = "ARMED"; guardHolding = false end
+            setGuardStatus("Guard: Armed (" .. extState.safePctOptions[extState.safeEscapePctIdx].label .. " HP Escape)", THEME.SuccessText)
+        end
+    end
+
+    extState.fn.setProxGuard = function(v)
+        extState.proxGuardEnabled = v
+        if not v and not extState.safeEscapeEnabled then
+            resetGuardHold()
+            setGuardStatus("Guard: Idle  |  Enable Safe Escape or Proximity Guard", THEME.TextSecondary)
+        elseif v then
+            if guardState == "PAUSED" then guardState = "ARMED"; guardHolding = false end
+            setGuardStatus("Guard: Armed (" .. extState.proxDistOptions[extState.proxDistIdx].label .. " Proximity)", THEME.SuccessText)
+        end
+    end
+
+    local function isAtSafeSpot(pos, char)
+        if char and char:FindFirstChild("SafeZoneShield") then return true end
+        for _, opt in ipairs(extState.safeDestOptions) do
+            local cf = resolveMapLocCFrame(opt)
+            if cf and (pos - cf.Position).Magnitude <= 90 then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function findThreat(centerPos, maxDist, filterMode)
+        local bestPlr, bestDist = nil, maxDist
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer then
+                local char = plr.Character
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                local root = char and char:FindFirstChild("HumanoidRootPart")
+                if hum and root and hum.Health > 0 then
+                    local d = (root.Position - centerPos).Magnitude
+                    if d <= bestDist then
+                        local isInvis = plr:GetAttribute("SPTS_Invisible") ~= nil
+                        if not isInvis then
+                            local ut = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
+                            isInvis = ut and ut:IsA("BasePart") and (ut.Transparency >= 0.95 or ut.LocalTransparencyModifier >= 0.95) or false
+                        end
+                        local ls = plr:FindFirstChild("leaderstats")
+                        local st = ls and ls:FindFirstChild("Status") and tostring(ls.Status.Value) or ""
+                        local isHostile = (st == "Lawbreaker" or st == "Criminal" or st == "Villain" or st == "Supervillain")
+
+                        local match = (filterMode == "all")
+                            or (filterMode == "hostile" and (isInvis or isHostile))
+                            or (filterMode == "invis" and isInvis)
+                        if match then
+                            bestDist = d
+                            bestPlr = plr
+                        end
+                    end
+                end
+            end
+        end
+        return bestPlr, bestDist
+    end
+
+    -- Monitor Loop (Target Stats 2 Hz when visible + AFK Guard 5 Hz when enabled)
+    task.spawn(function()
+        local ticks = 0
+        while ScreenGui.Parent do
+            ticks += 1
+            if ticks % 3 == 0 and pageUtility.Visible and targetPlayer then
+                updateTargetStats()
+            end
+
+            if extState.safeEscapeEnabled or extState.proxGuardEnabled then
+                local char = LocalPlayer.Character
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                local root = char and char:FindFirstChild("HumanoidRootPart")
+
+                if hum and root and hum.Health > 0 and hum.MaxHealth > 0 then
+                    local hpPct = (hum.Health / hum.MaxHealth) * 100
+                    local safeDestOpt = extState.safeDestOptions[extState.safeEscapeDestIdx] or extState.safeDestOptions[1]
+                    local safeCF = resolveMapLocCFrame(safeDestOpt)
+                    local proxDist = (extState.proxDistOptions[extState.proxDistIdx] or extState.proxDistOptions[2]).val
+                    local filterMode = (extState.proxFilterOptions[extState.proxFilterIdx] or extState.proxFilterOptions[1]).mode
+                    local actionMode = (extState.proxActionOptions[extState.proxActionIdx] or extState.proxActionOptions[1]).mode
+
+                    if not guardHolding and guardState ~= "ARMED" then
+                        resetGuardHold()
+                    end
+                    if guardState == "PAUSED" then
+                        guardHolding = true
+                        if safeCF and (root.Position - safeCF.Position).Magnitude > 60 then
+                            tpTo(safeCF)
+                        end
+                    elseif guardState == "HOLDING" then
+                        guardHolding = true
+                        local hpReady = (not extState.safeEscapeEnabled) or (hpPct >= 98)
+                        local threat = nil
+                        if extState.proxGuardEnabled and guardReturnCF then
+                            threat = findThreat(guardReturnCF.Position, proxDist * 1.35, filterMode)
+                        end
+
+                        if hpReady and not threat then
+                            clearSince = clearSince or tick()
+                            local needWait = (guardReason:sub(1, 6) == "Threat") and 4 or 1.5
+                            if (tick() - clearSince) >= needWait then
+                                local ret = guardReturnCF
+                                resetGuardHold()
+                                setGuardStatus("Guard: Area safe — Resuming (" .. guardReason .. " cleared)", THEME.SuccessText)
+                                if ret and not activeZoneStat and not autoMainQuest and not autoTP then
+                                    tpTo(ret)
+                                end
+                            else
+                                local left = math.max(0, needWait - (tick() - clearSince))
+                                setGuardStatus(string.format("Guard: Healing/Clearing (resuming in %.1fs)...", left), THEME.AccentBright)
+                            end
+                        else
+                            clearSince = nil
+                            if safeCF and (root.Position - safeCF.Position).Magnitude > 60 then
+                                tpTo(safeCF)
+                            end
+                            setGuardStatus(string.format("Guard: Holding Safe (%s | HP %.0f%%)", guardReason, hpPct), THEME.WarningBorder)
+                        end
+                    else -- "ARMED"
+                        local safeThreshold = (extState.safePctOptions[extState.safeEscapePctIdx] or extState.safePctOptions[2]).val
+                        local lowHPTriggered = extState.safeEscapeEnabled
+                            and ((not smartBTFarm and hpPct <= safeThreshold) or (smartBTFarm and hpPct <= 15))
+                            and not isAtSafeSpot(root.Position, char)
+
+                        if lowHPTriggered and safeCF then
+                            guardReturnCF = root.CFrame
+                            guardHolding = true
+                            guardState = "HOLDING"
+                            guardReason = string.format("Low HP %.0f%%", hpPct)
+                            clearSince = nil
+                            zoneGeneration += 1
+                            pcall(stopSoulAttackNPC)
+                            tpTo(safeCF)
+                            setGuardStatus(string.format("Guard: Escaped Low HP (%.0f%%) -> %s", hpPct, safeDestOpt.label), THEME.DangerText)
+                        elseif extState.proxGuardEnabled and not isAtSafeSpot(root.Position, char) then
+                            local threat, dist = findThreat(root.Position, proxDist, filterMode)
+                            if threat and safeCF then
+                                guardReturnCF = root.CFrame
+                                guardHolding = true
+                                zoneGeneration += 1
+                                pcall(stopSoulAttackNPC)
+                                tpTo(safeCF)
+                                if actionMode == "hop" then
+                                    guardState = "PAUSED"
+                                    guardReason = "Threat " .. threat.Name
+                                    setGuardStatus(string.format("Guard: %s (%.0fm) -> Safe + Hopping!", threat.Name, dist), THEME.DangerText)
+                                    task.spawn(extState.fn.smartHop)
+                                elseif actionMode == "pause" then
+                                    guardState = "PAUSED"
+                                    guardReason = "Threat " .. threat.Name
+                                    setGuardStatus(string.format("Guard: Paused for %s (%.0fm). Toggle to resume.", threat.Name, dist), THEME.WarningBorder)
+                                else
+                                    guardState = "HOLDING"
+                                    guardReason = "Threat " .. threat.Name
+                                    clearSince = nil
+                                    setGuardStatus(string.format("Guard: Escaped %s (%.0fm) -> Waiting...", threat.Name, dist), THEME.WarningBorder)
+                                end
+                            end
+                        end
+                    end
+                end
+                task.wait(0.2)
+            else
+                if guardHolding then resetGuardHold() end
+                task.wait(0.35)
+            end
+        end
+    end)
+end
+initExtendedModules()
