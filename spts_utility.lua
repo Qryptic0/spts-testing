@@ -142,6 +142,7 @@ local extState = {
     smartCombatLOS = true,
     smartRepositionLOS = true,
     splitAttacks = true,
+    autoInvis = false,
     combatCycleEnabled = false,
     combatCycleDelayIdx = 3,
     combatCycleMobs = { ["1"] = true },
@@ -1555,6 +1556,12 @@ local MapTpBtn = createPillBtn(mapLocRow, UDim2.new(0, 46, 0, 30), UDim2.new(1, 
 createToggle(miscGroup, "Auto Conceal Aura", "Automatically hides your power aura once AuraToggle unlocks.", autoConcealAura, function(v)
     autoConcealAura = v
 end, "autoConcealAura")
+createToggle(miscGroup, "Auto Invis", "Auto activates Skill_Invisible & re-cloaks between attacks.", extState.autoInvis, function(v)
+    extState.autoInvis = v
+    if v and extState.fn.tryAutoInvis then
+        task.spawn(extState.fn.tryAutoInvis)
+    end
+end, "autoInvis")
 createToggle(miscGroup, "Fullbright", "Keeps dark caves and night lighting bright.", fullbright, function(v)
     setFullbright(v)
 end, "fullbright")
@@ -5010,55 +5017,6 @@ initUtilityModule()
 
 -- === EXTENDED MODULES (TARGET STATS, CONFIG PERSISTENCE, SMART SERVER HOP, AFK GUARD) ===
 local function initExtendedModules()
-
-teardownAll = function()
-    if isTornDown then return end
-    isTornDown = true
-    autoTP = false
-    autoMS = false
-    autoJF = false
-    autoMed = false
-    autoBestWeight = false
-    autoBestBTWeight = false
-    autoBestFistWeight = false
-    autoConcealAura = false
-    autoRespawn = false
-    autoHitNPC = false
-    tpToNPC = false
-    useExtraSkills = false
-    smartBTFarm = false
-    autoQuestClaim = false
-    autoMainQuest = false
-    activeZoneStat = nil
-    revealInvis = false
-    playerESP = false
-    espChams = false
-    fullbright = false
-    noFogBlur = false
-    spectateTarget = false
-    guardHolding = false
-    extState.safeEscapeEnabled = false
-    extState.proxGuardEnabled = false
-    extState.combatCycleEnabled = false
-    extState.clearTrees = false
-    extState.hideAttackVFX = false
-    extState.lowRender = false
-    extState.hideClutter = false
-    extState.eyeDarkMode = false
-    local ch = LocalPlayer.Character
-    local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
-    if hrp and hrp.Anchored then pcall(function() hrp.Anchored = false end) end
-    pcall(clearZonePlatform)
-    pcall(stopSoulAttackNPC)
-    pcall(cleanupUtility)
-    for _, c in ipairs(connections) do
-        pcall(function() c:Disconnect() end)
-    end
-    if globalEnv._SPTS_Utility_Teardown == teardownAll then
-        globalEnv._SPTS_Utility_Teardown = nil
-    end
-end
-globalEnv._SPTS_Utility_Teardown = teardownAll
     local HttpService = game:GetService("HttpService")
     local TeleportService = game:GetService("TeleportService")
     local reqFn = request or http_request or (syn and syn.request) or (http and http.request)
@@ -5162,7 +5120,7 @@ globalEnv._SPTS_Utility_Teardown = teardownAll
     -- === 2. CONFIG SAVE / LOAD / RESET ===
     local toggleKeys = {
         "autoTP", "autoFly", "autoRespawn", "tpBackOnRespawn", "antiIdle",
-        "autoMS", "autoJF", "autoMed", "autoBestWeight", "autoBestBTWeight", "autoBestFistWeight", "autoConcealAura",
+        "autoMS", "autoJF", "autoMed", "autoBestWeight", "autoBestBTWeight", "autoBestFistWeight", "autoConcealAura", "autoInvis",
         "autoMainQuest", "autoQuestClaim", "smartBTFarm",
         "autoHitNPC", "tpToNPC", "useExtraSkills", "smartCombatLOS", "smartRepositionLOS", "splitAttacks", "combatCycleEnabled",
         "revealInvis", "playerESP", "espChams", "fullbright", "eyeDarkMode", "noFogBlur",
@@ -5200,6 +5158,7 @@ globalEnv._SPTS_Utility_Teardown = teardownAll
                 autoBestBTWeight = autoBestBTWeight,
                 autoBestFistWeight = autoBestFistWeight,
                 autoConcealAura = autoConcealAura,
+                autoInvis = extState.autoInvis,
                 autoMainQuest = autoMainQuest,
                 autoQuestClaim = autoQuestClaim,
                 smartBTFarm = smartBTFarm,
@@ -5805,13 +5764,56 @@ globalEnv._SPTS_Utility_Teardown = teardownAll
         return bestPlr, bestDist
     end
 
-    -- Monitor Loop (Target Stats 2 Hz when visible + AFK Guard 5 Hz when enabled)
+    -- === 4B. AUTO INVIS (RE-CLOAKS BETWEEN / AFTER ATTACKS) ===
+    local function tryAutoInvis()
+        if not extState.autoInvis or not ScreenGui.Parent or isTornDown then return end
+        if LocalPlayer:GetAttribute("SPTS_Invisible") ~= nil then return end
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not (char and hum and hum.Health > 0) then return end
+
+        local env = getMainEnv()
+        local data = env and env._G and env._G.ClientPlrData
+        if not data then return end
+        local mqNo = (data.QuestData and data.QuestData.MainQuest and data.QuestData.MainQuest.No) or 0
+        local pp = data.PsychicPower or 0
+        if mqNo < 4 or pp < 20 then return end
+        if (env and env.SoulAttacking) or lastSoulTarget ~= nil then return end
+
+        local hasX2 = (data.Inventory and data.Inventory.x2SkillSpeed) == true
+        local minGap = hasX2 and 0.90 or 1.45
+        local now = tick()
+        if (now - (GH.lastInvisCastTick or 0)) < minGap then return end
+
+        GH.lastInvisCastTick = now
+        RemoteEvent:FireServer({ "Skill_Invisible" })
+    end
+    extState.fn.tryAutoInvis = tryAutoInvis
+
+    track(LocalPlayer:GetAttributeChangedSignal("SPTS_Invisible"):Connect(function()
+        if not extState.autoInvis or not ScreenGui.Parent or isTornDown then return end
+        if LocalPlayer:GetAttribute("SPTS_Invisible") == nil then
+            local env = getMainEnv()
+            local data = env and env._G and env._G.ClientPlrData
+            local hasX2 = (data and data.Inventory and data.Inventory.x2SkillSpeed) == true
+            task.delay(hasX2 and 0.55 or 1.05, function()
+                if extState.autoInvis and ScreenGui.Parent and not isTornDown then
+                    tryAutoInvis()
+                end
+            end)
+        end
+    end))
+
+    -- Monitor Loop (Target Stats 2 Hz when visible + AFK Guard 5 Hz + Auto Invis)
     task.spawn(function()
         local ticks = 0
         while ScreenGui.Parent do
             ticks += 1
             if ticks % 3 == 0 and pageUtility.Visible and targetPlayer then
                 updateTargetStats()
+            end
+            if extState.autoInvis then
+                tryAutoInvis()
             end
 
             if extState.safeEscapeEnabled or extState.proxGuardEnabled then
@@ -6479,6 +6481,7 @@ teardownAll = function()
     autoBestBTWeight = false
     autoBestFistWeight = false
     autoConcealAura = false
+    extState.autoInvis = false
     autoRespawn = false
     autoHitNPC = false
     tpToNPC = false
