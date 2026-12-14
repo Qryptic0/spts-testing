@@ -74,8 +74,27 @@ local espRangeOptions = {
 local espRangeIdx = 3
 local espMaxDist = espRangeOptions[espRangeIdx].val
 local fullbright = false
+local noFogBlur = false
+local unlockZoom = false
+local ctrlClickTP = false
+local noclip = false
 local targetPlayer = nil
 local spectateTarget = false
+local selectedMapLocIdx = 1
+
+local mapLocationOptions = {
+    { label = "Sathopian (Main Quest)", kind = "quest",    name = "Sathopian",          offset = CFrame.new(0, 1, -5), fallback = CFrame.new(493, 250, 896) },
+    { label = "Shard Collector",        kind = "quest",    name = "Shard Collector",    offset = CFrame.new(0, 1, -5), fallback = CFrame.new(122, 272, 890) },
+    { label = "ShopKeeper",             kind = "quest",    name = "ShopKeeper",         offset = CFrame.new(0, 1, -5), fallback = CFrame.new(69, 272, 728) },
+    { label = "FrostWraith (NPC)",      kind = "special",  name = "FrostWraith",        offset = CFrame.new(0, 1, -6), fallback = CFrame.new(-130, 252, 533) },
+    { label = "DemonBroker (NPC)",      kind = "special",  name = "DemonBroker",        offset = CFrame.new(0, 1, -6), fallback = CFrame.new(118, 254, 1235) },
+    { label = "Main SafeZone (City)",   kind = "mapDeco",  name = "SafeZoneEffectPart", yOff = 5,                      fallback = CFrame.new(445, 251, 882) },
+    { label = "Sky Spawn Platform",     kind = "mapChild", name = "SpawnLocation",      yOff = 5,                      fallback = CFrame.new(342, 1780, 855) },
+    { label = "AFK MS Pad",             kind = "mapChild", name = "AFK_MS",             yOff = 5,                      fallback = CFrame.new(-526, 256, 1451) },
+    { label = "AFK JF Pad",             kind = "mapChild", name = "AFK_JS",             yOff = 5,                      fallback = CFrame.new(-544, 256, 1485) },
+    { label = "Water Walk Ocean",       kind = "mapDeco",  name = "WaterWalkFloor",     yOff = 5,                      fallback = CFrame.new(165, 237, -1014) },
+    { label = "High Respawn Platform",  kind = "respawn",  name = "1",                  yOff = 5,                      fallback = CFrame.new(-2291, 1217, 1070) },
+}
 
 local TP_DELAY = 1.5
 local TRAIN_DELAY = 0.2
@@ -936,7 +955,7 @@ end
 
 -- === FORWARD DECLARATIONS FOR UI CALLBACKS ===
 local equipBestWeight, applyMeditation, stopActiveZoneTools, stopSoulAttackNPC
-local setRevealInvis, setPlayerESP, refreshESP, setFullbright, setSpectate, cleanupUtility
+local setRevealInvis, setPlayerESP, refreshESP, refreshAllWatchedInvis, setFullbright, setNoFogBlur, setUnlockZoom, setCtrlClickTP, setNoclip, setSpectate, resolveMapLocCFrame, cleanupUtility
 
 -- === SIDEBAR NAVIGATION & 6 TABS ===
 addNavCategory("In-Game", 1)
@@ -1264,6 +1283,9 @@ createToggle(visGroup, "Player ESP", "Optimized chams, name, status, HP bar & di
 end)
 createToggle(visGroup, "ESP Highlight (Chams)", "See-through body outline on nearest 24 players.", espChams, function(v)
     espChams = v
+    if playerESP then
+        refreshAllWatchedInvis()
+    end
     refreshESP()
 end)
 
@@ -1291,8 +1313,45 @@ local TargetPlrBtn = createDropdownPill(tpPlrRow, UDim2.new(0, 152, 0, 30), UDim
 local TpPlrBtn = createPillBtn(tpPlrRow, UDim2.new(0, 44, 0, 30), UDim2.new(1, -106, 0.5, -15), "TP", THEME.PillBg)
 local ViewPlrBtn = createPillBtn(tpPlrRow, UDim2.new(0, 48, 0, 30), UDim2.new(1, -56, 0.5, -15), "View", THEME.PillBg)
 
+local mapLocRow = miscGroup.makeRowBase("Map Locations", "Teleport to NPCs, shops, safezone & landmarks.", 224, 58)
+local MapLocBtn = createDropdownPill(mapLocRow, UDim2.new(0, 148, 0, 30), UDim2.new(1, -214, 0.5, -15), mapLocationOptions[selectedMapLocIdx].label)
+local MapTpBtn = createPillBtn(mapLocRow, UDim2.new(0, 46, 0, 30), UDim2.new(1, -60, 0.5, -15), "TP", THEME.PillBg)
+
 createToggle(miscGroup, "Fullbright", "Keeps dark caves and night lighting bright.", fullbright, function(v)
     setFullbright(v)
+end)
+createToggle(miscGroup, "Clear Fog & Blur", "Removes atmospheric haze, fog, blur & depth effects.", noFogBlur, function(v)
+    setNoFogBlur(v)
+end)
+createToggle(miscGroup, "Unlock Max Zoom", "Extends camera zoom distance to 1500 studs across the map.", unlockZoom, function(v)
+    setUnlockZoom(v)
+end)
+createToggle(miscGroup, "Ctrl + Click TP", "Hold Ctrl + Left Click anywhere in the world to teleport.", ctrlClickTP, function(v)
+    setCtrlClickTP(v)
+end)
+createToggle(miscGroup, "Noclip", "Pass freely through walls, caves & map collisions.", noclip, function(v)
+    setNoclip(v)
+end)
+
+MapLocBtn.Activated:Connect(function()
+    openDropdown(
+        MapLocBtn,
+        mapLocationOptions,
+        function(i) return i == selectedMapLocIdx end,
+        function(i, opt)
+            selectedMapLocIdx = i
+            MapLocBtn.Text = opt.label
+        end,
+        196
+    )
+end)
+
+MapTpBtn.Activated:Connect(function()
+    local opt = mapLocationOptions[selectedMapLocIdx]
+    if opt then
+        local cf = resolveMapLocCFrame(opt)
+        if cf then tpTo(cf) end
+    end
 end)
 
 TargetPlrBtn.Activated:Connect(function()
@@ -2376,41 +2435,200 @@ task.spawn(function()
     end
 end)
 
--- === UTILITY MODULE (REVEAL INVIS, OPTIMIZED ESP, FULLBRIGHT, SPECTATE) ===
-local invisCharWatch = {}
-local invisParts = {}
-local invisCharFlags = {}
+-- === UTILITY MODULE (REVEAL INVIS, OPTIMIZED ESP, WORLD & MAP TOOLS) ===
+do
+local RunService = game:GetService("RunService")
+local invisCharWatch = {} -- [char] = { plr = plr, conns = {} }
+local invisParts = {}     -- [inst] = { char = char, plr = plr, origTrans = num, origLTM = num, disabledConns = {} }
+local invisCharFlags = {} -- [char] = true when character is confirmed invisible
+local hadInvisAttr = {}   -- [char] = true if SPTS_Invisible attribute was seen
 local ignoreTrans = {}
 
-local function recomputeCharInvis(char)
-    for _, info in pairs(invisParts) do
-        if info.char == char then
-            invisCharFlags[char] = true
-            return
+local SKIP_PART_NAMES = {
+    HumanoidRootPart = true,
+    Frame = true,
+    RootPart = true,
+    MainPart = true,
+    Hitbox = true,
+    Hurtbox = true,
+}
+
+local CORE_LIMBS = {
+    UpperTorso = true, LowerTorso = true, Torso = true,
+    LeftUpperArm = true, RightUpperArm = true, LeftArm = true, RightArm = true,
+    LeftLowerArm = true, RightLowerArm = true, LeftHand = true, RightHand = true,
+    LeftUpperLeg = true, RightUpperLeg = true, LeftLeg = true, RightLeg = true,
+    LeftLowerLeg = true, RightLowerLeg = true, LeftFoot = true, RightFoot = true,
+}
+
+local function isVisualTargetPart(char, inst)
+    if not (inst:IsA("BasePart") or inst:IsA("Decal") or inst:IsA("Texture")) then return false end
+    if SKIP_PART_NAMES[inst.Name] then return false end
+
+    local p = inst.Parent
+    while p and p ~= char do
+        local nm = p.Name
+        if nm == "SPTS_Weight" or nm == "IsAura_Obj" or nm == "SPTS_FS_AURA" then
+            return false
         end
+        if nm:sub(1, 12) == "SPTS_InvAcc_" then
+            return inst.Name ~= "Handle" and inst.Name ~= "Container"
+        end
+        if p:IsA("Accessory") then
+            return true
+        end
+        p = p.Parent
     end
-    invisCharFlags[char] = nil
+
+    if inst.Parent == char then
+        return true
+    end
+    if inst:IsA("Decal") and inst.Parent and inst.Parent.Name == "Head" and inst.Parent.Parent == char then
+        return true
+    end
+    local ot = inst:FindFirstChild("SPTS_OT")
+    if ot and ot:IsA("NumberValue") then
+        return true
+    end
+    return false
 end
 
-local function handlePartTransparency(char, inst)
-    if ignoreTrans[inst] or not inst.Parent then return end
-    if inst.Name == "HumanoidRootPart" then return end
-    if not (inst:IsA("BasePart") or inst:IsA("Decal") or inst:IsA("Texture")) then return end
-    local ot = inst:FindFirstChild("SPTS_OT")
-    if not (ot and ot:IsA("NumberValue") and ot.Value < 0.95) then return end
+local function isCharCurrentlyInvis(plr, char)
+    if plr and plr.Parent and plr:GetAttribute("SPTS_Invisible") ~= nil then
+        if char then hadInvisAttr[char] = true end
+        return true
+    end
+    if not (char and char.Parent) then return false end
+    if hadInvisAttr[char] then
+        return false
+    end
+    for _, ch in ipairs(char:GetChildren()) do
+        if ch:IsA("BasePart") then
+            if CORE_LIMBS[ch.Name] then
+                local entry = invisParts[ch]
+                local t = entry and entry.origTrans or ch.Transparency
+                local l = entry and entry.origLTM or ch.LocalTransparencyModifier
+                if t >= 0.95 or l >= 0.95 then
+                    return true
+                end
+            elseif ch.Name == "Head" then
+                local ot = ch:FindFirstChild("SPTS_OT")
+                if ot and ot:IsA("NumberValue") and ot.Value < 0.9 then
+                    local entry = invisParts[ch]
+                    local t = entry and entry.origTrans or ch.Transparency
+                    local l = entry and entry.origLTM or ch.LocalTransparencyModifier
+                    if t >= 0.95 or l >= 0.95 then
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
 
-    local cur = inst.Transparency
-    if cur >= 0.95 then
-        invisParts[inst] = { char = char, ot = ot.Value }
-        invisCharFlags[char] = true
-        if revealInvis then
+local function disableGameInvisConns(inst, storeList)
+    if not getconnections then return end
+    local existing = {}
+    for _, c in ipairs(storeList) do existing[c] = true end
+    local ok, conns = pcall(getconnections, inst:GetPropertyChangedSignal("Transparency"))
+    if not ok or not conns then return end
+    for _, cn in ipairs(conns) do
+        local fn = cn.Function
+        local src = fn and debug and debug.info and debug.info(fn, "s")
+        if src and tostring(src):find("ClientRemoteController") then
+            if not existing[cn] then
+                table.insert(storeList, cn)
+                existing[cn] = true
+            end
+            pcall(function() cn:Disable() end)
+        end
+    end
+end
+
+local function restorePartVisibility(inst, keepVisibleIfUninvis)
+    local entry = invisParts[inst]
+    if not entry then return end
+    invisParts[inst] = nil
+    if inst.Parent then
+        ignoreTrans[inst] = true
+        if keepVisibleIfUninvis then
+            inst.LocalTransparencyModifier = 0
+        else
+            inst.Transparency = entry.origTrans
+            inst.LocalTransparencyModifier = entry.origLTM
+        end
+        ignoreTrans[inst] = nil
+    end
+    if not keepVisibleIfUninvis then
+        for _, cn in ipairs(entry.disabledConns) do
+            pcall(function() cn:Enable() end)
+        end
+    end
+end
+
+local function getPartDesiredVisibility(inst, charInvis)
+    if not charInvis then return nil, nil end
+    if revealInvis then
+        if inst:IsA("Texture") then
+            return 0.35, 0
+        end
+        return 0.02, 0
+    elseif playerESP and espChams and inst:IsA("BasePart") then
+        -- Highlight renders only when effective transparency < 0.99
+        return 0.96, 0
+    end
+    return nil, nil
+end
+
+local function syncInvisPart(plr, char, inst)
+    if ignoreTrans[inst] or not inst.Parent then return end
+    if not isVisualTargetPart(char, inst) then return end
+
+    local charInvis = invisCharFlags[char] == true
+    local targetTrans, targetLTM = getPartDesiredVisibility(inst, charInvis)
+    local existing = invisParts[inst]
+
+    if targetTrans then
+        if not existing then
+            existing = {
+                char = char,
+                plr = plr,
+                origTrans = inst.Transparency,
+                origLTM = inst.LocalTransparencyModifier,
+                disabledConns = {},
+            }
+            invisParts[inst] = existing
+        else
+            if inst.Transparency >= 0.98 then
+                existing.origTrans = inst.Transparency
+            end
+            if inst.LocalTransparencyModifier >= 0.95 then
+                existing.origLTM = inst.LocalTransparencyModifier
+            end
+        end
+        disableGameInvisConns(inst, existing.disabledConns)
+        existing.appliedTrans = targetTrans
+        if math.abs(inst.Transparency - targetTrans) > 0.002 or math.abs(inst.LocalTransparencyModifier - targetLTM) > 0.002 then
             ignoreTrans[inst] = true
-            inst.Transparency = math.clamp(ot.Value + 0.02, 0.02, 0.9)
+            inst.Transparency = targetTrans
+            inst.LocalTransparencyModifier = targetLTM
             ignoreTrans[inst] = nil
         end
-    elseif invisParts[inst] and math.abs(cur - ot.Value) < 0.009 then
-        invisParts[inst] = nil
-        recomputeCharInvis(char)
+    elseif existing then
+        restorePartVisibility(inst, not charInvis)
+    end
+end
+
+local function applyCharVisibility(plr, char)
+    if not (char and char.Parent) then return end
+    local charInvis = isCharCurrentlyInvis(plr, char)
+    invisCharFlags[char] = charInvis or nil
+    for _, d in ipairs(char:GetDescendants()) do
+        syncInvisPart(plr, char, d)
+    end
+    if not charInvis then
+        hadInvisAttr[char] = nil
     end
 end
 
@@ -2422,28 +2640,48 @@ local function unwatchCharInvis(char)
         end
         invisCharWatch[char] = nil
     end
+    local toRestore = {}
     for inst, info in pairs(invisParts) do
         if info.char == char then
-            invisParts[inst] = nil
+            table.insert(toRestore, inst)
         end
     end
+    for _, inst in ipairs(toRestore) do
+        restorePartVisibility(inst, false)
+    end
     invisCharFlags[char] = nil
+    hadInvisAttr[char] = nil
 end
 
-local function watchCharInvis(char)
+local function watchCharInvis(plr, char)
     if not char or invisCharWatch[char] then return end
     local conns = {}
-    invisCharWatch[char] = { conns = conns }
+    invisCharWatch[char] = { plr = plr, conns = conns }
 
+    local watchedInsts = {}
     local function hookInst(d)
         if d.Name == "SPTS_OT" and d.Parent then
-            handlePartTransparency(char, d.Parent)
+            applyCharVisibility(plr, char)
             return
         end
-        if d.Name ~= "HumanoidRootPart" and (d:IsA("BasePart") or d:IsA("Decal") or d:IsA("Texture")) then
-            handlePartTransparency(char, d)
+        if isVisualTargetPart(char, d) and not watchedInsts[d] then
+            watchedInsts[d] = true
             table.insert(conns, d:GetPropertyChangedSignal("Transparency"):Connect(function()
-                handlePartTransparency(char, d)
+                if ignoreTrans[d] then return end
+                local entry = invisParts[d]
+                if CORE_LIMBS[d.Name] and d.Transparency < 0.9 and plr:GetAttribute("SPTS_Invisible") == nil
+                    and (not entry or math.abs(d.Transparency - (entry.appliedTrans or -9)) > 0.01) then
+                    hadInvisAttr[char] = true
+                    applyCharVisibility(plr, char)
+                    return
+                end
+                invisCharFlags[char] = isCharCurrentlyInvis(plr, char) or nil
+                syncInvisPart(plr, char, d)
+            end))
+            table.insert(conns, d:GetPropertyChangedSignal("LocalTransparencyModifier"):Connect(function()
+                if ignoreTrans[d] then return end
+                invisCharFlags[char] = isCharCurrentlyInvis(plr, char) or nil
+                syncInvisPart(plr, char, d)
             end))
         end
     end
@@ -2451,7 +2689,14 @@ local function watchCharInvis(char)
     for _, d in ipairs(char:GetDescendants()) do
         hookInst(d)
     end
-    table.insert(conns, char.DescendantAdded:Connect(hookInst))
+    applyCharVisibility(plr, char)
+
+    table.insert(conns, char.DescendantAdded:Connect(function(d)
+        hookInst(d)
+        if isVisualTargetPart(char, d) then
+            syncInvisPart(plr, char, d)
+        end
+    end))
 end
 
 local espBBFolder = Instance.new("Folder")
@@ -2626,7 +2871,15 @@ refreshESP = function()
 
     for idx, item in ipairs(visible) do
         local e = item.entry
-        local isInvis = invisCharFlags[e.char] == true
+        if e.head == e.root then
+            local hd = e.char:FindFirstChild("Head")
+            if hd then
+                e.head = hd
+                e.bb.Adornee = hd
+            end
+        end
+        local isInvis = (e.player:GetAttribute("SPTS_Invisible") ~= nil) or (invisCharFlags[e.char] == true)
+        local inSafe = e.char:FindFirstChild("SafeZoneShield") ~= nil
         local col, stName = getESPColor(e.player, isInvis)
         if isInvis and not stName then
             local ls = e.player:FindFirstChild("leaderstats")
@@ -2641,7 +2894,7 @@ refreshESP = function()
         end
 
         local distRounded = math.floor(item.dist)
-        local infoTxt = string.format("%s  |  %dm", stName or "Innocent", distRounded)
+        local infoTxt = string.format("%s%s  |  %dm", stName or "Innocent", inSafe and " [SAFE]" or "", distRounded)
         if e.lastInfo ~= infoTxt then
             e.lastInfo = infoTxt
             e.infoLbl.Text = infoTxt
@@ -2677,7 +2930,7 @@ end
 local function ensureWatchAllPlayers()
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and plr.Character then
-            watchCharInvis(plr.Character)
+            watchCharInvis(plr, plr.Character)
         end
     end
 end
@@ -2690,25 +2943,21 @@ local function clearAllWatchersIfUnused()
     end
 end
 
+refreshAllWatchedInvis = function()
+    for char, w in pairs(invisCharWatch) do
+        if char.Parent and w.plr and w.plr.Parent then
+            applyCharVisibility(w.plr, char)
+        end
+    end
+end
+
 setRevealInvis = function(val)
     revealInvis = val
     if val then
         ensureWatchAllPlayers()
-        for inst, info in pairs(invisParts) do
-            if inst.Parent then
-                ignoreTrans[inst] = true
-                inst.Transparency = math.clamp(info.ot + 0.02, 0.02, 0.9)
-                ignoreTrans[inst] = nil
-            end
-        end
+        refreshAllWatchedInvis()
     else
-        for inst in pairs(invisParts) do
-            if inst.Parent then
-                ignoreTrans[inst] = true
-                inst.Transparency = 1
-                ignoreTrans[inst] = nil
-            end
-        end
+        refreshAllWatchedInvis()
         clearAllWatchersIfUnused()
     end
 end
@@ -2717,11 +2966,13 @@ setPlayerESP = function(val)
     playerESP = val
     if val then
         ensureWatchAllPlayers()
+        refreshAllWatchedInvis()
         refreshESP()
     else
         for plr in pairs(espEntries) do
             clearESPEntry(plr)
         end
+        refreshAllWatchedInvis()
         clearAllWatchersIfUnused()
     end
 end
@@ -2731,12 +2982,14 @@ local lightingConn = nil
 local fbIgnore = false
 local function applyFullbrightProps()
     fbIgnore = true
-    Lighting.Brightness = 2
+    Lighting.Brightness = 2.2
     Lighting.ClockTime = 14
     Lighting.FogEnd = 100000
     Lighting.GlobalShadows = false
     Lighting.Ambient = Color3.fromRGB(165, 165, 165)
     Lighting.OutdoorAmbient = Color3.fromRGB(165, 165, 165)
+    Lighting.ColorShift_Top = Color3.new(0, 0, 0)
+    Lighting.ColorShift_Bottom = Color3.new(0, 0, 0)
     fbIgnore = false
 end
 
@@ -2751,6 +3004,8 @@ setFullbright = function(val)
                 GlobalShadows = Lighting.GlobalShadows,
                 Ambient = Lighting.Ambient,
                 OutdoorAmbient = Lighting.OutdoorAmbient,
+                ColorShift_Top = Lighting.ColorShift_Top,
+                ColorShift_Bottom = Lighting.ColorShift_Bottom,
             }
         end
         applyFullbrightProps()
@@ -2774,10 +3029,203 @@ setFullbright = function(val)
             Lighting.GlobalShadows = origLighting.GlobalShadows
             Lighting.Ambient = origLighting.Ambient
             Lighting.OutdoorAmbient = origLighting.OutdoorAmbient
+            Lighting.ColorShift_Top = origLighting.ColorShift_Top
+            Lighting.ColorShift_Bottom = origLighting.ColorShift_Bottom
             fbIgnore = false
             origLighting = nil
         end
     end
+end
+
+local nfSaved = nil
+local nfConns = {}
+local nfIgnore = false
+local function applyClearAtmosphere()
+    nfIgnore = true
+    Lighting.FogStart = 100000
+    Lighting.FogEnd = 1000000
+    for _, ch in ipairs(Lighting:GetChildren()) do
+        if ch:IsA("Atmosphere") then
+            ch.Density = 0
+            ch.Haze = 0
+            ch.Glare = 0
+        elseif ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect") or ch:IsA("SunRaysEffect") or ch:IsA("BloomEffect") or ch:IsA("ColorGradingEffect") then
+            ch.Enabled = false
+        end
+    end
+    nfIgnore = false
+end
+
+setNoFogBlur = function(val)
+    noFogBlur = val
+    for _, c in ipairs(nfConns) do pcall(function() c:Disconnect() end) end
+    table.clear(nfConns)
+    if val then
+        if not nfSaved then
+            nfSaved = {
+                FogStart = Lighting.FogStart,
+                FogEnd = Lighting.FogEnd,
+                objs = {},
+            }
+            for _, ch in ipairs(Lighting:GetChildren()) do
+                if ch:IsA("Atmosphere") then
+                    nfSaved.objs[ch] = { Density = ch.Density, Haze = ch.Haze, Glare = ch.Glare }
+                elseif ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect") or ch:IsA("SunRaysEffect") or ch:IsA("BloomEffect") or ch:IsA("ColorGradingEffect") then
+                    nfSaved.objs[ch] = { Enabled = ch.Enabled }
+                end
+            end
+        end
+        applyClearAtmosphere()
+        table.insert(nfConns, Lighting.Changed:Connect(function(prop)
+            if noFogBlur and not nfIgnore and (prop == "FogStart" or prop == "FogEnd") then
+                nfIgnore = true
+                Lighting.FogStart = 100000
+                Lighting.FogEnd = 1000000
+                nfIgnore = false
+            end
+        end))
+        for _, ch in ipairs(Lighting:GetChildren()) do
+            if ch:IsA("Atmosphere") then
+                table.insert(nfConns, ch.Changed:Connect(function()
+                    if noFogBlur and not nfIgnore then
+                        nfIgnore = true
+                        ch.Density = 0
+                        ch.Haze = 0
+                        ch.Glare = 0
+                        nfIgnore = false
+                    end
+                end))
+            elseif ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect") or ch:IsA("SunRaysEffect") or ch:IsA("BloomEffect") or ch:IsA("ColorGradingEffect") then
+                table.insert(nfConns, ch:GetPropertyChangedSignal("Enabled"):Connect(function()
+                    if noFogBlur and not nfIgnore and ch.Enabled then
+                        nfIgnore = true
+                        ch.Enabled = false
+                        nfIgnore = false
+                    end
+                end))
+            end
+        end
+    elseif nfSaved then
+        nfIgnore = true
+        Lighting.FogStart = nfSaved.FogStart
+        Lighting.FogEnd = nfSaved.FogEnd
+        for inst, props in pairs(nfSaved.objs) do
+            if inst.Parent then
+                for k, v in pairs(props) do
+                    pcall(function() inst[k] = v end)
+                end
+            end
+        end
+        nfIgnore = false
+        nfSaved = nil
+    end
+end
+
+local origMaxZoom = nil
+local zoomConn = nil
+setUnlockZoom = function(val)
+    unlockZoom = val
+    if zoomConn then zoomConn:Disconnect(); zoomConn = nil end
+    if val then
+        if not origMaxZoom then
+            origMaxZoom = LocalPlayer.CameraMaxZoomDistance
+        end
+        LocalPlayer.CameraMaxZoomDistance = 1500
+        zoomConn = LocalPlayer:GetPropertyChangedSignal("CameraMaxZoomDistance"):Connect(function()
+            if unlockZoom and LocalPlayer.CameraMaxZoomDistance < 1500 then
+                LocalPlayer.CameraMaxZoomDistance = 1500
+            end
+        end)
+    elseif origMaxZoom then
+        LocalPlayer.CameraMaxZoomDistance = origMaxZoom
+        origMaxZoom = nil
+    end
+end
+
+local clickTpConn = nil
+setCtrlClickTP = function(val)
+    ctrlClickTP = val
+    if clickTpConn then clickTpConn:Disconnect(); clickTpConn = nil end
+    if not val then return end
+    clickTpConn = UserInputService.InputBegan:Connect(function(input, gp)
+        if gp or not ctrlClickTP then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            and (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)) then
+            local cam = workspace.CurrentCamera
+            if not cam then return end
+            local mpos = UserInputService:GetMouseLocation()
+            local ray = cam:ViewportPointToRay(mpos.X, mpos.Y)
+            local params = RaycastParams.new()
+            params.FilterType = Enum.RaycastFilterType.Exclude
+            local excl = {}
+            if LocalPlayer.Character then table.insert(excl, LocalPlayer.Character) end
+            params.FilterDescendantsInstances = excl
+            local res = workspace:Raycast(ray.Origin, ray.Direction * 5000, params)
+            if res then
+                tpTo(CFrame.new(res.Position + Vector3.new(0, 3.5, 0)))
+            end
+        end
+    end)
+end
+
+local noclipConn = nil
+local noclipOrigCollide = {}
+setNoclip = function(val)
+    noclip = val
+    if noclipConn then noclipConn:Disconnect(); noclipConn = nil end
+    if val then
+        noclipConn = RunService.Stepped:Connect(function()
+            if not noclip then return end
+            local char = LocalPlayer.Character
+            if not char then return end
+            for _, d in ipairs(char:GetDescendants()) do
+                if d:IsA("BasePart") then
+                    if noclipOrigCollide[d] == nil then
+                        noclipOrigCollide[d] = d.CanCollide
+                    end
+                    if d.CanCollide then
+                        d.CanCollide = false
+                    end
+                end
+            end
+        end)
+    else
+        for part, orig in pairs(noclipOrigCollide) do
+            if part.Parent then
+                pcall(function() part.CanCollide = orig end)
+            end
+        end
+        table.clear(noclipOrigCollide)
+    end
+end
+
+resolveMapLocCFrame = function(opt)
+    if not opt then return nil end
+    local target = nil
+    local map = workspace:FindFirstChild("Map")
+    if opt.kind == "quest" and map and map:FindFirstChild("QuestNPC") then
+        target = map.QuestNPC:FindFirstChild(opt.name)
+    elseif opt.kind == "special" and workspace:FindFirstChild("SpecialNpcs") then
+        target = workspace.SpecialNpcs:FindFirstChild(opt.name)
+    elseif opt.kind == "mapDeco" and map and map:FindFirstChild("Decorations") then
+        target = map.Decorations:FindFirstChild(opt.name)
+    elseif opt.kind == "mapChild" and map then
+        target = map:FindFirstChild(opt.name)
+    elseif opt.kind == "respawn" and map and map:FindFirstChild("Respawns") then
+        target = map.Respawns:FindFirstChild(opt.name)
+    end
+    if target then
+        local root = target:IsA("BasePart") and target
+            or target:FindFirstChild("HumanoidRootPart")
+            or target:FindFirstChildWhichIsA("BasePart", true)
+        if root then
+            if opt.offset then
+                return root.CFrame * opt.offset
+            end
+            return CFrame.new(root.Position + Vector3.new(0, opt.yOff or 5, 0))
+        end
+    end
+    return opt.fallback
 end
 
 setSpectate = function(val)
@@ -2800,6 +3248,10 @@ cleanupUtility = function()
     setRevealInvis(false)
     setPlayerESP(false)
     setFullbright(false)
+    setNoFogBlur(false)
+    setUnlockZoom(false)
+    setCtrlClickTP(false)
+    setNoclip(false)
     setSpectate(false)
     if espHLFolder then pcall(function() espHLFolder:Destroy() end) end
     if espBBFolder then pcall(function() espBBFolder:Destroy() end) end
@@ -2808,12 +3260,28 @@ end
 local function bindPlayerHooks(plr)
     if plr == LocalPlayer then return end
     if plr.Character and (revealInvis or playerESP) then
-        watchCharInvis(plr.Character)
+        watchCharInvis(plr, plr.Character)
     end
+    track(plr:GetAttributeChangedSignal("SPTS_Invisible"):Connect(function()
+        if not ScreenGui.Parent then return end
+        local char = plr.Character
+        if char and (revealInvis or playerESP) then
+            watchCharInvis(plr, char)
+            applyCharVisibility(plr, char)
+            task.delay(0.15, function()
+                if ScreenGui.Parent and plr.Parent and plr.Character == char and (revealInvis or playerESP) then
+                    applyCharVisibility(plr, char)
+                end
+            end)
+        end
+        if playerESP then
+            task.defer(refreshESP)
+        end
+    end))
     track(plr.CharacterAdded:Connect(function(char)
         if not ScreenGui.Parent then return end
         if revealInvis or playerESP then
-            watchCharInvis(char)
+            watchCharInvis(plr, char)
         end
         if playerESP then
             task.defer(refreshESP)
@@ -2860,3 +3328,4 @@ task.spawn(function()
         end
     end
 end)
+end
