@@ -141,6 +141,7 @@ local extState = {
     autoLoadConfig = false,
     smartCombatLOS = true,
     smartRepositionLOS = true,
+    splitAttacks = true,
     combatCycleEnabled = false,
     combatCycleDelayIdx = 3,
     combatCycleMobs = { ["1"] = true },
@@ -194,7 +195,7 @@ local extState = {
 
 local TP_DELAY = 1.5
 local TRAIN_DELAY = 0.2
-local SKILL_DELAY = 0.12
+local SKILL_DELAY = 0.08
 
 -- === THEME (Obsidian / Tekkit Dark Glass) ===
 local THEME = {
@@ -1284,6 +1285,7 @@ createToggle(combatGroup, "TP Behind NPC", "Teleports behind & slightly above ta
 createToggle(combatGroup, "Auto Extra Skills", "Uses unlocked skills (Punch, Hammer, Sword Rain, etc.).", useExtraSkills, function(v) useExtraSkills = v end, "useExtraSkills")
 createToggle(combatGroup, "Smart LOS Combat", "Adapts attacks by distance & skips tree/wall-blocked shots.", extState.smartCombatLOS, function(v) extState.smartCombatLOS = v end, "smartCombatLOS")
 createToggle(combatGroup, "Reposition on Blocked LOS", "Automatically steps/angles around trees & walls to clear shots.", extState.smartRepositionLOS, function(v) extState.smartRepositionLOS = v end, "smartRepositionLOS")
+createToggle(combatGroup, "Split Attacks (1-Shot)", "Splits ready skills across targets when every attack 1-shots.", extState.splitAttacks, function(v) extState.splitAttacks = v end, "splitAttacks")
 
 do
     local combatMobRow = combatGroup.makeRowBase("Combat Target", "Choose a specific mob to farm standalone, or Nearest Any.", 164, 58)
@@ -2988,35 +2990,123 @@ function GH.getMonsterAreaKey(pos)
     return bestKey
 end
 
-local function getNearestMonster(maxRange, preferType)
+function GH.collectMonsters(maxRange, preferType)
     local monsters = workspace:FindFirstChild("Monsters")
     local char = LocalPlayer.Character
     local myRoot = char and char:FindFirstChild("HumanoidRootPart")
-    if not (monsters and myRoot) then return nil, nil, nil end
+    local out = {}
+    if not (monsters and myRoot) then return out end
 
-    local bestRoot, bestDist, bestHP, bestArea = nil, maxRange or math.huge, math.huge, nil
+    local maxR = maxRange or math.huge
     for _, m in ipairs(monsters:GetChildren()) do
         local hum = m:FindFirstChildOfClass("Humanoid")
         local root = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart")
         if hum and hum.Health > 0 and root then
             local d = (root.Position - myRoot.Position).Magnitude
-            if d <= (maxRange or math.huge) then
-                local areaKey = preferType and GH.getMonsterAreaKey(root.Position) or nil
+            if d <= maxR then
+                local areaKey = GH.getMonsterAreaKey(root.Position)
                 local match = (preferType == nil)
                     or (type(preferType) == "table" and areaKey and preferType[areaKey] == true)
                     or (type(preferType) == "string" and areaKey == preferType)
                 if match then
-                    if hum.Health < bestHP - 1 or (math.abs(hum.Health - bestHP) <= 1 and d < bestDist) then
-                        bestHP = hum.Health
-                        bestDist = d
-                        bestRoot = root
-                        bestArea = areaKey or GH.getMonsterAreaKey(root.Position)
-                    end
+                    table.insert(out, {
+                        model = m,
+                        root = root,
+                        hum = hum,
+                        hp = hum.Health,
+                        dist = d,
+                        areaKey = areaKey,
+                    })
                 end
             end
         end
     end
-    return bestRoot, bestDist, bestArea
+    table.sort(out, function(a, b)
+        if math.abs(a.hp - b.hp) > 1 then
+            return a.hp < b.hp
+        end
+        return a.dist < b.dist
+    end)
+    return out
+end
+
+local function getNearestMonster(maxRange, preferType)
+    local cands = GH.collectMonsters(maxRange, preferType)
+    local best = cands[1]
+    if best then
+        return best.root, best.dist, best.areaKey
+    end
+    return nil, nil, nil
+end
+
+function GH.getAreaHPAttributes(areaKey)
+    if not areaKey then return nil end
+    GH.areaAttrCache = GH.areaAttrCache or {}
+    if GH.areaAttrCache[areaKey] then return GH.areaAttrCache[areaKey] end
+    local ms = workspace:FindFirstChild("MonsterSpawns")
+    local f = ms and ms:FindFirstChild(tostring(areaKey))
+    local cp = f and f:FindFirstChild("CenterPart")
+    if not cp then return nil end
+    local hp = cp:GetAttribute("HP")
+    if type(hp) ~= "number" or hp <= 0 then return nil end
+    local info = {
+        hp = hp,
+        bt = tonumber(cp:GetAttribute("BT")) or 0,
+        fs = tonumber(cp:GetAttribute("FS")) or 0,
+        pp = tonumber(cp:GetAttribute("PP")) or 0,
+    }
+    GH.areaAttrCache[areaKey] = info
+    return info
+end
+
+function GH.canOneShotAllAttacks(data, areaKey, nearMelee, inSoulRange)
+    if not (data and areaKey) then return false end
+    local mobAttr = GH.getAreaHPAttributes(areaKey)
+    if not mobAttr then return false end
+
+    local fs = data.FistStrength or 0
+    local pp = data.PsychicPower or 0
+    local mqNo = (data.QuestData and data.QuestData.MainQuest and data.QuestData.MainQuest.No) or 0
+    local guideBonus = math.max(tonumber(LocalPlayer:GetAttribute("GuideDamageBonus")) or 0, 0) / 100 + 1
+
+    local function fistKills(mult)
+        return fs > mobAttr.bt and (fs * 0.8 * mult * guideBonus) >= mobAttr.hp
+    end
+
+    local hasAttack = false
+    if nearMelee then
+        hasAttack = true
+        if not fistKills(1) then return false end
+    end
+    if mqNo >= 5 and fs >= 1000 then
+        hasAttack = true
+        if not fistKills(3) then return false end
+    end
+    if mqNo >= 11 and fs >= 100000 then
+        hasAttack = true
+        if not fistKills(1.5) then return false end
+    end
+    if useExtraSkills then
+        if mqNo >= 25 and nearMelee then
+            hasAttack = true
+            if not fistKills(4) then return false end
+        end
+        if mqNo >= 26 then
+            hasAttack = true
+            if not (pp > mobAttr.pp and (pp * guideBonus * 25 >= mobAttr.hp or fistKills(3))) then
+                return false
+            end
+        end
+        if mqNo >= 40 then
+            hasAttack = true
+            if not fistKills(4) then return false end
+        end
+    end
+    if mqNo >= 12 and inSoulRange then
+        hasAttack = true
+        if not (pp * guideBonus >= mobAttr.pp * 111) then return false end
+    end
+    return hasAttack
 end
 
 function GH.buildLOSParams(ignoreMobModel)
@@ -3091,11 +3181,17 @@ stopSoulAttackNPC = function()
     end
 end
 
+function GH.isSkillReady(skillName)
+    return tick() >= (GH.skillCooldowns[skillName] or 0)
+end
+
+function GH.markSkillUsed(skillName, customCd)
+    GH.skillCooldowns[skillName] = tick() + (customCd or 1.02)
+end
+
 function GH.canUseSkill(skillName, customCd)
-    local now = tick()
-    local readyAt = GH.skillCooldowns[skillName] or 0
-    if now >= readyAt then
-        GH.skillCooldowns[skillName] = now + (customCd or 1.02)
+    if GH.isSkillReady(skillName) then
+        GH.markSkillUsed(skillName, customCd)
         return true
     end
     return false
@@ -3182,10 +3278,19 @@ task.spawn(function()
                 or (inCycle and GH.cycleCurKey)
                 or (cOpt and cOpt.spawnKey)
                 or nil
-            local targetRoot, dist, mobArea = getNearestMonster(range, preferType)
-            if targetRoot and myRoot then
-                if (tpToNPC or mqKillBully) and dist and dist > 7 then
-                    tpTo(CFrame.new((targetRoot.CFrame * CFrame.new(0, 5.5, 4.5)).Position, targetRoot.Position))
+            local cands = GH.collectMonsters(range, preferType)
+            local primary = cands[1]
+            if primary and myRoot then
+                if (tpToNPC or mqKillBully) and primary.dist > 7 then
+                    tpTo(CFrame.new((primary.root.CFrame * CFrame.new(0, 5.5, 4.5)).Position, primary.root.Position))
+                end
+
+                local now = tick()
+                GH.splitReservations = GH.splitReservations or {}
+                for mModel, expAt in pairs(GH.splitReservations) do
+                    if expAt <= now or not mModel.Parent then
+                        GH.splitReservations[mModel] = nil
+                    end
                 end
 
                 local env = getMainEnv()
@@ -3195,82 +3300,223 @@ task.spawn(function()
                 local pp = (data and data.PsychicPower) or 0
                 local hasX2 = (data and data.Inventory and data.Inventory.x2SkillSpeed) == true
 
-                local actualDist = (targetRoot.Position - myRoot.Position).Magnitude
-                local hasLOS, hitBlocker = true, nil
-                if extState.smartCombatLOS then
-                    hasLOS, hitBlocker = GH.hasClearLOS(myRoot.Position, targetRoot.Position, targetRoot.Parent)
-                    if not hasLOS and (extState.smartRepositionLOS or tpToNPC or mqKillBully) then
-                        local vantageCF = GH.findClearAttackVantage(targetRoot)
-                        tpTo(vantageCF)
-                        hasLOS, hitBlocker = GH.hasClearLOS(vantageCF.Position, targetRoot.Position, targetRoot.Parent)
-                        actualDist = (targetRoot.Position - vantageCF.Position).Magnitude
-                    end
+                local myPos = myRoot.Position
+                local primaryDist = (primary.root.Position - myPos).Magnitude
+                local inSoulRange = (mqNo >= 12 and primaryDist <= 500 and primaryDist < (pp / 10000))
+                local isSplit = extState.splitAttacks and (#cands >= 2) and GH.canOneShotAllAttacks(
+                    data,
+                    primary.areaKey,
+                    (primaryDist <= 17 or tpToNPC or mqKillBully),
+                    inSoulRange
+                )
+
+                local usedThisTick = {}
+                local losCache = {}
+                local function checkCandLOS(cand)
+                    if not extState.smartCombatLOS then return true, nil end
+                    local cached = losCache[cand.model]
+                    if cached then return cached[1], cached[2] end
+                    local clear, blocker = GH.hasClearLOS(myPos, cand.root.Position, cand.model)
+                    losCache[cand.model] = { clear, blocker }
+                    return clear, blocker
                 end
 
-                local pos = targetRoot.Position
+                local function pickTarget(maxDist, needLOS, allowReserved)
+                    if not isSplit then
+                        local d = (primary.root.Position - myPos).Magnitude
+                        if d <= maxDist then
+                            local clear = (not needLOS) or checkCandLOS(primary)
+                            if clear then return primary, d end
+                        end
+                        return nil, nil
+                    end
+                    for _, c in ipairs(cands) do
+                        if not usedThisTick[c.model] and (allowReserved or not GH.splitReservations[c.model]) then
+                            local d = (c.root.Position - myPos).Magnitude
+                            if d <= maxDist then
+                                local clear = (not needLOS) or checkCandLOS(c)
+                                if clear then return c, d end
+                            end
+                        end
+                    end
+                    return nil, nil
+                end
+
                 local cdFast = hasX2 and 0.27 or 0.52
                 local cdSlow = hasX2 and 0.52 or 1.02
-                local usedSkills = {}
+                local FIST_STAGGER = 0.16
+                local fistReady = (now - (GH.lastFistFire or 0)) >= FIST_STAGGER
+                local firedFist = false
 
-                if actualDist <= 17 and GH.canUseSkill("Punch", cdFast) then
-                    hand = (hand == "Right") and "Left" or "Right"
-                    RemoteEvent:FireServer({ "Skill_Punch", hand })
-                    table.insert(usedSkills, "Punch")
+                local function tryFireSkill(skillName, cd, maxDist, needLOS, fireFn)
+                    if firedFist or not fistReady or not GH.isSkillReady(skillName) then return false end
+                    local tgt = pickTarget(maxDist, needLOS, false)
+                    if not tgt and not isSplit then
+                        tgt = pickTarget(maxDist, needLOS, true)
+                    end
+                    if not tgt then return false end
+                    GH.markSkillUsed(skillName, cd)
+                    GH.lastFistFire = now
+                    firedFist = true
+                    fireFn(tgt)
+                    usedThisTick[tgt.model] = true
+                    if isSplit then
+                        GH.splitReservations[tgt.model] = now + 0.65
+                    end
+                    return true
                 end
 
-                if hasLOS or not extState.smartCombatLOS then
-                    if mqNo >= 5 and fs >= 1000 and GH.canUseSkill("SpherePunch", cdSlow) then
-                        RemoteEvent:FireServer({ "Skill_SpherePunch", pos })
-                        table.insert(usedSkills, "Sphere")
-                    end
-                    if mqNo >= 11 and fs >= 100000 and GH.canUseSkill("BulletPunch", cdFast) then
-                        hand = (hand == "Right") and "Left" or "Right"
-                        RemoteEvent:FireServer({ "Skill_BulletPunch", hand, pos })
-                        table.insert(usedSkills, "Bullet")
-                    end
-                    if useExtraSkills and mqNo >= 40 and GH.canUseSkill("DragonBreath", cdSlow) then
-                        RemoteEvent:FireServer({ "Skill_DragonBreath", targetRoot })
-                        table.insert(usedSkills, "Breath")
-                    end
+                -- Evaluate ranged vs heavy skills: Split prioritizes ranged spread; Focus prioritizes peak DPS
+                local orderedSkills
+                if isSplit then
+                    orderedSkills = {
+                        function()
+                            return mqNo >= 11 and fs >= 100000 and tryFireSkill("BulletPunch", cdFast, range, true, function(tgt)
+                                hand = (hand == "Right") and "Left" or "Right"
+                                RemoteEvent:FireServer({ "Skill_BulletPunch", hand, tgt.root.Position })
+                            end)
+                        end,
+                        function()
+                            return mqNo >= 5 and fs >= 1000 and tryFireSkill("SpherePunch", cdSlow, range, true, function(tgt)
+                                RemoteEvent:FireServer({ "Skill_SpherePunch", tgt.root.Position })
+                            end)
+                        end,
+                        function()
+                            return useExtraSkills and mqNo >= 26 and tryFireSkill("SwordRain", cdSlow, 200, false, function(tgt)
+                                RemoteEvent:FireServer({ "Skill_SwordRain", tgt.root })
+                            end)
+                        end,
+                        function()
+                            return useExtraSkills and mqNo >= 40 and tryFireSkill("DragonBreath", cdSlow, range, true, function(tgt)
+                                RemoteEvent:FireServer({ "Skill_DragonBreath", tgt.root })
+                            end)
+                        end,
+                        function()
+                            return useExtraSkills and mqNo >= 25 and tryFireSkill("SlamHammer", cdSlow, 28, false, function(tgt)
+                                RemoteEvent:FireServer({ "Skill_SlamHammer", tgt.root })
+                            end)
+                        end,
+                        function()
+                            return useExtraSkills and mqNo >= 40 and tryFireSkill("PoisonBubble", cdSlow, 28, false, function(tgt)
+                                RemoteEvent:FireServer({ "Skill_PoisonBubble", tgt.root })
+                            end)
+                        end,
+                        function()
+                            return useExtraSkills and mqNo >= 40 and tryFireSkill("QuickSlash", cdSlow, 28, false, function(tgt)
+                                RemoteEvent:FireServer({ "Skill_QuickSlash", tgt.root })
+                            end)
+                        end,
+                        function()
+                            return tryFireSkill("Punch", cdFast, 17, false, function()
+                                hand = (hand == "Right") and "Left" or "Right"
+                                RemoteEvent:FireServer({ "Skill_Punch", hand })
+                            end)
+                        end,
+                    }
+                else
+                    orderedSkills = {
+                        function()
+                            return useExtraSkills and mqNo >= 25 and tryFireSkill("SlamHammer", cdSlow, 28, false, function(tgt)
+                                RemoteEvent:FireServer({ "Skill_SlamHammer", tgt.root })
+                            end)
+                        end,
+                        function()
+                            return useExtraSkills and mqNo >= 40 and tryFireSkill("PoisonBubble", cdSlow, 28, false, function(tgt)
+                                RemoteEvent:FireServer({ "Skill_PoisonBubble", tgt.root })
+                            end)
+                        end,
+                        function()
+                            return useExtraSkills and mqNo >= 40 and tryFireSkill("QuickSlash", cdSlow, 28, false, function(tgt)
+                                RemoteEvent:FireServer({ "Skill_QuickSlash", tgt.root })
+                            end)
+                        end,
+                        function()
+                            return useExtraSkills and mqNo >= 40 and tryFireSkill("DragonBreath", cdSlow, range, true, function(tgt)
+                                RemoteEvent:FireServer({ "Skill_DragonBreath", tgt.root })
+                            end)
+                        end,
+                        function()
+                            return useExtraSkills and mqNo >= 26 and tryFireSkill("SwordRain", cdSlow, 200, false, function(tgt)
+                                RemoteEvent:FireServer({ "Skill_SwordRain", tgt.root })
+                            end)
+                        end,
+                        function()
+                            return mqNo >= 5 and fs >= 1000 and tryFireSkill("SpherePunch", cdSlow, range, true, function(tgt)
+                                RemoteEvent:FireServer({ "Skill_SpherePunch", tgt.root.Position })
+                            end)
+                        end,
+                        function()
+                            return mqNo >= 11 and fs >= 100000 and tryFireSkill("BulletPunch", cdFast, range, true, function(tgt)
+                                hand = (hand == "Right") and "Left" or "Right"
+                                RemoteEvent:FireServer({ "Skill_BulletPunch", hand, tgt.root.Position })
+                            end)
+                        end,
+                        function()
+                            return tryFireSkill("Punch", cdFast, 17, false, function()
+                                hand = (hand == "Right") and "Left" or "Right"
+                                RemoteEvent:FireServer({ "Skill_Punch", hand })
+                            end)
+                        end,
+                    }
                 end
 
-                if useExtraSkills then
-                    if mqNo >= 25 and actualDist <= 28 and GH.canUseSkill("SlamHammer", cdSlow) then
-                        RemoteEvent:FireServer({ "Skill_SlamHammer", targetRoot })
-                        table.insert(usedSkills, "Hammer")
-                    end
-                    if mqNo >= 26 and actualDist <= 200 and GH.canUseSkill("SwordRain", cdSlow) then
-                        RemoteEvent:FireServer({ "Skill_SwordRain", targetRoot })
-                        table.insert(usedSkills, "Sword")
-                    end
-                    if mqNo >= 40 and actualDist <= 28 then
-                        if GH.canUseSkill("PoisonBubble", cdSlow) then
-                            RemoteEvent:FireServer({ "Skill_PoisonBubble", targetRoot })
-                            table.insert(usedSkills, "Poison")
+                for _, stepSkill in ipairs(orderedSkills) do
+                    if stepSkill() then break end
+                end
+
+                -- If primary LOS is blocked and no Fist attack could hit any clear target, reposition cleanly
+                local hasLOS, hitBlocker = checkCandLOS(primary)
+                if not firedFist and fistReady and extState.smartCombatLOS and not hasLOS
+                    and (extState.smartRepositionLOS or tpToNPC or mqKillBully) then
+                    local vantageCF = GH.findClearAttackVantage(primary.root)
+                    tpTo(vantageCF)
+                    myPos = vantageCF.Position
+                    table.clear(losCache)
+                    hasLOS, hitBlocker = GH.hasClearLOS(myPos, primary.root.Position, primary.model)
+                    if hasLOS then
+                        for _, stepSkill in ipairs(orderedSkills) do
+                            if stepSkill() then break end
                         end
-                        if GH.canUseSkill("QuickSlash", cdSlow) then
-                            RemoteEvent:FireServer({ "Skill_QuickSlash", targetRoot })
-                            table.insert(usedSkills, "Slash")
-                        end
                     end
                 end
 
-                if mqNo >= 12 and actualDist <= 500 and actualDist < (pp / 10000) then
-                    local now = tick()
-                    if targetRoot ~= lastSoulTarget or (now - lastSoulTick) >= 0.55 then
-                        lastSoulTarget = targetRoot
-                        lastSoulTick = now
-                        RemoteEvent:FireServer({ "Skill_SoulAttack_NPC", targetRoot })
+                -- Psychic channel runs independently of Fist debounce (simultaneous kill on another target!)
+                local soulLimit = math.min(500, pp / 10000)
+                if mqNo >= 12 and soulLimit > 2 then
+                    local soulInterval = isSplit and 0.42 or 0.55
+                    local curSoulModel = lastSoulTarget and lastSoulTarget.Parent
+                    local curSoulHum = curSoulModel and curSoulModel:FindFirstChildOfClass("Humanoid")
+                    local holdingLiveSplit = isSplit and curSoulHum and curSoulHum.Health > 0
+                        and ((now - lastSoulTick) < soulInterval)
+                    if not holdingLiveSplit then
+                        local soulTgt = pickTarget(soulLimit, false, false)
+                        if not soulTgt and not isSplit then
+                            soulTgt = pickTarget(soulLimit, false, true)
+                        end
+                        if soulTgt then
+                            if soulTgt.root ~= lastSoulTarget or (now - lastSoulTick) >= soulInterval then
+                                lastSoulTarget = soulTgt.root
+                                lastSoulTick = now
+                                RemoteEvent:FireServer({ "Skill_SoulAttack_NPC", soulTgt.root })
+                                if isSplit then
+                                    GH.splitReservations[soulTgt.model] = now + 0.65
+                                end
+                            end
+                        else
+                            stopSoulAttackNPC()
+                        end
                     end
-                    table.insert(usedSkills, "Soul")
                 else
                     stopSoulAttackNPC()
                 end
 
-                local mLabel = (mobArea and GH.spawnKeyLabels[mobArea]) or "Mob"
+                local mLabel = (primary.areaKey and GH.spawnKeyLabels[primary.areaKey]) or "Mob"
                 local losTxt = hasLOS and "Clear" or ("Blocked(" .. (hitBlocker and hitBlocker.Name or "Obj") .. ")")
+                local modeTxt = isSplit
+                    and string.format(" | Split (%d targets)", #cands)
+                    or (extState.splitAttacks and #cands >= 2 and " | Focus (Not 1-Shot)" or "")
                 local cycleTxt = inCycle and string.format(" | Cycle: %s (%.1fs)", mLabel, math.max(0, ((extState.cycleDelayOptions[extState.combatCycleDelayIdx] or extState.cycleDelayOptions[3]).val) - (tick() - (GH.cycleArrivedAt or tick())))) or ""
-                setCombatStatus(string.format("Target: %s (%.0fm) | LOS: %s%s", mLabel, actualDist, losTxt, cycleTxt), hasLOS and THEME.SuccessText or THEME.WarningBorder)
+                setCombatStatus(string.format("Target: %s (%.0fm) | LOS: %s%s%s", mLabel, primaryDist, losTxt, modeTxt, cycleTxt), hasLOS and THEME.SuccessText or THEME.WarningBorder)
             else
                 stopSoulAttackNPC()
                 if inCycle and GH.cycleCurKey then
@@ -4918,7 +5164,7 @@ globalEnv._SPTS_Utility_Teardown = teardownAll
         "autoTP", "autoFly", "autoRespawn", "tpBackOnRespawn", "antiIdle",
         "autoMS", "autoJF", "autoMed", "autoBestWeight", "autoBestBTWeight", "autoBestFistWeight", "autoConcealAura",
         "autoMainQuest", "autoQuestClaim", "smartBTFarm",
-        "autoHitNPC", "tpToNPC", "useExtraSkills", "smartCombatLOS", "smartRepositionLOS", "combatCycleEnabled",
+        "autoHitNPC", "tpToNPC", "useExtraSkills", "smartCombatLOS", "smartRepositionLOS", "splitAttacks", "combatCycleEnabled",
         "revealInvis", "playerESP", "espChams", "fullbright", "eyeDarkMode", "noFogBlur",
         "lowRender", "clearTrees", "hideAttackVFX", "hideClutter", "unlockZoom", "ctrlClickTP", "noclip",
         "safeEscapeEnabled", "proxGuardEnabled", "autoExecOnHop",
@@ -4962,6 +5208,7 @@ globalEnv._SPTS_Utility_Teardown = teardownAll
                 useExtraSkills = useExtraSkills,
                 smartCombatLOS = extState.smartCombatLOS,
                 smartRepositionLOS = extState.smartRepositionLOS,
+                splitAttacks = extState.splitAttacks,
                 combatCycleEnabled = extState.combatCycleEnabled,
                 revealInvis = revealInvis,
                 playerESP = playerESP,
