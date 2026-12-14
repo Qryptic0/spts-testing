@@ -3159,7 +3159,7 @@ task.spawn(function()
                 else
                     local elapsed = tick() - (GH.cycleArrivedAt or 0)
                     local aliveHere = getNearestMonster(360, curKey)
-                    if elapsed >= maxSec or (elapsed >= 1.8 and not aliveHere) then
+                    if elapsed >= maxSec or (elapsed >= 2.2 and not aliveHere) then
                         GH.cycleIdx = (GH.cycleIdx % #cycleKeys) + 1
                         curKey = cycleKeys[GH.cycleIdx]
                         GH.cycleCurKey = curKey
@@ -3336,7 +3336,7 @@ task.spawn(function()
                     GH.smartActiveMobKey = activeKey
                     local mobCF = getMobAreaCFrame(activeKey)
                     local aliveNear = getNearestMonster(340, activeKey)
-                    if not aliveNear and #mobKeys > 1 and (tick() - (GH.smartMobArrive or 0)) >= 2.0 then
+                    if not aliveNear and #mobKeys > 1 and (tick() - (GH.smartMobArrive or 0)) >= 2.2 then
                         GH.smartMobIdx = (GH.smartMobIdx % #mobKeys) + 1
                         activeKey = mobKeys[GH.smartMobIdx]
                         GH.smartActiveMobKey = activeKey
