@@ -6063,6 +6063,7 @@ local function initExtendedModules()
         end
     end
 
+    local perfRunService = game:GetService("RunService")
     local PERF_SLICE_SEC = 0.002
     local perfFrameId = 0
     local perfSliceFrame = -1
@@ -6073,7 +6074,7 @@ local function initExtendedModules()
     local function attachPerfTicker()
         perfSliceWorkers += 1
         if not perfTickConn and not isTornDown then
-            perfTickConn = RunService.Heartbeat:Connect(function()
+            perfTickConn = perfRunService.Heartbeat:Connect(function()
                 if isTornDown then
                     if perfTickConn then
                         perfTickConn:Disconnect()
