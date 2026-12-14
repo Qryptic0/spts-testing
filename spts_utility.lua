@@ -2750,7 +2750,8 @@ end)
 
 EscapeInput.FocusLost:Connect(function(enterPressed)
     if enterPressed then
-        local num = tonumber((EscapeInput.Text or ""):gsub("[^%d%.]", ""))
+        local cleaned = (EscapeInput.Text or ""):gsub("[^%d%.]", "")
+        local num = tonumber(cleaned)
         if num then
             smartEscapePct = math.clamp(math.floor(num), 1, 95)
             EscapePctBtn.Text = tostring(smartEscapePct) .. "%"
