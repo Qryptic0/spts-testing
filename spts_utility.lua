@@ -221,7 +221,7 @@ end
 
 local function parseNum(str)
     if not str then return nil end
-    str = str:gsub("%s+", "")
+    str = str:gsub("[%s,]+", "")
     for _, s in ipairs(suffixes) do
         local num = str:match("^([%d%.]+)" .. s[1] .. "$") or str:match("^([%d%.]+)" .. s[1]:lower() .. "$")
         if num and tonumber(num) then
@@ -329,7 +329,7 @@ local function getBestZone(shortKey, data)
 end
 
 -- === ROLLING 30S STAT TRACKER ===
-local statSamples = { BT = {}, FS = {}, PS = {}, MS = {}, JF = {}, TOK = {} }
+local statSamples = { BT = {}, FS = {}, PS = {}, MS = {}, JF = {}, TOK = {}, MQ = {} }
 local function recordStat(key, val)
     local tbl = statSamples[key]
     local now = tick()
@@ -1992,6 +1992,8 @@ local function getMainQuestStatus(data)
     local mf = sg and sg:FindFirstChild("MainQuestFrame")
     if mf then
         local firstTask = nil
+        local bestStatTask = nil
+        local incompleteCount = 0
         for _, d in ipairs(mf:GetDescendants()) do
             if d:IsA("TextLabel") and d.Name == "QuestTxt" and d.Parent and d.Parent:IsA("GuiObject") and d.Parent.Visible then
                 local pLbl = d.Parent:FindFirstChild("ProgTxt")
@@ -2001,6 +2003,7 @@ local function getMainQuestStatus(data)
                     local curVal = parseNum(curStr) or 0
                     local reqVal = parseNum(reqStr) or 0
                     if reqVal > 0 and curVal < reqVal then
+                        incompleteCount += 1
                         local stat = nil
                         if qText:find("Body Toughness") then stat = "BodyToughness"
                         elseif qText:find("Fist Strength") then stat = "FistStrength"
@@ -2009,8 +2012,8 @@ local function getMainQuestStatus(data)
                         elseif qText:find("Jump Force") then stat = "JumpForce"
                         end
                         local taskInfo = { stat = stat, label = qText, cur = curVal, req = reqVal, prog = pLbl.Text }
-                        if stat then
-                            return mq.No, taskInfo
+                        if stat and not bestStatTask then
+                            bestStatTask = taskInfo
                         elseif not firstTask then
                             firstTask = taskInfo
                         end
@@ -2018,8 +2021,10 @@ local function getMainQuestStatus(data)
                 end
             end
         end
-        if firstTask then
-            return mq.No, firstTask
+        local chosen = bestStatTask or firstTask
+        if chosen then
+            chosen.incompleteCount = incompleteCount
+            return mq.No, chosen
         end
     end
 
@@ -2621,20 +2626,63 @@ task.spawn(function()
                 nextWeightETA = fmtTime(math.max(etaMS, etaJF)) .. " (" .. nextWeight.name .. ")"
             end
 
-            -- Auto MainQuest logic
+            -- Auto MainQuest logic & ETA tracking
             local mqNo, mqTask = getMainQuestStatus(data)
             local mqStatus = mqNo and ("MainQuest #" .. tostring(mqNo)) or "MainQuest: --"
+            local mqSummaryLine = mqNo and ("Main Quest #" .. tostring(mqNo) .. ": --") or "Main Quest: --"
             mqTrainMS, mqTrainJF = false, false
             mqKillBully = false
             local mqMed = false
             local desiredZone = activeZoneStat
+
+            if mqTask then
+                if mqTask.done then
+                    mqStatus = "MainQuest #" .. tostring(mqNo) .. " -> Ready to turn in!"
+                    mqSummaryLine = "Main Quest #" .. tostring(mqNo) .. ": Ready to turn in!"
+                else
+                    local shortStatMap = {
+                        BodyToughness = "BT",
+                        FistStrength = "FS",
+                        PsychicPower = "PS",
+                        MovementSpeed = "MS",
+                        JumpForce = "JF",
+                    }
+                    local rateMap = {
+                        BodyToughness = btRate,
+                        FistStrength = fsRate,
+                        PsychicPower = psRate,
+                        MovementSpeed = msRate,
+                        JumpForce = jfRate,
+                    }
+                    local mqRate = 0
+                    if mqTask.stat and rateMap[mqTask.stat] then
+                        mqRate = rateMap[mqTask.stat]
+                    else
+                        local tKey = tostring(mqNo) .. ":" .. tostring(mqTask.label)
+                        if statSamples._lastMqKey ~= tKey then
+                            table.clear(statSamples.MQ)
+                            statSamples._lastMqKey = tKey
+                        end
+                        recordStat("MQ", mqTask.cur)
+                        mqRate = getRate("MQ")
+                    end
+                    local rem = math.max(0, (mqTask.req or 0) - (mqTask.cur or 0))
+                    local mqEta = rem == 0 and 0 or (mqRate > 0 and (rem / mqRate) or math.huge)
+                    local mqEtaStr = fmtTime(mqEta)
+                    local taskTag = (mqTask.stat and shortStatMap[mqTask.stat]) or mqTask.label or "Task"
+                    local moreTag = (mqTask.incompleteCount and mqTask.incompleteCount > 1)
+                        and (" (+" .. tostring(mqTask.incompleteCount - 1) .. " more)")
+                        or ""
+                    mqStatus = string.format("MQ #%d: %s (%s/%s) | ETA: %s%s", mqNo, taskTag, fmtNum(mqTask.cur), fmtNum(mqTask.req), mqEtaStr, moreTag)
+                    mqSummaryLine = string.format("Main Quest #%d: %s (%s / %s)%s  |  ETA: %s", mqNo, taskTag, fmtNum(mqTask.cur), fmtNum(mqTask.req), moreTag, mqEtaStr)
+                end
+            end
 
             if autoMainQuest and not guardHolding and mqTask then
                 if mqTask.done then
                     mqStatus = "MainQuest #" .. tostring(mqNo) .. " -> Turning in!"
                     task.spawn(talkToSathopian)
                 else
-                    mqStatus = string.format("MQ #%d: %s (%s/%s)", mqNo, mqTask.stat or mqTask.label or "Task", fmtNum(mqTask.cur), fmtNum(mqTask.req))
                     if mqTask.stat == "MovementSpeed" then
                         mqTrainMS = true
                     elseif mqTask.stat == "JumpForce" then
@@ -2725,12 +2773,13 @@ task.spawn(function()
 
             -- Update UI readouts
             TrainStatsBox.Text = string.format(
-                "MS: %s (+%s/s)   |   JF: %s (+%s/s)\nWeight: Tier %d / %d   |   Next Tier: %s\nActive Meditate: %s",
+                "MS: %s (+%s/s)   |   JF: %s (+%s/s)\nWeight: Tier %d / %d   |   Next Tier: %s\nActive Meditate: %s\n%s",
                 fmtNum(ms), fmtNum(msRate),
                 fmtNum(jf), fmtNum(jfRate),
                 data.EquippedWeight or 0, targetTier,
                 nextWeightETA,
-                (autoMed or mqMed) and "ON" or "OFF"
+                (autoMed or mqMed) and "ON" or "OFF",
+                mqSummaryLine
             )
             ZoneStatusLbl.Text = zoneStatus .. "\n" .. mqStatus
             SideFooter.Text = mqNo and ("MQ #" .. tostring(mqNo) .. (desiredZone and (" | " .. desiredZone) or "")) or "SPTS Utility"
