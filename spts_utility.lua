@@ -5801,7 +5801,7 @@ globalEnv._SPTS_Utility_Teardown = teardownAll
         table.clear(lowConns)
 
         if val then
-            captureBaseLighting()
+            if cfgApi.captureBaseLighting then cfgApi.captureBaseLighting() end
             local okRQ, curRQ = pcall(function() return settings().Rendering.QualityLevel end)
             local ter = workspace:FindFirstChildOfClass("Terrain")
             local okDec, curDec = pcall(function() return ter and ter.Decoration end)
@@ -6125,7 +6125,7 @@ globalEnv._SPTS_Utility_Teardown = teardownAll
 
         if fullbright then
             destroyEyeCC()
-            applyFullbrightProps()
+            if cfgApi.applyFullbrightProps then cfgApi.applyFullbrightProps() end
         elseif extState.eyeDarkMode then
             ensureEyeCC()
             applyEyeCareProps()
@@ -6134,7 +6134,7 @@ globalEnv._SPTS_Utility_Teardown = teardownAll
         end
 
         if noFogBlur then
-            applyClearAtmosphere()
+            if cfgApi.applyClearAtmosphere then cfgApi.applyClearAtmosphere() end
         end
         if extState.lowRender then
             if snap and snap.sky and snap.sky.Parent then
@@ -6157,7 +6157,7 @@ globalEnv._SPTS_Utility_Teardown = teardownAll
                     setFullbright(false)
                 end
             end
-            captureBaseLighting()
+            if cfgApi.captureBaseLighting then cfgApi.captureBaseLighting() end
             extState.eyeDarkMode = true
             table.insert(eyeConns, Lighting.Changed:Connect(function(prop)
                 if extState.eyeDarkMode and not cfgApi.lightingIgnoring then
