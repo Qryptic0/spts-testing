@@ -3117,23 +3117,34 @@ function GH.canOneShotAllAttacks(data, areaKey, nearMelee, inSoulRange)
 end
 
 function GH.buildLOSParams(ignoreMobModel)
-    local excl = {}
-    if LocalPlayer.Character then table.insert(excl, LocalPlayer.Character) end
+    local char = LocalPlayer.Character
     local mons = workspace:FindFirstChild("Monsters")
-    if mons then table.insert(excl, mons) end
     local eff = workspace:FindFirstChild("Effects")
-    if eff then table.insert(excl, eff) end
-    if ignoreMobModel and ignoreMobModel.Parent then table.insert(excl, ignoreMobModel) end
     local map = workspace:FindFirstChild("Map")
-    if map then
-        local col = map:FindFirstChild("Training_Collisions")
-        if col then table.insert(excl, col) end
-        local sz = map:FindFirstChild("Safezones")
-        if sz then table.insert(excl, sz) end
+    local col = map and map:FindFirstChild("Training_Collisions")
+    local sz = map and map:FindFirstChild("Safezones")
+    if GH.losParams and GH.losChar == char and GH.losMons == mons and GH.losEff == eff
+        and GH.losCol == col and GH.losSz == sz and (mons or not ignoreMobModel) then
+        return GH.losParams
     end
+    local excl = {}
+    if char then table.insert(excl, char) end
+    if mons then table.insert(excl, mons) end
+    if eff then table.insert(excl, eff) end
+    if not mons and ignoreMobModel and ignoreMobModel.Parent then table.insert(excl, ignoreMobModel) end
+    if col then table.insert(excl, col) end
+    if sz then table.insert(excl, sz) end
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = excl
+    if mons or not ignoreMobModel then
+        GH.losParams = params
+        GH.losChar = char
+        GH.losMons = mons
+        GH.losEff = eff
+        GH.losCol = col
+        GH.losSz = sz
+    end
     return params
 end
 
@@ -5922,12 +5933,38 @@ local function initExtendedModules()
     local lowRenderGen = 0
     local lowConns = {}
     local lowSnap = nil
+    local finishLowRestore = nil
     local vfxConns = {}
-    local vfxSnap = {}
+    local vfxCharSnap = {}
+    local savedAdvEfx = nil
+    local treeGen = 0
     local treeConns = {}
-    local treeSnap = {}
-    local treeDecals = {}
-    local clutterParked = {}
+    local treeSnap = { tr = {}, col = {}, sh = {}, qry = {}, dec = {}, en = {} }
+    local finishTreeRestore = nil
+    local clutterGen = 0
+    local clutterSnap = nil
+    local finishClutterRestore = nil
+
+    local PROTECTED_MAP_NAMES = {
+        Training_Collisions = true,
+        Safezones = true,
+        QuestNPC = true,
+        Respawns = true,
+        SpawnLocation = true,
+        Portals = true,
+        MonsterSpawns = true,
+        Training_WarnBbGuis = true,
+        ProximityPrompts = true,
+        SurfaceGuis = true,
+        WhiteLists = true,
+    }
+    local TREE_CONTAINER_NAMES = {
+        NewTree = true,
+        Trees = true,
+        ParkTree = true,
+        Bushes = true,
+        Tree = true,
+    }
 
     local function updatePerfStatus()
         local lbl = cfgApi.btns.PerfStatusLbl
@@ -5946,79 +5983,63 @@ local function initExtendedModules()
         end
     end
 
-    local function isProtectedGameplayObj(d)
-        if not d then return true end
-        local mon = workspace:FindFirstChild("Monsters")
-        if mon and (d == mon or d:IsDescendantOf(mon)) then return true end
-        local eff = workspace:FindFirstChild("Effects")
-        if eff and (d == eff or d:IsDescendantOf(eff)) then return true end
-        local ms = workspace:FindFirstChild("MonsterSpawns")
-        if ms and (d == ms or d:IsDescendantOf(ms)) then return true end
-        for _, p in ipairs(Players:GetPlayers()) do
-            if p.Character and (d == p.Character or d:IsDescendantOf(p.Character)) then
-                return true
-            end
-        end
+    local function isProtectedMapDescendant(d, map)
         local cur = d
-        local map = workspace:FindFirstChild("Map")
-        while cur and cur ~= workspace do
-            local nm = cur.Name
-            if nm == "Training_Collisions" or nm == "Safezones" or nm == "QuestNPC"
-                or nm == "Respawns" or nm == "SpawnLocation" or nm == "Portals" then
-                return true
-            end
-            if cur == map then break end
+        while cur and cur ~= map do
+            if PROTECTED_MAP_NAMES[cur.Name] then return true end
             cur = cur.Parent
         end
-        if d:IsA("ClickDetector") or d:IsA("ProximityPrompt") or d:IsA("Humanoid") then
-            return true
-        end
-        return false
+        return d:IsA("ClickDetector") or d:IsA("ProximityPrompt") or d:IsA("Humanoid")
     end
 
-    local function simplifyMapInst(d)
-        if not d or not d.Parent or not lowSnap then return end
-        if isProtectedGameplayObj(d) then return end
+    local function simplifyMapInst(d, snap)
+        if not d or not d.Parent then return end
         if GH.clearedTreeParts and GH.clearedTreeParts[d] then return end
-
         if d:IsA("BasePart") then
-            if lowSnap.partProps[d] == nil then
-                lowSnap.partProps[d] = {
-                    Material = d.Material,
-                    CastShadow = d.CastShadow,
-                    Reflectance = d.Reflectance,
-                }
-            end
-            if d.Material ~= Enum.Material.SmoothPlastic then
+            local mat = d.Material
+            if mat ~= Enum.Material.SmoothPlastic then
+                if snap.mat[d] == nil then snap.mat[d] = mat end
                 d.Material = Enum.Material.SmoothPlastic
             end
-            if d.CastShadow then d.CastShadow = false end
-            if d.Reflectance ~= 0 then d.Reflectance = 0 end
-            if d:IsA("MeshPart") and d.TextureID ~= "" then
-                if lowSnap.meshTex[d] == nil then lowSnap.meshTex[d] = d.TextureID end
-                d.TextureID = ""
+            if d.CastShadow then
+                snap.sh[d] = true
+                d.CastShadow = false
+            end
+            local refl = d.Reflectance
+            if refl ~= 0 then
+                if snap.refl[d] == nil then snap.refl[d] = refl end
+                d.Reflectance = 0
+            end
+            if d:IsA("MeshPart") then
+                local tid = d.TextureID
+                if tid ~= "" then
+                    if snap.meshTex[d] == nil then snap.meshTex[d] = tid end
+                    d.TextureID = ""
+                end
             end
         elseif d:IsA("SpecialMesh") then
-            if d.TextureId ~= "" then
-                if lowSnap.smTex[d] == nil then lowSnap.smTex[d] = d.TextureId end
+            local tid = d.TextureId
+            if tid ~= "" then
+                if snap.smTex[d] == nil then snap.smTex[d] = tid end
                 d.TextureId = ""
             end
         elseif d:IsA("SurfaceAppearance") then
-            if not lowSnap.sa[d] then lowSnap.sa[d] = d.Parent end
+            if not snap.sa[d] then snap.sa[d] = d.Parent end
             d.Parent = nil
         elseif d:IsA("Texture") or d:IsA("Decal") then
-            if d.Transparency < 1 then
-                if lowSnap.decals[d] == nil then lowSnap.decals[d] = d.Transparency end
+            local tr = d.Transparency
+            if tr < 1 then
+                if snap.decals[d] == nil then snap.decals[d] = tr end
                 d.Transparency = 1
             end
         elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")
             or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Sparkles") or d:IsA("Light") then
             if d.Enabled then
-                if lowSnap.enabled[d] == nil then lowSnap.enabled[d] = true end
+                snap.en[d] = true
                 d.Enabled = false
             end
         elseif d:IsA("Explosion") then
-            pcall(function() d.Visible = false end)
+            d.Visible = false
         end
     end
 
@@ -6042,6 +6063,70 @@ local function initExtendedModules()
         end
     end
 
+    local function collectVisualMapRoots(map)
+        local queue = {}
+        for _, top in ipairs(map:GetChildren()) do
+            if not PROTECTED_MAP_NAMES[top.Name] then
+                table.insert(queue, top)
+            end
+        end
+        return queue
+    end
+
+    local function restoreLowSnap(snap, genToCheck)
+        if not snap then return end
+        if snap.ql then
+            pcall(function() settings().Rendering.QualityLevel = snap.ql end)
+        end
+        local ter = workspace:FindFirstChildOfClass("Terrain")
+        if ter and snap.terrain then
+            for k, v in pairs(snap.terrain) do
+                pcall(function() ter[k] = v end)
+            end
+        end
+        local cnt = 0
+        local function tickYield()
+            cnt += 1
+            if genToCheck and not isTornDown and cnt % 400 == 0 then
+                task.wait()
+                return lowRenderGen ~= genToCheck
+            end
+            return false
+        end
+        for inst, mat in pairs(snap.mat) do
+            if inst.Parent then inst.Material = mat end
+            if tickYield() then return end
+        end
+        for inst in pairs(snap.sh) do
+            if inst.Parent then inst.CastShadow = true end
+            if tickYield() then return end
+        end
+        for inst, r in pairs(snap.refl) do
+            if inst.Parent then inst.Reflectance = r end
+            if tickYield() then return end
+        end
+        for inst, par in pairs(snap.sa) do
+            if par and par.Parent then inst.Parent = par end
+            if tickYield() then return end
+        end
+        for inst, tid in pairs(snap.meshTex) do
+            if inst.Parent then inst.TextureID = tid end
+            if tickYield() then return end
+        end
+        for inst, tid in pairs(snap.smTex) do
+            if inst.Parent then inst.TextureId = tid end
+            if tickYield() then return end
+        end
+        for inst, tr in pairs(snap.decals) do
+            if inst.Parent then inst.Transparency = tr end
+            if tickYield() then return end
+        end
+        for inst in pairs(snap.en) do
+            if inst.Parent then inst.Enabled = true end
+            if tickYield() then return end
+        end
+    end
+
     extState.fn.setLowRender = function(val)
         extState.lowRender = val
         lowRenderGen += 1
@@ -6050,12 +6135,13 @@ local function initExtendedModules()
         table.clear(lowConns)
 
         if val then
+            if finishLowRestore then finishLowRestore(); finishLowRestore = nil end
             if cfgApi.captureBaseLighting then cfgApi.captureBaseLighting() end
             local okRQ, curRQ = pcall(function() return settings().Rendering.QualityLevel end)
             local ter = workspace:FindFirstChildOfClass("Terrain")
             local okDec, curDec = pcall(function() return ter and ter.Decoration end)
 
-            lowSnap = {
+            local snap = {
                 ql = okRQ and curRQ or nil,
                 terrain = ter and {
                     WaterWaveSize = ter.WaterWaveSize,
@@ -6064,13 +6150,16 @@ local function initExtendedModules()
                     WaterTransparency = ter.WaterTransparency,
                     Decoration = okDec and curDec or nil,
                 } or nil,
-                partProps = {},
+                mat = {},
+                sh = {},
+                refl = {},
                 meshTex = {},
                 smTex = {},
                 sa = {},
                 decals = {},
-                enabled = {},
+                en = {},
             }
+            lowSnap = snap
 
             pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
             if ter then
@@ -6106,75 +6195,80 @@ local function initExtendedModules()
                 end
             end
 
-            -- Isolate DescendantAdded to workspace.Map only so Monsters, Effects hitboxes & Characters are never touched
             local map = workspace:FindFirstChild("Map")
             if map then
                 table.insert(lowConns, map.DescendantAdded:Connect(function(d)
-                    if extState.lowRender then
-                        simplifyMapInst(d)
+                    if extState.lowRender and lowSnap == snap and not isProtectedMapDescendant(d, map) then
+                        simplifyMapInst(d, snap)
                     end
                 end))
+                local roots = collectVisualMapRoots(map)
                 task.spawn(function()
-                    local desc = map:GetDescendants()
-                    for i, d in ipairs(desc) do
+                    local processed = 0
+                    for _, top in ipairs(roots) do
                         if lowRenderGen ~= myGen or not extState.lowRender or not ScreenGui.Parent then return end
-                        simplifyMapInst(d)
-                        if i % 600 == 0 then
-                            task.wait()
+                        if not isProtectedMapDescendant(top, map) then
+                            simplifyMapInst(top, snap)
+                            for _, d in ipairs(top:GetDescendants()) do
+                                if lowRenderGen ~= myGen or not extState.lowRender or not ScreenGui.Parent then return end
+                                if not isProtectedMapDescendant(d, map) then
+                                    simplifyMapInst(d, snap)
+                                end
+                                processed += 1
+                                if processed % 350 == 0 then
+                                    task.wait()
+                                end
+                            end
                         end
                     end
                 end)
             end
         elseif lowSnap then
-            if lowSnap.ql then
-                pcall(function() settings().Rendering.QualityLevel = lowSnap.ql end)
-            end
-            local ter = workspace:FindFirstChildOfClass("Terrain")
-            if ter and lowSnap.terrain then
-                for k, v in pairs(lowSnap.terrain) do
-                    pcall(function() ter[k] = v end)
-                end
-            end
-            for inst, props in pairs(lowSnap.partProps) do
-                if inst.Parent then
-                    pcall(function()
-                        inst.Material = props.Material
-                        inst.CastShadow = props.CastShadow
-                        inst.Reflectance = props.Reflectance
-                    end)
-                end
-            end
-            for inst, par in pairs(lowSnap.sa) do
-                if par and par.Parent then pcall(function() inst.Parent = par end) end
-            end
-            for inst, tid in pairs(lowSnap.meshTex) do
-                if inst.Parent then pcall(function() inst.TextureID = tid end) end
-            end
-            for inst, tid in pairs(lowSnap.smTex) do
-                if inst.Parent then pcall(function() inst.TextureId = tid end) end
-            end
-            for inst, tr in pairs(lowSnap.decals) do
-                if inst.Parent then pcall(function() inst.Transparency = tr end) end
-            end
-            for inst, en in pairs(lowSnap.enabled) do
-                if inst.Parent then pcall(function() inst.Enabled = en end) end
-            end
+            local snap = lowSnap
             lowSnap = nil
+            finishLowRestore = function()
+                finishLowRestore = nil
+                restoreLowSnap(snap, nil)
+            end
+            if isTornDown then
+                finishLowRestore()
+            else
+                task.spawn(function()
+                    restoreLowSnap(snap, myGen)
+                    if lowRenderGen == myGen then finishLowRestore = nil end
+                end)
+            end
         end
         if cfgApi.reapplyLighting then cfgApi.reapplyLighting() end
         updatePerfStatus()
     end
 
-    local function suppressVFXDescendant(d)
+    -- Ephemeral Effects objects get auto-deleted by Debris; never cache them in Lua tables!
+    local function suppressEffectInst(d)
+        if not d or not d.Parent then return end
+        if d:IsA("BasePart") then
+            d.LocalTransparencyModifier = 1
+            if d.CastShadow then d.CastShadow = false end
+        elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")
+            or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Sparkles") or d:IsA("Light") then
+            if d.Enabled then d.Enabled = false end
+        elseif d:IsA("Decal") or d:IsA("Texture") then
+            d.Transparency = 1
+        elseif d:IsA("Explosion") then
+            d.Visible = false
+        end
+    end
+
+    local function suppressCharVFX(d)
         if not d or not d.Parent then return end
         if d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")
             or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Sparkles") or d:IsA("Light") then
             if d.Enabled then
-                if vfxSnap[d] == nil then vfxSnap[d] = true end
+                if vfxCharSnap[d] == nil then vfxCharSnap[d] = true end
                 d.Enabled = false
             end
         elseif d:IsA("Explosion") then
-            pcall(function() d.Visible = false end)
+            d.Visible = false
         end
     end
 
@@ -6182,27 +6276,33 @@ local function initExtendedModules()
         extState.hideAttackVFX = val
         for _, c in ipairs(vfxConns) do pcall(function() c:Disconnect() end) end
         table.clear(vfxConns)
+        local env = getMainEnv()
+        local settingsTbl = env and env._G and env._G.ClientPlrData and env._G.ClientPlrData.Settings
         if val then
+            if settingsTbl and savedAdvEfx == nil then
+                savedAdvEfx = settingsTbl.Hide_AdvSkill_EFX
+                settingsTbl.Hide_AdvSkill_EFX = true
+            end
             local eff = workspace:FindFirstChild("Effects")
             if eff then
                 table.insert(vfxConns, eff.DescendantAdded:Connect(function(d)
                     if extState.hideAttackVFX then
-                        suppressVFXDescendant(d)
+                        suppressEffectInst(d)
                     end
                 end))
                 for _, d in ipairs(eff:GetDescendants()) do
-                    suppressVFXDescendant(d)
+                    suppressEffectInst(d)
                 end
             end
             local function hookCharVFX(ch)
                 if not ch then return end
                 table.insert(vfxConns, ch.DescendantAdded:Connect(function(d)
                     if extState.hideAttackVFX then
-                        suppressVFXDescendant(d)
+                        suppressCharVFX(d)
                     end
                 end))
                 for _, d in ipairs(ch:GetDescendants()) do
-                    suppressVFXDescendant(d)
+                    suppressCharVFX(d)
                 end
             end
             hookCharVFX(LocalPlayer.Character)
@@ -6212,24 +6312,27 @@ local function initExtendedModules()
                 end
             end))
         else
-            for inst, en in pairs(vfxSnap) do
-                if inst.Parent then pcall(function() inst.Enabled = en end) end
+            if settingsTbl and savedAdvEfx ~= nil then
+                settingsTbl.Hide_AdvSkill_EFX = savedAdvEfx
+                savedAdvEfx = nil
+            elseif savedAdvEfx ~= nil then
+                savedAdvEfx = nil
             end
-            table.clear(vfxSnap)
+            for inst, en in pairs(vfxCharSnap) do
+                if inst.Parent then inst.Enabled = en end
+            end
+            table.clear(vfxCharSnap)
         end
         updatePerfStatus()
     end
 
-    local function isTreeOrBushInst(d)
+    local function isTreeOrBushInst(d, map)
         if not d or not d.Parent then return false end
-        if isProtectedGameplayObj(d) then return false end
-        local map = workspace:FindFirstChild("Map")
-        if not map or not d:IsDescendantOf(map) then return false end
         local cur = d
         while cur and cur ~= map do
             local nm = cur.Name
-            if nm == "NewTree" or nm == "Trees" or nm == "ParkTree" or nm == "Bushes"
-                or nm == "Tree" or nm:match("^Theme_Tree") or nm:match("^Tree%d+$") then
+            if PROTECTED_MAP_NAMES[nm] then return false end
+            if TREE_CONTAINER_NAMES[nm] or nm:match("^Theme_Tree") or nm:match("^Tree%d+$") then
                 return true
             end
             cur = cur.Parent
@@ -6237,64 +6340,119 @@ local function initExtendedModules()
         return false
     end
 
+    local function isTreeLeafMesh(name)
+        local low = string.lower(name)
+        return low:find("leaf", 1, true) ~= nil or low:find("leaves", 1, true) ~= nil or low:find("bush", 1, true) ~= nil
+    end
+
     local function applyClearTreePart(d)
-        if not d or not d.Parent or not isTreeOrBushInst(d) then return end
         if d:IsA("BasePart") then
-            if treeSnap[d] == nil then
-                treeSnap[d] = {
-                    Transparency = d.Transparency,
-                    CanCollide = d.CanCollide,
-                    CastShadow = d.CastShadow,
-                    CanQuery = d.CanQuery,
-                }
+            if treeSnap.tr[d] == nil then
+                treeSnap.tr[d] = d.Transparency
+                treeSnap.col[d] = d.CanCollide
+                treeSnap.sh[d] = d.CastShadow
+                treeSnap.qry[d] = d.CanQuery
             end
             d.Transparency = 1
             d.CanCollide = false
             d.CastShadow = false
-            d.CanQuery = true -- Keep raycast query active so server-side tree blocking is still detected accurately
-            GH.clearedTreeParts[d] = true
+            -- Only keep CanQuery active on trunks/solid wood so 914 foliage leaf meshes stay out of the raycast BVH
+            local keepQry = not isTreeLeafMesh(d.Name)
+            d.CanQuery = keepQry
+            GH.clearedTreeParts[d] = keepQry or nil
         elseif (d:IsA("Decal") or d:IsA("Texture")) and d.Transparency < 1 then
-            if treeDecals[d] == nil then treeDecals[d] = d.Transparency end
+            if treeSnap.dec[d] == nil then treeSnap.dec[d] = d.Transparency end
             d.Transparency = 1
-        elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam") then
+        elseif (d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")) and d.Enabled then
+            treeSnap.en[d] = true
             d.Enabled = false
         end
     end
 
+    local function restoreTrees(genToCheck)
+        local cnt = 0
+        local function tickYield()
+            cnt += 1
+            if genToCheck and not isTornDown and cnt % 450 == 0 then
+                task.wait()
+                return treeGen ~= genToCheck
+            end
+            return false
+        end
+        for inst, tr in pairs(treeSnap.tr) do
+            if inst.Parent then
+                inst.Transparency = tr
+                inst.CanCollide = treeSnap.col[inst]
+                inst.CastShadow = treeSnap.sh[inst]
+                inst.CanQuery = treeSnap.qry[inst]
+            end
+            GH.clearedTreeParts[inst] = nil
+            if tickYield() then return end
+        end
+        for inst, tr in pairs(treeSnap.dec) do
+            if inst.Parent then inst.Transparency = tr end
+            if tickYield() then return end
+        end
+        for inst in pairs(treeSnap.en) do
+            if inst.Parent then inst.Enabled = true end
+            if tickYield() then return end
+        end
+        table.clear(treeSnap.tr); table.clear(treeSnap.col); table.clear(treeSnap.sh)
+        table.clear(treeSnap.qry); table.clear(treeSnap.dec); table.clear(treeSnap.en)
+        table.clear(GH.clearedTreeParts)
+    end
+
     extState.fn.setClearTrees = function(val)
         extState.clearTrees = val
+        treeGen += 1
+        local myGen = treeGen
         for _, c in ipairs(treeConns) do pcall(function() c:Disconnect() end) end
         table.clear(treeConns)
+
         if val then
+            if finishTreeRestore then finishTreeRestore(); finishTreeRestore = nil end
             local map = workspace:FindFirstChild("Map")
             if map then
+                local roots = {}
+                for _, cname in ipairs({ "Decorations", "Training_Decorations", "Night_Decorations" }) do
+                    local f = map:FindFirstChild(cname)
+                    if f then table.insert(roots, f) end
+                end
                 table.insert(treeConns, map.DescendantAdded:Connect(function(d)
-                    if extState.clearTrees then
+                    if extState.clearTrees and isTreeOrBushInst(d, map) then
                         applyClearTreePart(d)
                     end
                 end))
-                for _, d in ipairs(map:GetDescendants()) do
-                    applyClearTreePart(d)
-                end
+                task.spawn(function()
+                    local cnt = 0
+                    for _, rf in ipairs(roots) do
+                        if treeGen ~= myGen or not extState.clearTrees or not ScreenGui.Parent then return end
+                        for _, d in ipairs(rf:GetDescendants()) do
+                            if treeGen ~= myGen or not extState.clearTrees or not ScreenGui.Parent then return end
+                            if isTreeOrBushInst(d, map) then
+                                applyClearTreePart(d)
+                            end
+                            cnt += 1
+                            if cnt % 450 == 0 then
+                                task.wait()
+                            end
+                        end
+                    end
+                end)
             end
-        else
-            for inst, props in pairs(treeSnap) do
-                if inst.Parent then
-                    pcall(function()
-                        inst.Transparency = props.Transparency
-                        inst.CanCollide = props.CanCollide
-                        inst.CastShadow = props.CastShadow
-                        inst.CanQuery = props.CanQuery
-                    end)
-                end
-                GH.clearedTreeParts[inst] = nil
+        elseif next(treeSnap.tr) ~= nil or next(treeSnap.dec) ~= nil or next(treeSnap.en) ~= nil then
+            finishTreeRestore = function()
+                finishTreeRestore = nil
+                restoreTrees(nil)
             end
-            table.clear(treeSnap)
-            table.clear(GH.clearedTreeParts)
-            for inst, tr in pairs(treeDecals) do
-                if inst.Parent then pcall(function() inst.Transparency = tr end) end
+            if isTornDown then
+                finishTreeRestore()
+            else
+                task.spawn(function()
+                    restoreTrees(myGen)
+                    if treeGen == myGen then finishTreeRestore = nil end
+                end)
             end
-            table.clear(treeDecals)
         end
         updatePerfStatus()
     end
@@ -6432,18 +6590,52 @@ local function initExtendedModules()
         cfgApi.reapplyLighting()
     end
 
+    local function restoreClutter(snap, genToCheck)
+        if not snap then return end
+        local cnt = 0
+        local function tickYield()
+            cnt += 1
+            if genToCheck and not isTornDown and cnt % 400 == 0 then
+                task.wait()
+                return clutterGen ~= genToCheck
+            end
+            return false
+        end
+        for inst, tr in pairs(snap.tr) do
+            if inst.Parent then inst.Transparency = tr end
+            if tickYield() then return end
+        end
+        for inst in pairs(snap.sh) do
+            if inst.Parent then inst.CastShadow = true end
+            if tickYield() then return end
+        end
+        for inst in pairs(snap.col) do
+            if inst.Parent then inst.CanCollide = true end
+            if tickYield() then return end
+        end
+        for inst in pairs(snap.en) do
+            if inst.Parent then inst.Enabled = true end
+            if tickYield() then return end
+        end
+    end
+
+    -- Hide clutter in-place without unparenting from workspace.Map (avoids Roblox Town cluster rebuild lag spikes!)
     extState.fn.setHideClutter = function(val)
         extState.hideClutter = val
+        clutterGen += 1
+        local myGen = clutterGen
         if val then
+            if finishClutterRestore then finishClutterRestore(); finishClutterRestore = nil end
             local map = workspace:FindFirstChild("Map")
             if not map then updatePerfStatus(); return end
             local mprops = map:FindFirstChild("Modern_Props")
             local deco = map:FindFirstChild("Decorations")
             local town = (deco and deco:FindFirstChild("Town")) or map:FindFirstChild("Town")
-            local targets = {
-                mprops and mprops:FindFirstChild("BridgeLanterns"),
-                mprops and mprops:FindFirstChild("RoofUnits"),
-            }
+            local targets = {}
+            if mprops then
+                local bl = mprops:FindFirstChild("BridgeLanterns"); if bl then table.insert(targets, bl) end
+                local ru = mprops:FindFirstChild("RoofUnits"); if ru then table.insert(targets, ru) end
+            end
             if town then
                 for _, ch in ipairs(town:GetChildren()) do
                     if ch.Name:match("Street%s*Light") then
@@ -6451,19 +6643,50 @@ local function initExtendedModules()
                     end
                 end
             end
-            for _, t in ipairs(targets) do
-                if t and t.Parent and not clutterParked[t] then
-                    clutterParked[t] = t.Parent
-                    t.Parent = nil
+            local snap = { tr = {}, sh = {}, col = {}, en = {} }
+            clutterSnap = snap
+            task.spawn(function()
+                local cnt = 0
+                local function hideInst(d)
+                    if d:IsA("BasePart") then
+                        local tr = d.Transparency
+                        if tr < 1 then snap.tr[d] = tr; d.Transparency = 1 end
+                        if d.CastShadow then snap.sh[d] = true; d.CastShadow = false end
+                        if d.CanCollide then snap.col[d] = true; d.CanCollide = false end
+                    elseif d:IsA("Light") or d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") or d:IsA("Fire") then
+                        if d.Enabled then snap.en[d] = true; d.Enabled = false end
+                    elseif (d:IsA("Decal") or d:IsA("Texture")) and d.Transparency < 1 then
+                        snap.tr[d] = d.Transparency; d.Transparency = 1
+                    end
                 end
-            end
-        else
-            for inst, par in pairs(clutterParked) do
-                if par and par.Parent then
-                    pcall(function() inst.Parent = par end)
+                for _, t in ipairs(targets) do
+                    if clutterGen ~= myGen or not extState.hideClutter or not ScreenGui.Parent then return end
+                    hideInst(t)
+                    for _, d in ipairs(t:GetDescendants()) do
+                        if clutterGen ~= myGen or not extState.hideClutter or not ScreenGui.Parent then return end
+                        hideInst(d)
+                        cnt += 1
+                        if cnt % 400 == 0 then
+                            task.wait()
+                        end
+                    end
                 end
+            end)
+        elseif clutterSnap then
+            local snap = clutterSnap
+            clutterSnap = nil
+            finishClutterRestore = function()
+                finishClutterRestore = nil
+                restoreClutter(snap, nil)
             end
-            table.clear(clutterParked)
+            if isTornDown then
+                finishClutterRestore()
+            else
+                task.spawn(function()
+                    restoreClutter(snap, myGen)
+                    if clutterGen == myGen then finishClutterRestore = nil end
+                end)
+            end
         end
         updatePerfStatus()
     end
