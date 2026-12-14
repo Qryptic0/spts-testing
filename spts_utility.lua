@@ -3359,7 +3359,7 @@ local function watchTorsoSignal(plr, char)
     torsoHooks[char] = { conns = conns }
     local hooked = false
     local function attach(part)
-        if hooked or not part:IsA("BasePart") then return end
+        if hooked or not part or not part:IsA("BasePart") then return end
         if part.Name ~= "UpperTorso" and part.Name ~= "Torso" then return end
         hooked = true
         table.insert(conns, part:GetPropertyChangedSignal("Transparency"):Connect(function()
