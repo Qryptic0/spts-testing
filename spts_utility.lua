@@ -21,10 +21,15 @@ local autoMS = true
 local autoJF = true
 local autoMed = false
 local autoBestWeight = true
+local autoBestBTWeight = true
+local autoBestFistWeight = true
+local autoConcealAura = false
 
 local autoHitNPC = false
 local tpToNPC = false
+local useExtraSkills = true
 local npcMaxRange = 80
+local combatTargetIdx = 1
 
 local smartBTFarm = false
 local smartFarmState = "BT" -- "BT" | "BULLY"
@@ -51,12 +56,23 @@ local smartFarmMobs = {
     { label = "Champion",   spawnKey = "9" },
     { label = "Overlord",   spawnKey = "10" },
 }
+local combatTargetOptions = {
+    { label = "Nearest Any", spawnKey = nil },
+}
+for _, m in ipairs(smartFarmMobs) do
+    table.insert(combatTargetOptions, { label = m.label, spawnKey = m.spawnKey })
+end
+local mobNameToSpawnKey = {}
+for _, m in ipairs(smartFarmMobs) do
+    mobNameToSpawnKey[string.lower(m.label)] = m.spawnKey
+end
 local smartFarmMobIdx = 1
 local smartEscapePct = 15
 local smartEscapePresets = { 10, 15, 20, 25, 30, 40, 50 }
 
 local autoQuestClaim = false
 local autoMainQuest = false
+local mqKillSpawnKey = "1"
 local activeZoneStat = nil -- nil | "BT" | "FS" | "PS"
 local zoneGeneration = 0
 local lastDeathCFrame = nil
@@ -103,6 +119,7 @@ local cfgApi = {
     refreshList = nil,
     refreshZone = nil,
     setRange = nil,
+    reapplyLighting = nil,
 }
 local extState = {
     safeEscapeEnabled = false,
@@ -113,11 +130,17 @@ local extState = {
     proxFilterIdx = 1,
     proxActionIdx = 1,
     hopMaxIdx = 1,
+    autoExecOnHop = false,
+    hopSourceIdx = 1,
     lowRender = false,
     hideClutter = false,
     eyeDarkMode = false,
     activeProfile = "default",
     autoLoadConfig = false,
+    hopSourceOptions = {
+        { label = "spts-testing (main)", url = "https://raw.githubusercontent.com/Qryptic0/spts-testing/main/spts_utility.lua" },
+        { label = "spts-working (main)", url = "https://raw.githubusercontent.com/Qryptic0/spts-working/main/spts_utility.lua" },
+    },
     safePctOptions = {
         { label = "25%", val = 25 },
         { label = "40%", val = 40 },
@@ -1096,6 +1119,12 @@ createToggle(trainAutoGroup, "Auto Best Weight", "Equips heaviest weight matchin
     autoBestWeight = v
     if v then task.spawn(equipBestWeight) end
 end, "autoBestWeight")
+createToggle(trainAutoGroup, "Auto Best BT Chains", "Equips best unlocked BT Chains when BTWeight is owned.", autoBestBTWeight, function(v)
+    autoBestBTWeight = v
+end, "autoBestBTWeight")
+createToggle(trainAutoGroup, "Auto Best Dumbbell", "Equips best unlocked Dumbbell when Fist Training2 is owned.", autoBestFistWeight, function(v)
+    autoBestFistWeight = v
+end, "autoBestFistWeight")
 
 local trainSummaryGroup = createGroup(pageTraining, 2)
 trainSummaryGroup.makeRowBase("Live Training Summary", nil, 16, 40)
@@ -1131,6 +1160,19 @@ createToggle(questGroup, "Auto Main Quest", "Auto trains required stats, kills B
     end
 end, "autoMainQuest")
 createToggle(questGroup, "Auto Claim Quests", "Claims finished Daily, Weekly & Main quests.", autoQuestClaim, function(v) autoQuestClaim = v end, "autoQuestClaim")
+
+do
+    local rewardRow = questGroup.makeRowBase("Compendium & Gear", "Claim unlocked item/set rewards & equip best armor.", 196, 58)
+    local ClaimCompBtn = createPillBtn(rewardRow, UDim2.new(0, 84, 0, 30), UDim2.new(1, -184, 0.5, -15), "Claim All", THEME.SuccessTintBg)
+    ClaimCompBtn.TextColor3 = THEME.SuccessText
+    local ccSt = ClaimCompBtn:FindFirstChildOfClass("UIStroke")
+    if ccSt then ccSt.Color = THEME.SuccessTintBorder; ccSt.Transparency = 0 end
+    local BestGearBtn = createPillBtn(rewardRow, UDim2.new(0, 80, 0, 30), UDim2.new(1, -94, 0.5, -15), "Best Gear", THEME.AccentZone)
+    local bgSt = BestGearBtn:FindFirstChildOfClass("UIStroke")
+    if bgSt then bgSt.Color = THEME.AccentZoneBorder; bgSt.Transparency = 0 end
+    cfgApi.btns.ClaimCompBtn = ClaimCompBtn
+    cfgApi.btns.BestGearBtn = BestGearBtn
+end
 
 local zoneGroup = createGroup(pageZones, 2)
 local zoneRow = zoneGroup.makeRowBase("Training Zone Lock", "Lock and train your highest unlocked zone.", 192, 58)
@@ -1195,6 +1237,13 @@ cfgApi.btns.SmartMobBtn = SmartMobBtn
 local combatGroup = createGroup(pageCombat, 1)
 createToggle(combatGroup, "Auto Hit NPCs", "Fires skills and Fist Training at nearest low-HP mob.", autoHitNPC, function(v) autoHitNPC = v end, "autoHitNPC")
 createToggle(combatGroup, "TP Behind NPC", "Teleports behind & slightly above target while attacking.", tpToNPC, function(v) tpToNPC = v end, "tpToNPC")
+createToggle(combatGroup, "Auto Extra Skills", "Uses unlocked skills (Punch, Hammer, Sword Rain, etc.).", useExtraSkills, function(v) useExtraSkills = v end, "useExtraSkills")
+
+do
+    local combatMobRow = combatGroup.makeRowBase("Combat Target", "Choose a specific mob to farm standalone, or Nearest Any.", 164, 58)
+    local CombatMobBtn = createDropdownPill(combatMobRow, UDim2.new(0, 144, 0, 30), UDim2.new(1, -158, 0.5, -15), combatTargetOptions[combatTargetIdx].label)
+    cfgApi.btns.CombatMobBtn = CombatMobBtn
+end
 
 local rangeRow = combatGroup.makeRowBase("Targeting Range", "Max distance to target mobs (double-click value for Inf).", 196, 58)
 
@@ -1418,6 +1467,9 @@ local MapLocBtn = createDropdownPill(mapLocRow, UDim2.new(0, 148, 0, 30), UDim2.
 cfgApi.btns.MapLocBtn = MapLocBtn
 local MapTpBtn = createPillBtn(mapLocRow, UDim2.new(0, 46, 0, 30), UDim2.new(1, -60, 0.5, -15), "TP", THEME.PillBg)
 
+createToggle(miscGroup, "Auto Conceal Aura", "Automatically hides your power aura once AuraToggle unlocks.", autoConcealAura, function(v)
+    autoConcealAura = v
+end, "autoConcealAura")
 createToggle(miscGroup, "Fullbright", "Keeps dark caves and night lighting bright.", fullbright, function(v)
     setFullbright(v)
 end, "fullbright")
@@ -1710,6 +1762,21 @@ local function initSettingsTab()
     end)
 
     local srvGroup = createGroup(pageSettings, 2)
+    createToggle(srvGroup, "Auto-Rejoin Script on Hop", "Uses queue_on_teleport to reload the hub automatically after hopping.", extState.autoExecOnHop, function(v)
+        if extState.fn.setAutoExecOnHop then extState.fn.setAutoExecOnHop(v) else extState.autoExecOnHop = v end
+    end, "autoExecOnHop")
+
+    local hopSrcRow = srvGroup.makeRowBase("Rejoin Script Source", "Which GitHub branch queue_on_teleport runs after server hop.", 176, 58)
+    local HopSourceBtn = createDropdownPill(hopSrcRow, UDim2.new(0, 156, 0, 30), UDim2.new(1, -170, 0.5, -15), extState.hopSourceOptions[extState.hopSourceIdx].label)
+    cfgApi.btns.HopSourceBtn = HopSourceBtn
+    HopSourceBtn.Activated:Connect(function()
+        openDropdown(HopSourceBtn, extState.hopSourceOptions, function(i) return i == extState.hopSourceIdx end, function(i, opt)
+            extState.hopSourceIdx = i
+            HopSourceBtn.Text = opt.label
+            if extState.fn.saveMeta then extState.fn.saveMeta() end
+        end, 168)
+    end)
+
     local hopRow = srvGroup.makeRowBase("Hop Threshold", "Max player count required before switching.", 176, 58)
     local HopMaxBtn = createDropdownPill(hopRow, UDim2.new(0, 156, 0, 30), UDim2.new(1, -170, 0.5, -15), extState.hopMaxOptions[extState.hopMaxIdx].label)
     cfgApi.btns.HopMaxBtn = HopMaxBtn
@@ -1762,14 +1829,36 @@ end
 initSettingsTab()
 
 -- === GAME HELPERS ===
+local GH = {
+    skillCooldowns = {},
+    mqPairs = {},
+    mqDescCount = -1,
+    lastConcealTick = 0,
+}
+
 local function getMainEnv()
+    if GH.ls and GH.ls.Parent and GH.env then
+        return GH.env
+    end
     local ps = LocalPlayer:FindFirstChild("PlayerScripts")
     local ls = ps and ps:FindFirstChild("LocalScript")
     if ls and getsenv then
         local ok, env = pcall(getsenv, ls)
-        if ok then return env end
+        if ok and env then
+            GH.ls = ls
+            GH.env = env
+            return env
+        end
     end
+    GH.ls = nil
+    GH.env = nil
     return nil
+end
+
+function GH.hasOwnedTool(toolName)
+    local char = LocalPlayer.Character
+    local bp = LocalPlayer:FindFirstChild("Backpack")
+    return (char and char:FindFirstChild(toolName) ~= nil) or (bp and bp:FindFirstChild(toolName) ~= nil) or false
 end
 
 local function getTargetWeightTier(data)
@@ -1797,7 +1886,104 @@ equipBestWeight = function()
     local hasWeightObj = char:FindFirstChild("SPTS_Weight") ~= nil
     if (data.EquippedWeight or 0) ~= bestTier or (bestTier > 0 and not hasWeightObj) then
         RemoteEvent:FireServer({ "EquipWeight_Request", bestTier })
+        GH.lastLegW = bestTier
     end
+end
+
+function GH.getTargetFistWeightTier(data)
+    if not data or not GH.hasOwnedTool("Fist Training2") then return 0, nil end
+    local fsWeight = ClientDataStorage and ClientDataStorage.FS_Weight
+    if type(fsWeight) ~= "table" then return 0, nil end
+
+    local fsVal = data.FistStrength or 0
+    local mqNo = (data.QuestData and data.QuestData.MainQuest and data.QuestData.MainQuest.No) or 0
+    local bestTier = 0
+    local nextEntry = nil
+    for i, entry in ipairs(fsWeight) do
+        local req = entry.Req or {}
+        if fsVal >= (req.FistStrength or 0) and mqNo >= (req.MainQuest or 0) then
+            bestTier = i
+        elseif not nextEntry then
+            nextEntry = { tier = i, reqFS = req.FistStrength or 0, reqMQ = req.MainQuest or 0, give = entry.Give or 0 }
+        end
+    end
+    return bestTier, nextEntry
+end
+
+function GH.equipBestFistWeight(data)
+    if not autoBestFistWeight then return 0 end
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not (char and hum and hum.Health > 0 and data and GH.hasOwnedTool("Fist Training2")) then return 0 end
+
+    local bestTier = GH.getTargetFistWeightTier(data)
+    if GH.lastFistW ~= bestTier then
+        RemoteEvent:FireServer({ "FistWeight_Request", bestTier })
+        GH.lastFistW = bestTier
+    end
+    return bestTier
+end
+
+function GH.getBestBTChainSetup(data)
+    local btTrain = ClientDataStorage and ClientDataStorage.BT_Training
+    local btChains = ClientDataStorage and ClientDataStorage.BT_Weight
+    if not (data and type(btTrain) == "table") then return 0, nil, 0 end
+
+    local btVal = data.BodyToughness or 0
+    local bestNoChainIdx = nil
+    local bestNoChainGain = 0
+    local btCfg = zoneData.BT
+    for i, entry in ipairs(btCfg.zones) do
+        local part = findZonePart(btCfg.folder, entry.name)
+        local tEntry = btTrain[i]
+        local reqVal = tEntry and tEntry.Damage and (tEntry.Damage * 2) or entry.req
+        local giveVal = tEntry and tEntry.Give or 0
+        if part and btVal >= reqVal and giveVal >= bestNoChainGain then
+            bestNoChainIdx = i
+            bestNoChainGain = giveVal
+        end
+    end
+
+    if not autoBestBTWeight or not GH.hasOwnedTool("BTWeight") or type(btChains) ~= "table" then
+        return 0, bestNoChainIdx, bestNoChainGain
+    end
+
+    local bestChain = 0
+    local bestZoneIdx = bestNoChainIdx
+    local bestGain = bestNoChainGain
+    for cIdx, chain in ipairs(btChains) do
+        local startBT = chain.AreaStartBT
+        local giveMulti = chain.GiveMulti or 0
+        if startBT and giveMulti > 0 then
+            for zIdx, entry in ipairs(btCfg.zones) do
+                local part = findZonePart(btCfg.folder, entry.name)
+                if part then
+                    local safeReq = startBT * (2.65 ^ (zIdx - 1))
+                    local gain = giveMulti * (2 ^ (zIdx - 1))
+                    if btVal >= safeReq and gain > bestGain then
+                        bestChain = cIdx
+                        bestZoneIdx = zIdx
+                        bestGain = gain
+                    end
+                end
+            end
+        end
+    end
+    return bestChain, bestZoneIdx, bestGain
+end
+
+function GH.equipBestBTWeight(data)
+    if not autoBestBTWeight then return 0 end
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not (char and hum and hum.Health > 0 and data and GH.hasOwnedTool("BTWeight")) then return 0 end
+
+    local bestChain = GH.getBestBTChainSetup(data)
+    if GH.lastBTW ~= bestChain then
+        RemoteEvent:FireServer({ "BTWeight_Request", bestChain })
+        GH.lastBTW = bestChain
+    end
+    return bestChain
 end
 
 local function isInsidePart(pos, part)
@@ -1927,15 +2113,16 @@ stopActiveZoneTools = function(prevZone)
     if not (char and hum) then return end
     if prevZone == "PS" and not autoMed then
         task.spawn(applyMeditation, false)
-    elseif prevZone == "FS" and char:FindFirstChild("Fist Training") then
+    elseif prevZone == "FS" and (char:FindFirstChild("Fist Training") or char:FindFirstChild("Fist Training2")) then
         hum:UnequipTools()
-    elseif prevZone == "BT" and char:FindFirstChild("Push Up") then
+    elseif prevZone == "BT" and (char:FindFirstChild("Push Up") or char:FindFirstChild("BTWeight")) then
         hum:UnequipTools()
     end
 end
 
 local lastTalkTick = 0
 local function talkToSathopian()
+    if guardHolding then return end
     if tick() - lastTalkTick < 3 then return end
     lastTalkTick = tick()
     local map = workspace:FindFirstChild("Map")
@@ -1987,10 +2174,77 @@ local function claimCompletedQuests(data)
     end
 
     local mq = data.QuestData.MainQuest
-    if mq and mq.Done then
+    if mq and mq.Done and autoMainQuest and not guardHolding then
         task.spawn(talkToSathopian)
     end
     return claimed
+end
+
+function GH.claimAllCompendiumRewards(data)
+    if not (data and data.Items and data.UnlocksLog) then return 0 end
+    if not GH.itemConfig then
+        local m = ReplicatedStorage:FindFirstChild("Modules") and ReplicatedStorage.Modules:FindFirstChild("ItemConfig")
+        if m then
+            local ok, cfg = pcall(require, m)
+            if ok then GH.itemConfig = cfg end
+        end
+    end
+
+    local claimed = 0
+    local items = data.Items
+    local unlockedIdx = data.UnlocksLog.ItemIndex or {}
+    local itemDefs = GH.itemConfig and GH.itemConfig.Items
+    if itemDefs then
+        local sentGroup = {}
+        for itemKey, _ in pairs(items) do
+            local def = itemDefs[itemKey]
+            if def and not def.NotCollectable then
+                local collKey = (def.Type == "Wing" and def.ItemGroup and itemDefs[def.ItemGroup]) and def.ItemGroup or itemKey
+                if not unlockedIdx[collKey] and not sentGroup[collKey] then
+                    sentGroup[collKey] = true
+                    if items[collKey] then
+                        RemoteEvent:FireServer({ "Claim_Collection_Reward", collKey })
+                    else
+                        RemoteEvent:FireServer({ "Claim_Collection_Reward", collKey, itemKey })
+                    end
+                    claimed += 1
+                end
+            end
+        end
+    end
+
+    local setInfo = ClientDataStorage and ClientDataStorage.Set_INFO
+    local setLog = data.UnlocksLog.SetItemLog or {}
+    if type(setInfo) == "table" then
+        for setId, setDef in pairs(setInfo) do
+            if not setLog[tostring(setId)] and type(setDef) == "table" and type(setDef.SetItems) == "table" and #setDef.SetItems > 0 then
+                local hasAll = true
+                for _, reqItem in ipairs(setDef.SetItems) do
+                    if not items[reqItem] then
+                        hasAll = false
+                        break
+                    end
+                end
+                if hasAll then
+                    RemoteEvent:FireServer({ "Claim_SetItem_Reward", setId })
+                    claimed += 1
+                end
+            end
+        end
+    end
+    return claimed
+end
+
+function GH.rebuildMqPairCache(mf)
+    table.clear(GH.mqPairs)
+    for _, d in ipairs(mf:GetDescendants()) do
+        if d:IsA("TextLabel") and d.Name == "QuestTxt" and d.Parent and d.Parent:IsA("GuiObject") then
+            local pLbl = d.Parent:FindFirstChild("ProgTxt")
+            if pLbl and pLbl:IsA("TextLabel") then
+                table.insert(GH.mqPairs, { row = d.Parent, qLbl = d, pLbl = pLbl })
+            end
+        end
+    end
 end
 
 local function getMainQuestStatus(data)
@@ -2003,32 +2257,46 @@ local function getMainQuestStatus(data)
     local sg = pGui:FindFirstChild("ScreenGui")
     local mf = sg and sg:FindFirstChild("MainQuestFrame")
     if mf then
+        local descCount = #mf:GetChildren()
+        if mf ~= GH.mqFrame or mq.No ~= GH.mqNo or descCount ~= GH.mqDescCount or #GH.mqPairs == 0 then
+            GH.mqFrame = mf
+            GH.mqNo = mq.No
+            GH.mqDescCount = descCount
+            GH.rebuildMqPairCache(mf)
+        else
+            for _, p in ipairs(GH.mqPairs) do
+                if not p.qLbl.Parent or not p.pLbl.Parent then
+                    GH.rebuildMqPairCache(mf)
+                    break
+                end
+            end
+        end
+
         local firstTask = nil
         local bestStatTask = nil
         local incompleteCount = 0
-        for _, d in ipairs(mf:GetDescendants()) do
-            if d:IsA("TextLabel") and d.Name == "QuestTxt" and d.Parent and d.Parent:IsA("GuiObject") and d.Parent.Visible then
-                local pLbl = d.Parent:FindFirstChild("ProgTxt")
-                if pLbl then
-                    local qText = d.Text
-                    local curStr, reqStr = pLbl.Text:match("^%s*([^/]+)%s*/%s*([^%s]+)%s*$")
-                    local curVal = parseNum(curStr) or 0
-                    local reqVal = parseNum(reqStr) or 0
-                    if reqVal > 0 and curVal < reqVal then
-                        incompleteCount += 1
-                        local stat = nil
-                        if qText:find("Body Toughness") then stat = "BodyToughness"
-                        elseif qText:find("Fist Strength") then stat = "FistStrength"
-                        elseif qText:find("Psychic Power") then stat = "PsychicPower"
-                        elseif qText:find("Movement Speed") then stat = "MovementSpeed"
-                        elseif qText:find("Jump Force") then stat = "JumpForce"
-                        end
-                        local taskInfo = { stat = stat, label = qText, cur = curVal, req = reqVal, prog = pLbl.Text }
-                        if stat and not bestStatTask then
-                            bestStatTask = taskInfo
-                        elseif not firstTask then
-                            firstTask = taskInfo
-                        end
+        local allTasks = {}
+        for _, pair in ipairs(GH.mqPairs) do
+            if pair.row.Visible then
+                local qText = pair.qLbl.Text
+                local curStr, reqStr = pair.pLbl.Text:match("^%s*([^/]+)%s*/%s*([^%s]+)%s*$")
+                local curVal = parseNum(curStr) or 0
+                local reqVal = parseNum(reqStr) or 0
+                if reqVal > 0 and curVal < reqVal then
+                    incompleteCount += 1
+                    local stat = nil
+                    if qText:find("Body Toughness") then stat = "BodyToughness"
+                    elseif qText:find("Fist Strength") then stat = "FistStrength"
+                    elseif qText:find("Psychic Power") then stat = "PsychicPower"
+                    elseif qText:find("Movement Speed") then stat = "MovementSpeed"
+                    elseif qText:find("Jump Force") then stat = "JumpForce"
+                    end
+                    local taskInfo = { stat = stat, label = qText, cur = curVal, req = reqVal, prog = pair.pLbl.Text }
+                    table.insert(allTasks, taskInfo)
+                    if stat and not bestStatTask then
+                        bestStatTask = taskInfo
+                    elseif not firstTask then
+                        firstTask = taskInfo
                     end
                 end
             end
@@ -2036,6 +2304,7 @@ local function getMainQuestStatus(data)
         local chosen = bestStatTask or firstTask
         if chosen then
             chosen.incompleteCount = incompleteCount
+            chosen.allTasks = allTasks
             return mq.No, chosen
         end
     end
@@ -2128,9 +2397,13 @@ CloseBtn.Activated:Connect(function()
     autoJF = false
     autoMed = false
     autoBestWeight = false
+    autoBestBTWeight = false
+    autoBestFistWeight = false
+    autoConcealAura = false
     autoRespawn = false
     autoHitNPC = false
     tpToNPC = false
+    useExtraSkills = false
     smartBTFarm = false
     autoQuestClaim = false
     autoMainQuest = false
@@ -2220,6 +2493,40 @@ SmartMobBtn.Activated:Connect(function()
         156
     )
 end)
+
+if cfgApi.btns.CombatMobBtn then
+    local cBtn = cfgApi.btns.CombatMobBtn
+    cBtn.Activated:Connect(function()
+        openDropdown(
+            cBtn,
+            combatTargetOptions,
+            function(i) return i == combatTargetIdx end,
+            function(i, opt)
+                combatTargetIdx = i
+                cBtn.Text = opt.label
+            end,
+            156
+        )
+    end)
+end
+
+if cfgApi.btns.ClaimCompBtn then
+    cfgApi.btns.ClaimCompBtn.Activated:Connect(function()
+        local env = getMainEnv()
+        local data = env and env._G and env._G.ClientPlrData
+        if data then
+            local n = GH.claimAllCompendiumRewards(data)
+            ZoneStatusLbl.Text = string.format("Claimed %d Compendium / Set reward(s).", n)
+        end
+    end)
+end
+
+if cfgApi.btns.BestGearBtn then
+    cfgApi.btns.BestGearBtn.Activated:Connect(function()
+        RemoteEvent:FireServer({ "InvRequest", "EquipBestEquipment_Request" })
+        ZoneStatusLbl.Text = "Equipped best armor/equipment from Inventory."
+    end)
+end
 
 local escapeMenuOptions = {}
 for _, pct in ipairs(smartEscapePresets) do
@@ -2356,19 +2663,35 @@ end
 track(LocalPlayer.CharacterAdded:Connect(function(char)
     if not ScreenGui.Parent then return end
     guardHolding = false
+    GH.lastLegW = nil
+    GH.lastBTW = nil
+    GH.lastFistW = nil
     hookCharacter(char)
-    local bp = LocalPlayer:WaitForChild("Backpack", 5)
-    if bp then bp:WaitForChild("Meditate", 5) end
-    task.wait(1.2)
-    if autoRespawn and tpBackOnRespawn and lastDeathCFrame and not autoTP and not activeZoneStat and not autoMainQuest then
+    task.wait(1.0)
+    if not ScreenGui.Parent or LocalPlayer.Character ~= char then return end
+    if autoRespawn and tpBackOnRespawn and lastDeathCFrame and not autoTP and not activeZoneStat and not autoMainQuest and not smartBTFarm then
         tpTo(lastDeathCFrame)
         lastDeathCFrame = nil
     end
+    local env = getMainEnv()
+    local data = env and env._G and env._G.ClientPlrData
     if autoBestWeight then
         equipBestWeight()
     end
+    if data then
+        if autoBestBTWeight then GH.equipBestBTWeight(data) end
+        if autoBestFistWeight then GH.equipBestFistWeight(data) end
+    end
     if autoMed then
-        applyMeditation(true)
+        task.spawn(function()
+            local bp = LocalPlayer:FindFirstChild("Backpack") or LocalPlayer:WaitForChild("Backpack", 3)
+            if bp and not bp:FindFirstChild("Meditate") and not char:FindFirstChild("Meditate") then
+                bp:WaitForChild("Meditate", 4)
+            end
+            if autoMed and LocalPlayer.Character == char and ScreenGui.Parent then
+                applyMeditation(true)
+            end
+        end)
     end
 end))
 
@@ -2468,6 +2791,17 @@ stopSoulAttackNPC = function()
     end
 end
 
+function GH.canUseSkill(skillName, hasX2)
+    local now = tick()
+    local cd = hasX2 and 0.54 or 1.04
+    local readyAt = GH.skillCooldowns[skillName] or 0
+    if now >= readyAt then
+        GH.skillCooldowns[skillName] = now + cd
+        return true
+    end
+    return false
+end
+
 task.spawn(function()
     local hand = "Right"
     while ScreenGui.Parent do
@@ -2501,8 +2835,10 @@ task.spawn(function()
 
             local inSmartFarm = (smartBTFarm and smartFarmState == "BULLY")
             local range = (mqKillBully or inSmartFarm) and math.huge or npcMaxRange
-            local preferType = mqKillBully and "1"
+            local cOpt = combatTargetOptions[combatTargetIdx]
+            local preferType = (mqKillBully and mqKillSpawnKey)
                 or (inSmartFarm and smartFarmMobs[smartFarmMobIdx].spawnKey)
+                or (cOpt and cOpt.spawnKey)
                 or nil
             local targetRoot, dist = getNearestMonster(range, preferType)
             if targetRoot then
@@ -2510,15 +2846,44 @@ task.spawn(function()
                     tpTo(CFrame.new((targetRoot.CFrame * CFrame.new(0, 5.5, 4.5)).Position, targetRoot.Position))
                 end
                 local pos = targetRoot.Position
-                RemoteEvent:FireServer({ "Skill_SpherePunch", pos })
-                hand = (hand == "Right") and "Left" or "Right"
-                RemoteEvent:FireServer({ "Skill_BulletPunch", hand, pos })
-
                 local env = getMainEnv()
                 local data = env and env._G and env._G.ClientPlrData
                 local mqNo = (data and data.QuestData and data.QuestData.MainQuest and data.QuestData.MainQuest.No) or 0
+                local hasX2 = (data and data.Inventory and data.Inventory.x2SkillSpeed) == true
                 local pp = (data and data.PsychicPower) or 0
                 local actualDist = myRoot and (pos - myRoot.Position).Magnitude or math.huge
+
+                hand = (hand == "Right") and "Left" or "Right"
+                if mqNo >= 5 then
+                    RemoteEvent:FireServer({ "Skill_SpherePunch", pos })
+                end
+                if mqNo >= 11 then
+                    RemoteEvent:FireServer({ "Skill_BulletPunch", hand, pos })
+                end
+
+                if useExtraSkills then
+                    if actualDist <= 16 and GH.canUseSkill("Punch", hasX2) then
+                        RemoteEvent:FireServer({ "Skill_Punch", hand })
+                    end
+                    if mqNo >= 25 and GH.canUseSkill("SlamHammer", hasX2) then
+                        RemoteEvent:FireServer({ "Skill_SlamHammer", targetRoot })
+                    end
+                    if mqNo >= 26 and GH.canUseSkill("SwordRain", hasX2) then
+                        RemoteEvent:FireServer({ "Skill_SwordRain", targetRoot })
+                    end
+                    if mqNo >= 40 then
+                        if GH.canUseSkill("DragonBreath", hasX2) then
+                            RemoteEvent:FireServer({ "Skill_DragonBreath", targetRoot })
+                        end
+                        if GH.canUseSkill("PoisonBubble", hasX2) then
+                            RemoteEvent:FireServer({ "Skill_PoisonBubble", targetRoot })
+                        end
+                        if GH.canUseSkill("QuickSlash", hasX2) then
+                            RemoteEvent:FireServer({ "Skill_QuickSlash", targetRoot })
+                        end
+                    end
+                end
+
                 if mqNo >= 12 and actualDist <= 500 and actualDist < (pp / 10000) then
                     local now = tick()
                     if targetRoot ~= lastSoulTarget or (now - lastSoulTick) >= 0.55 then
@@ -2531,7 +2896,10 @@ task.spawn(function()
                 end
 
                 if actualDist <= 16 then
-                    equipToolByName("Fist Training", true)
+                    local fistTool = (autoBestFistWeight and data and GH.getTargetFistWeightTier(data) >= 1 and GH.hasOwnedTool("Fist Training2"))
+                        and "Fist Training2"
+                        or "Fist Training"
+                    equipToolByName(fistTool, true)
                 end
             else
                 stopSoulAttackNPC()
@@ -2579,6 +2947,7 @@ task.spawn(function()
                     tpTo(getMobAreaCFrame(mobCfg.spawnKey))
                 elseif smartFarmState == "BULLY" and hpPct >= 0.99 then
                     smartFarmState = "BT"
+                    stopSoulAttackNPC()
                 end
 
                 if smartFarmState == "BT" then
@@ -2601,6 +2970,17 @@ task.spawn(function()
 end)
 
 -- Live Stats, Gain Rates, ETA, Auto Zone, Auto MainQuest + Auto Claim loop
+function GH.resolveQuestMobKey(label)
+    if not label then return "1" end
+    local low = string.lower(label)
+    for mName, sKey in pairs(mobNameToSpawnKey) do
+        if low:find(mName, 1, true) then
+            return sKey
+        end
+    end
+    return "1"
+end
+
 task.spawn(function()
     local ticks = 0
     while ScreenGui.Parent do
@@ -2695,19 +3075,31 @@ task.spawn(function()
                     mqStatus = "MainQuest #" .. tostring(mqNo) .. " -> Turning in!"
                     task.spawn(talkToSathopian)
                 else
-                    if mqTask.stat == "MovementSpeed" then
-                        mqTrainMS = true
-                    elseif mqTask.stat == "JumpForce" then
-                        mqTrainJF = true
-                    elseif mqTask.stat == "BodyToughness" then
-                        desiredZone = "BT"
-                    elseif mqTask.stat == "FistStrength" then
-                        desiredZone = "FS"
-                    elseif mqTask.stat == "PsychicPower" then
-                        desiredZone = "PS"
-                        mqMed = true
-                    elseif mqTask.label and mqTask.label:find("Defeat") then
-                        mqKillBully = true
+                    -- Train all incomplete MS / JF tasks in parallel while handling zone or combat tasks
+                    local tasks = mqTask.allTasks or { mqTask }
+                    local pickedZoneTask = false
+                    for _, tItem in ipairs(tasks) do
+                        if tItem.stat == "MovementSpeed" then
+                            mqTrainMS = true
+                        elseif tItem.stat == "JumpForce" then
+                            mqTrainJF = true
+                        elseif not pickedZoneTask then
+                            if tItem.stat == "BodyToughness" then
+                                desiredZone = "BT"
+                                pickedZoneTask = true
+                            elseif tItem.stat == "FistStrength" then
+                                desiredZone = "FS"
+                                pickedZoneTask = true
+                            elseif tItem.stat == "PsychicPower" then
+                                desiredZone = "PS"
+                                mqMed = true
+                                pickedZoneTask = true
+                            elseif tItem.label and tItem.label:find("Defeat") then
+                                mqKillBully = true
+                                mqKillSpawnKey = GH.resolveQuestMobKey(tItem.label)
+                                pickedZoneTask = true
+                            end
+                        end
                     end
                 end
             end
@@ -2716,13 +3108,33 @@ task.spawn(function()
             local hum = char and char:FindFirstChildOfClass("Humanoid")
             local root = char and char:FindFirstChild("HumanoidRootPart")
 
+            -- Auto Conceal Aura (requires AuraToggle @ MainQuest >= 13)
+            if autoConcealAura and (mqNo or 0) >= 13 and char and hum and hum.Health > 0 then
+                local concealed = data.Settings and data.Settings.AuraConcealed == true
+                if not concealed and (tick() - GH.lastConcealTick) >= 2.0 then
+                    GH.lastConcealTick = tick()
+                    RemoteEvent:FireServer({ "ConcealRevealAura" })
+                end
+            end
+
             -- Auto Zone logic
             local zoneStatus = "Zone: OFF"
+            local hasDumbbell = autoBestFistWeight and GH.hasOwnedTool("Fist Training2")
+            local bestFistTier = hasDumbbell and GH.getTargetFistWeightTier(data) or 0
+            local bestBTChain, bestBTZoneIdx = GH.getBestBTChainSetup(data)
+
             if guardHolding then
                 clearZonePlatform()
                 zoneStatus = "Zone: Paused (Safe Guard)"
             elseif desiredZone and not (smartBTFarm and desiredZone == "BT") then
                 local bestZ, nextZ = getBestZone(desiredZone, data)
+                if desiredZone == "BT" and bestBTChain > 0 and bestBTZoneIdx then
+                    local cfgEntry = zoneData.BT.zones[bestBTZoneIdx]
+                    local cPart = cfgEntry and findZonePart(zoneData.BT.folder, cfgEntry.name)
+                    if cPart then
+                        bestZ = { idx = bestBTZoneIdx, name = cfgEntry.name .. " [Chain " .. tostring(bestBTChain) .. "]", part = cPart, req = 0, mqReq = 0 }
+                    end
+                end
                 local myGen = zoneGeneration
                 if bestZ and bestZ.part and bestZ.part.Parent then
                     if root and hum and hum.Health > 0 and not isInsidePart(root.Position, bestZ.part) then
@@ -2735,8 +3147,13 @@ task.spawn(function()
                     end
                     if char and hum and hum.Health > 0 then
                         if desiredZone == "FS" then
+                            local fsTool = (bestFistTier >= 1) and "Fist Training2" or "Fist Training"
                             task.spawn(function()
-                                if zoneGeneration == myGen then equipToolByName("Fist Training", true) end
+                                if zoneGeneration == myGen then equipToolByName(fsTool, true) end
+                            end)
+                        elseif desiredZone == "BT" and bestBTChain > 0 and GH.hasOwnedTool("BTWeight") then
+                            task.spawn(function()
+                                if zoneGeneration == myGen then equipToolByName("BTWeight", true) end
                             end)
                         elseif desiredZone == "PS" and not char:FindFirstChild("Meditate") then
                             task.spawn(function()
@@ -2757,8 +3174,9 @@ task.spawn(function()
                     clearZonePlatform()
                     if char and hum and hum.Health > 0 then
                         if desiredZone == "FS" then
+                            local fsTool = (bestFistTier >= 1) and "Fist Training2" or "Fist Training"
                             task.spawn(function()
-                                if zoneGeneration == myGen then equipToolByName("Fist Training", true) end
+                                if zoneGeneration == myGen then equipToolByName(fsTool, true) end
                             end)
                         elseif desiredZone == "BT" then
                             task.spawn(function()
@@ -2783,17 +3201,31 @@ task.spawn(function()
                 task.spawn(applyMeditation, true)
             end
 
+            -- Side quest status summary
+            local qd = data.QuestData
+            local exM1 = qd and qd.ExtraQuest and qd.ExtraQuest.M1 or 0
+            local grNo = qd and qd.GrimQuest and qd.GrimQuest.No or 0
+            local fwQ = qd and qd.SpecialQuest and qd.SpecialQuest.FrostWraithQuest
+            local chainTxt = GH.hasOwnedTool("BTWeight") and ("T" .. tostring(bestBTChain)) or "Locked"
+            local dumbTxt = GH.hasOwnedTool("Fist Training2") and ("T" .. tostring(bestFistTier)) or "Locked"
+
             -- Update UI readouts
             TrainStatsBox.Text = string.format(
-                "MS: %s (+%s/s)   |   JF: %s (+%s/s)\nWeight: Tier %d / %d   |   Next Tier: %s\nActive Meditate: %s\n%s",
+                "MS: %s (+%s/s)   |   JF: %s (+%s/s)\nLeg Weight: Tier %d / %d  |  Next: %s\nBT Chain: %s  |  Dumbbell: %s  |  Meditate: %s\n%s",
                 fmtNum(ms), fmtNum(msRate),
                 fmtNum(jf), fmtNum(jfRate),
                 data.EquippedWeight or 0, targetTier,
                 nextWeightETA,
+                chainTxt, dumbTxt,
                 (autoMed or mqMed) and "ON" or "OFF",
                 mqSummaryLine
             )
-            ZoneStatusLbl.Text = zoneStatus .. "\n" .. mqStatus
+            local sideLine = string.format("Extra Kills: %d  |  Grim: #%d%s",
+                exM1,
+                grNo,
+                fwQ and ("  |  FrostWraith: #" .. tostring(fwQ.No or 0) .. (fwQ.Done and " [Done]" or "")) or ""
+            )
+            ZoneStatusLbl.Text = zoneStatus .. "\n" .. mqStatus .. "\n" .. sideLine
             SideFooter.Text = mqNo and ("MQ #" .. tostring(mqNo) .. (desiredZone and (" | " .. desiredZone) or "")) or "SPTS Utility"
 
             btRow.Text     = string.format("Body Toughness:  %s   (+%s/s)", fmtNum(bt), fmtNum(btRate))
@@ -2835,8 +3267,10 @@ task.spawn(function()
             end
 
             ticks += 1
-            if autoBestWeight and ticks % 2 == 1 then
-                equipBestWeight()
+            if ticks % 2 == 1 then
+                if autoBestWeight then equipBestWeight() end
+                if autoBestBTWeight then GH.equipBestBTWeight(data) end
+                if autoBestFistWeight then GH.equipBestFistWeight(data) end
             end
             if autoQuestClaim and ticks % 3 == 0 then
                 claimCompletedQuests(data)
@@ -3364,8 +3798,13 @@ refreshESP = function()
         end
 
         local showChams = espChams and (idx <= 24)
-        e.hl.Adornee = showChams and e.char or nil
-        e.hl.Enabled = showChams
+        if e.lastShowChams ~= showChams then
+            e.lastShowChams = showChams
+            e.hl.Adornee = showChams and e.char or nil
+            e.hl.Enabled = showChams
+        elseif showChams and e.hl.Adornee ~= e.char then
+            e.hl.Adornee = e.char
+        end
     end
 end
 
@@ -3477,7 +3916,9 @@ local function applyFullbrightProps()
     fbIgnore = true
     Lighting.Brightness = 2.2
     Lighting.ClockTime = 14
-    Lighting.FogEnd = 100000
+    if not noFogBlur and not extState.lowRender then
+        Lighting.FogEnd = 100000
+    end
     Lighting.GlobalShadows = false
     Lighting.Ambient = Color3.fromRGB(165, 165, 165)
     Lighting.OutdoorAmbient = Color3.fromRGB(165, 165, 165)
@@ -3487,15 +3928,15 @@ local function applyFullbrightProps()
 end
 
 setFullbright = function(val)
+    if val and extState.eyeDarkMode then
+        if cfgApi.toggles.eyeDarkMode then
+            cfgApi.toggles.eyeDarkMode.setAndApply(false)
+        elseif extState.fn.setEyeDarkMode then
+            extState.fn.setEyeDarkMode(false)
+        end
+    end
     fullbright = val
     if val then
-        if extState.eyeDarkMode then
-            if cfgApi.toggles.eyeDarkMode then
-                cfgApi.toggles.eyeDarkMode.setAndApply(false)
-            elseif extState.fn.setEyeDarkMode then
-                extState.fn.setEyeDarkMode(false)
-            end
-        end
         if not origLighting then
             origLighting = {
                 Brightness = Lighting.Brightness,
@@ -3534,6 +3975,7 @@ setFullbright = function(val)
             fbIgnore = false
             origLighting = nil
         end
+        if cfgApi.reapplyLighting then cfgApi.reapplyLighting() end
     end
 end
 
@@ -3618,6 +4060,7 @@ setNoFogBlur = function(val)
         end
         nfIgnore = false
         nfSaved = nil
+        if cfgApi.reapplyLighting then cfgApi.reapplyLighting() end
     end
 end
 
@@ -3669,27 +4112,75 @@ setCtrlClickTP = function(val)
 end
 
 local noclipConn = nil
+local noclipAddConn = nil
+local noclipRemConn = nil
+local noclipCharConn = nil
+local noclipTrackedChar = nil
+local noclipParts = {}
 local noclipOrigCollide = {}
+
+local function clearNoclipCharHooks()
+    if noclipAddConn then noclipAddConn:Disconnect(); noclipAddConn = nil end
+    if noclipRemConn then noclipRemConn:Disconnect(); noclipRemConn = nil end
+    table.clear(noclipParts)
+    noclipTrackedChar = nil
+end
+
+local function bindNoclipChar(char)
+    clearNoclipCharHooks()
+    if not char then return end
+    noclipTrackedChar = char
+    for _, d in ipairs(char:GetDescendants()) do
+        if d:IsA("BasePart") then
+            table.insert(noclipParts, d)
+            if noclipOrigCollide[d] == nil then
+                noclipOrigCollide[d] = d.CanCollide
+            end
+        end
+    end
+    noclipAddConn = char.DescendantAdded:Connect(function(d)
+        if noclip and d:IsA("BasePart") then
+            table.insert(noclipParts, d)
+            if noclipOrigCollide[d] == nil then
+                noclipOrigCollide[d] = d.CanCollide
+            end
+        end
+    end)
+    noclipRemConn = char.DescendantRemoving:Connect(function(d)
+        if d:IsA("BasePart") then
+            local idx = table.find(noclipParts, d)
+            if idx then table.remove(noclipParts, idx) end
+            noclipOrigCollide[d] = nil
+        end
+    end)
+end
+
 setNoclip = function(val)
     noclip = val
     if noclipConn then noclipConn:Disconnect(); noclipConn = nil end
+    if noclipCharConn then noclipCharConn:Disconnect(); noclipCharConn = nil end
     if val then
+        if LocalPlayer.Character then
+            bindNoclipChar(LocalPlayer.Character)
+        end
+        noclipCharConn = LocalPlayer.CharacterAdded:Connect(function(char)
+            if noclip then bindNoclipChar(char) end
+        end)
         noclipConn = RunService.Stepped:Connect(function()
             if not noclip then return end
             local char = LocalPlayer.Character
             if not char then return end
-            for _, d in ipairs(char:GetDescendants()) do
-                if d:IsA("BasePart") then
-                    if noclipOrigCollide[d] == nil then
-                        noclipOrigCollide[d] = d.CanCollide
-                    end
-                    if d.CanCollide then
-                        d.CanCollide = false
-                    end
+            if char ~= noclipTrackedChar then
+                bindNoclipChar(char)
+            end
+            for _, d in ipairs(noclipParts) do
+                if d.Parent and d.CanCollide then
+                    d.CanCollide = false
                 end
             end
         end)
     else
+        clearNoclipCharHooks()
         for part, orig in pairs(noclipOrigCollide) do
             if part.Parent then
                 pcall(function() part.CanCollide = orig end)
@@ -4011,11 +4502,11 @@ local function initExtendedModules()
     -- === 2. CONFIG SAVE / LOAD / RESET ===
     local toggleKeys = {
         "autoTP", "autoFly", "autoRespawn", "tpBackOnRespawn", "antiIdle",
-        "autoMS", "autoJF", "autoMed", "autoBestWeight",
+        "autoMS", "autoJF", "autoMed", "autoBestWeight", "autoBestBTWeight", "autoBestFistWeight", "autoConcealAura",
         "autoMainQuest", "autoQuestClaim", "smartBTFarm",
-        "autoHitNPC", "tpToNPC",
+        "autoHitNPC", "tpToNPC", "useExtraSkills",
         "revealInvis", "playerESP", "espChams", "fullbright", "eyeDarkMode", "noFogBlur", "lowRender", "hideClutter", "unlockZoom", "ctrlClickTP", "noclip",
-        "safeEscapeEnabled", "proxGuardEnabled",
+        "safeEscapeEnabled", "proxGuardEnabled", "autoExecOnHop",
     }
 
     local function collectConfig()
@@ -4035,11 +4526,15 @@ local function initExtendedModules()
                 autoJF = autoJF,
                 autoMed = autoMed,
                 autoBestWeight = autoBestWeight,
+                autoBestBTWeight = autoBestBTWeight,
+                autoBestFistWeight = autoBestFistWeight,
+                autoConcealAura = autoConcealAura,
                 autoMainQuest = autoMainQuest,
                 autoQuestClaim = autoQuestClaim,
                 smartBTFarm = smartBTFarm,
                 autoHitNPC = autoHitNPC,
                 tpToNPC = tpToNPC,
+                useExtraSkills = useExtraSkills,
                 revealInvis = revealInvis,
                 playerESP = playerESP,
                 espChams = espChams,
@@ -4053,11 +4548,13 @@ local function initExtendedModules()
                 noclip = noclip,
                 safeEscapeEnabled = extState.safeEscapeEnabled,
                 proxGuardEnabled = extState.proxGuardEnabled,
+                autoExecOnHop = extState.autoExecOnHop,
             },
             activeZoneStat = activeZoneStat,
             smartBTZoneIdx = smartBTZoneIdx,
             smartEscapePct = smartEscapePct,
             smartFarmMobIdx = smartFarmMobIdx,
+            combatTargetIdx = combatTargetIdx,
             npcMaxRange = (npcMaxRange == math.huge) and "inf" or npcMaxRange,
             espRangeIdx = espRangeIdx,
             selectedStatIdx = selectedStatIdx,
@@ -4069,6 +4566,7 @@ local function initExtendedModules()
             proxFilterIdx = extState.proxFilterIdx,
             proxActionIdx = extState.proxActionIdx,
             hopMaxIdx = extState.hopMaxIdx,
+            hopSourceIdx = extState.hopSourceIdx,
         }
     end
 
@@ -4099,6 +4597,10 @@ local function initExtendedModules()
         if type(data.smartFarmMobIdx) == "number" and smartFarmMobs[data.smartFarmMobIdx] then
             smartFarmMobIdx = data.smartFarmMobIdx
             if cfgApi.btns.SmartMobBtn then cfgApi.btns.SmartMobBtn.Text = smartFarmMobs[smartFarmMobIdx].label end
+        end
+        if type(data.combatTargetIdx) == "number" and combatTargetOptions[data.combatTargetIdx] then
+            combatTargetIdx = data.combatTargetIdx
+            if cfgApi.btns.CombatMobBtn then cfgApi.btns.CombatMobBtn.Text = combatTargetOptions[combatTargetIdx].label end
         end
         if data.npcMaxRange ~= nil and cfgApi.setRange then
             local r = (data.npcMaxRange == "inf") and math.huge or tonumber(data.npcMaxRange)
@@ -4144,6 +4646,10 @@ local function initExtendedModules()
             extState.hopMaxIdx = data.hopMaxIdx
             if cfgApi.btns.HopMaxBtn then cfgApi.btns.HopMaxBtn.Text = extState.hopMaxOptions[extState.hopMaxIdx].label end
         end
+        if type(data.hopSourceIdx) == "number" and extState.hopSourceOptions[data.hopSourceIdx] then
+            extState.hopSourceIdx = data.hopSourceIdx
+            if cfgApi.btns.HopSourceBtn then cfgApi.btns.HopSourceBtn.Text = extState.hopSourceOptions[extState.hopSourceIdx].label end
+        end
 
         if type(data.toggles) == "table" then
             for _, key in ipairs(toggleKeys) do
@@ -4175,6 +4681,8 @@ local function initExtendedModules()
         pcall(writefile, META_PATH, HttpService:JSONEncode({
             activeProfile = extState.activeProfile,
             autoLoadConfig = extState.autoLoadConfig,
+            autoExecOnHop = extState.autoExecOnHop,
+            hopSourceIdx = extState.hopSourceIdx,
         }))
     end
     extState.fn.saveMeta = saveMeta
@@ -4288,6 +4796,14 @@ local function initExtendedModules()
                     extState.activeProfile = sanitizeName(meta.activeProfile)
                     if cfgApi.btns.ProfileBtn then cfgApi.btns.ProfileBtn.Text = extState.activeProfile end
                 end
+                if type(meta.hopSourceIdx) == "number" and extState.hopSourceOptions[meta.hopSourceIdx] then
+                    extState.hopSourceIdx = meta.hopSourceIdx
+                    if cfgApi.btns.HopSourceBtn then cfgApi.btns.HopSourceBtn.Text = extState.hopSourceOptions[extState.hopSourceIdx].label end
+                end
+                if meta.autoExecOnHop == true then
+                    extState.autoExecOnHop = true
+                    if cfgApi.toggles.autoExecOnHop then cfgApi.toggles.autoExecOnHop.set(true) end
+                end
                 if meta.autoLoadConfig == true then
                     extState.autoLoadConfig = true
                     if cfgApi.btns.autoLoadToggle then cfgApi.btns.autoLoadToggle.set(true) end
@@ -4304,6 +4820,23 @@ local function initExtendedModules()
     local hopBusy = false
     local hopAttempts = 0
     local pendingTargetMax = nil
+    local qotQueuedThisSession = false
+
+    extState.fn.setAutoExecOnHop = function(v)
+        extState.autoExecOnHop = v
+        saveMeta()
+    end
+
+    local function queueScriptOnTeleport()
+        if not extState.autoExecOnHop or qotQueuedThisSession then return end
+        local qot = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
+        if type(qot) ~= "function" then return end
+        local srcOpt = extState.hopSourceOptions[extState.hopSourceIdx] or extState.hopSourceOptions[1]
+        local payload = string.format('loadstring(game:HttpGet("%s"))()', srcOpt.url)
+        if pcall(qot, payload) then
+            qotQueuedThisSession = true
+        end
+    end
 
     local function setSrvStatus(msg, col)
         local lbl = cfgApi.btns.SrvStatusLbl
@@ -4417,6 +4950,7 @@ local function initExtendedModules()
         setSrvStatus(string.format("Found %d/%d (%s...) [%d options] — Switching!",
             chosen.playing, chosen.maxPlayers or 30, string.sub(chosen.id, 1, 8), #pool), THEME.SuccessText)
         failedServers[chosen.id] = true -- avoid re-picking same server if init fails
+        queueScriptOnTeleport()
 
         local okTp, errTp = pcall(function()
             TeleportService:TeleportToPlaceInstance(game.PlaceId, chosen.id, LocalPlayer)
@@ -4437,6 +4971,7 @@ local function initExtendedModules()
 
     extState.fn.rejoinServer = function()
         setSrvStatus("Rejoining current server (" .. string.sub(game.JobId, 1, 8) .. ")...", THEME.AccentBright)
+        queueScriptOnTeleport()
         local ok = pcall(function()
             TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
         end)
@@ -4806,9 +5341,9 @@ local function initExtendedModules()
             table.insert(lowConns, Lighting.Changed:Connect(function()
                 if extState.lowRender and not lrGuard then
                     lrGuard = true
-                    Lighting.GlobalShadows = false
-                    Lighting.FogStart = 100000
-                    Lighting.FogEnd = 1000000
+                    if Lighting.GlobalShadows then Lighting.GlobalShadows = false end
+                    if Lighting.FogStart ~= 100000 then Lighting.FogStart = 100000 end
+                    if Lighting.FogEnd ~= 1000000 then Lighting.FogEnd = 1000000 end
                     lrGuard = false
                 end
             end))
@@ -4891,9 +5426,7 @@ local function initExtendedModules()
                 if inst.Parent then pcall(function() inst.Enabled = en end) end
             end
             lowSnap = nil
-            if fullbright then setFullbright(true) end
-            if extState.eyeDarkMode and extState.fn.setEyeDarkMode then extState.fn.setEyeDarkMode(true) end
-            if noFogBlur then setNoFogBlur(true) end
+            if cfgApi.reapplyLighting then cfgApi.reapplyLighting() end
         end
     end
 
@@ -4914,15 +5447,30 @@ local function initExtendedModules()
         Lighting.ColorShift_Top = Color3.fromRGB(36, 38, 48)
         Lighting.ColorShift_Bottom = Color3.fromRGB(14, 14, 20)
         for _, ch in ipairs(Lighting:GetChildren()) do
-            if ch:IsA("BloomEffect") or ch:IsA("SunRaysEffect") then
+            if (ch:IsA("BloomEffect") or ch:IsA("SunRaysEffect")) and ch.Enabled then
                 ch.Enabled = false
             end
         end
         eyeIgnore = false
     end
 
+    cfgApi.reapplyLighting = function()
+        if fullbright then
+            applyFullbrightProps()
+        end
+        if extState.eyeDarkMode then
+            applyEyeCareProps()
+            if eyeCC and eyeCC.Parent then eyeCC.Enabled = true end
+        end
+        if noFogBlur then
+            applyClearAtmosphere()
+        end
+        if extState.lowRender then
+            applyLowLighting()
+        end
+    end
+
     extState.fn.setEyeDarkMode = function(val)
-        extState.eyeDarkMode = val
         for _, c in ipairs(eyeConns) do pcall(function() c:Disconnect() end) end
         table.clear(eyeConns)
 
@@ -4934,6 +5482,7 @@ local function initExtendedModules()
                     setFullbright(false)
                 end
             end
+            extState.eyeDarkMode = true
             if not eyeSnap then
                 eyeSnap = {
                     ClockTime = Lighting.ClockTime,
@@ -4983,6 +5532,7 @@ local function initExtendedModules()
                 end
             end
         else
+            extState.eyeDarkMode = false
             if eyeCC then
                 pcall(function() eyeCC:Destroy() end)
                 eyeCC = nil
@@ -5003,6 +5553,7 @@ local function initExtendedModules()
                 eyeIgnore = false
                 eyeSnap = nil
             end
+            if cfgApi.reapplyLighting then cfgApi.reapplyLighting() end
         end
     end
 
