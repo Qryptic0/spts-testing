@@ -113,6 +113,8 @@ local extState = {
     proxFilterIdx = 1,
     proxActionIdx = 1,
     hopMaxIdx = 1,
+    lowRender = false,
+    hideClutter = false,
     activeProfile = "default",
     autoLoadConfig = false,
     safePctOptions = {
@@ -1421,6 +1423,12 @@ end, "fullbright")
 createToggle(miscGroup, "Clear Fog & Blur", "Removes atmospheric haze, fog, blur & depth effects.", noFogBlur, function(v)
     setNoFogBlur(v)
 end, "noFogBlur")
+createToggle(miscGroup, "Low Render Mode", "Quality 1, SmoothPlastic boxes; strips shadows, particles, lights & textures.", extState.lowRender, function(v)
+    if extState.fn.setLowRender then extState.fn.setLowRender(v) else extState.lowRender = v end
+end, "lowRender")
+createToggle(miscGroup, "Hide Map Clutter", "Parks decorative trees, lanterns & roof props out of Workspace.", extState.hideClutter, function(v)
+    if extState.fn.setHideClutter then extState.fn.setHideClutter(v) else extState.hideClutter = v end
+end, "hideClutter")
 createToggle(miscGroup, "Unlock Max Zoom", "Extends camera zoom distance to 1500 studs across the map.", unlockZoom, function(v)
     setUnlockZoom(v)
 end, "unlockZoom")
@@ -3740,6 +3748,8 @@ cleanupUtility = function()
     setEspChams(false)
     setFullbright(false)
     setNoFogBlur(false)
+    if extState.fn.setLowRender then extState.fn.setLowRender(false) end
+    if extState.fn.setHideClutter then extState.fn.setHideClutter(false) end
     setUnlockZoom(false)
     setCtrlClickTP(false)
     setNoclip(false)
@@ -3992,7 +4002,7 @@ local function initExtendedModules()
         "autoMS", "autoJF", "autoMed", "autoBestWeight",
         "autoMainQuest", "autoQuestClaim", "smartBTFarm",
         "autoHitNPC", "tpToNPC",
-        "revealInvis", "playerESP", "espChams", "fullbright", "noFogBlur", "unlockZoom", "ctrlClickTP", "noclip",
+        "revealInvis", "playerESP", "espChams", "fullbright", "noFogBlur", "lowRender", "hideClutter", "unlockZoom", "ctrlClickTP", "noclip",
         "safeEscapeEnabled", "proxGuardEnabled",
     }
 
@@ -4023,6 +4033,8 @@ local function initExtendedModules()
                 espChams = espChams,
                 fullbright = fullbright,
                 noFogBlur = noFogBlur,
+                lowRender = extState.lowRender,
+                hideClutter = extState.hideClutter,
                 unlockZoom = unlockZoom,
                 ctrlClickTP = ctrlClickTP,
                 noclip = noclip,
@@ -4631,5 +4643,269 @@ local function initExtendedModules()
             end
         end
     end)
+
+    -- === 5. LOW RENDER MODE (POTATO) & HIDE MAP CLUTTER ===
+    local lowRenderGen = 0
+    local lowConns = {}
+    local lowSnap = nil
+    local clutterParked = {}
+
+    local function isMapOrEffectObj(d)
+        local map = workspace:FindFirstChild("Map")
+        local eff = workspace:FindFirstChild("Effects")
+        if map and d:IsDescendantOf(map) then return true end
+        if eff and d:IsDescendantOf(eff) then return true end
+        return false
+    end
+
+    local function simplifyWorldInst(d, inMapOrEff)
+        if not d or not d.Parent then return end
+        if d:IsA("BasePart") then
+            if d.Material ~= Enum.Material.SmoothPlastic then
+                d.Material = Enum.Material.SmoothPlastic
+            end
+            if d.CastShadow then d.CastShadow = false end
+            if d.Reflectance ~= 0 then d.Reflectance = 0 end
+            if d:IsA("MeshPart") then
+                pcall(function() d.RenderFidelity = Enum.RenderFidelity.Performance end)
+                if inMapOrEff and d.TextureID ~= "" and lowSnap then
+                    if lowSnap.meshTex[d] == nil then lowSnap.meshTex[d] = d.TextureID end
+                    d.TextureID = ""
+                end
+            end
+        elseif d:IsA("SpecialMesh") then
+            if inMapOrEff and d.TextureId ~= "" and lowSnap then
+                if lowSnap.smTex[d] == nil then lowSnap.smTex[d] = d.TextureId end
+                d.TextureId = ""
+            end
+        elseif d:IsA("SurfaceAppearance") then
+            if inMapOrEff and lowSnap then
+                if not lowSnap.sa[d] then lowSnap.sa[d] = d.Parent end
+                d.Parent = nil
+            end
+        elseif d:IsA("Texture") or d:IsA("Decal") then
+            if inMapOrEff and d.Transparency < 1 and lowSnap then
+                if lowSnap.decals[d] == nil then lowSnap.decals[d] = d.Transparency end
+                d.Transparency = 1
+            end
+        elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam") or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Sparkles") then
+            if d.Enabled and lowSnap then
+                if lowSnap.enabled[d] == nil then lowSnap.enabled[d] = true end
+                d.Enabled = false
+            elseif d.Enabled then
+                d.Enabled = false
+            end
+        elseif d:IsA("Explosion") then
+            pcall(function() d.Visible = false end)
+        elseif d:IsA("Light") then
+            if d.Enabled and lowSnap then
+                if lowSnap.enabled[d] == nil then lowSnap.enabled[d] = true end
+                d.Enabled = false
+            elseif d.Enabled then
+                d.Enabled = false
+            end
+        end
+    end
+
+    local function applyLowLighting()
+        Lighting.GlobalShadows = false
+        Lighting.ShadowSoftness = 0
+        Lighting.EnvironmentDiffuseScale = 0
+        Lighting.EnvironmentSpecularScale = 0
+        Lighting.FogStart = 100000
+        Lighting.FogEnd = 1000000
+        for _, ch in ipairs(Lighting:GetChildren()) do
+            if ch:IsA("Atmosphere") then
+                ch.Density = 0
+                ch.Haze = 0
+                ch.Glare = 0
+            elseif ch:IsA("BloomEffect") or ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect")
+                or ch:IsA("SunRaysEffect") or ch:IsA("ColorGradingEffect") or ch:IsA("ColorCorrectionEffect") then
+                ch.Enabled = false
+            end
+        end
+    end
+
+    extState.fn.setLowRender = function(val)
+        extState.lowRender = val
+        lowRenderGen += 1
+        local myGen = lowRenderGen
+        for _, c in ipairs(lowConns) do pcall(function() c:Disconnect() end) end
+        table.clear(lowConns)
+
+        if val then
+            local okRQ, curRQ = pcall(function() return settings().Rendering.QualityLevel end)
+            local sky = Lighting:FindFirstChildOfClass("Sky")
+            local ter = workspace:FindFirstChildOfClass("Terrain")
+            local okDec, curDec = pcall(function() return ter and ter.Decoration end)
+
+            lowSnap = {
+                ql = okRQ and curRQ or nil,
+                sky = sky,
+                lighting = {
+                    GlobalShadows = Lighting.GlobalShadows,
+                    ShadowSoftness = Lighting.ShadowSoftness,
+                    EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
+                    EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
+                    FogStart = Lighting.FogStart,
+                    FogEnd = Lighting.FogEnd,
+                },
+                fx = {},
+                atmo = {},
+                terrain = ter and {
+                    WaterWaveSize = ter.WaterWaveSize,
+                    WaterWaveSpeed = ter.WaterWaveSpeed,
+                    WaterReflectance = ter.WaterReflectance,
+                    WaterTransparency = ter.WaterTransparency,
+                    Decoration = okDec and curDec or nil,
+                } or nil,
+                meshTex = {},
+                smTex = {},
+                sa = {},
+                decals = {},
+                enabled = {},
+            }
+
+            for _, ch in ipairs(Lighting:GetChildren()) do
+                if ch:IsA("Atmosphere") then
+                    lowSnap.atmo[ch] = { Density = ch.Density, Haze = ch.Haze, Glare = ch.Glare }
+                elseif ch:IsA("BloomEffect") or ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect")
+                    or ch:IsA("SunRaysEffect") or ch:IsA("ColorGradingEffect") or ch:IsA("ColorCorrectionEffect") then
+                    lowSnap.fx[ch] = ch.Enabled
+                end
+            end
+
+            pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+            if sky then sky.Parent = nil end
+            applyLowLighting()
+
+            if ter then
+                ter.WaterWaveSize = 0
+                ter.WaterWaveSpeed = 0
+                ter.WaterReflectance = 0
+                ter.WaterTransparency = 1
+                pcall(function() ter.Decoration = false end)
+            end
+
+            local lrGuard = false
+            table.insert(lowConns, Lighting.Changed:Connect(function()
+                if extState.lowRender and not lrGuard then
+                    lrGuard = true
+                    Lighting.GlobalShadows = false
+                    Lighting.FogStart = 100000
+                    Lighting.FogEnd = 1000000
+                    lrGuard = false
+                end
+            end))
+            for _, ch in ipairs(Lighting:GetChildren()) do
+                if ch:IsA("Atmosphere") then
+                    table.insert(lowConns, ch.Changed:Connect(function()
+                        if extState.lowRender and not lrGuard then
+                            lrGuard = true
+                            ch.Density = 0; ch.Haze = 0; ch.Glare = 0
+                            lrGuard = false
+                        end
+                    end))
+                elseif ch:IsA("BloomEffect") or ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect")
+                    or ch:IsA("SunRaysEffect") or ch:IsA("ColorGradingEffect") or ch:IsA("ColorCorrectionEffect") then
+                    table.insert(lowConns, ch:GetPropertyChangedSignal("Enabled"):Connect(function()
+                        if extState.lowRender and ch.Enabled then
+                            ch.Enabled = false
+                        end
+                    end))
+                end
+            end
+
+            table.insert(lowConns, workspace.DescendantAdded:Connect(function(d)
+                if extState.lowRender then
+                    simplifyWorldInst(d, isMapOrEffectObj(d))
+                end
+            end))
+
+            local map = workspace:FindFirstChild("Map")
+            local eff = workspace:FindFirstChild("Effects")
+            task.spawn(function()
+                local desc = workspace:GetDescendants()
+                for i, d in ipairs(desc) do
+                    if lowRenderGen ~= myGen or not extState.lowRender or not ScreenGui.Parent then return end
+                    local inME = (map and d:IsDescendantOf(map)) or (eff and d:IsDescendantOf(eff)) or false
+                    simplifyWorldInst(d, inME)
+                    if i % 550 == 0 then
+                        task.wait()
+                    end
+                end
+            end)
+        elseif lowSnap then
+            if lowSnap.ql then
+                pcall(function() settings().Rendering.QualityLevel = lowSnap.ql end)
+            end
+            if lowSnap.sky then
+                pcall(function() lowSnap.sky.Parent = Lighting end)
+            end
+            for k, v in pairs(lowSnap.lighting) do
+                pcall(function() Lighting[k] = v end)
+            end
+            for ch, en in pairs(lowSnap.fx) do
+                if ch.Parent then pcall(function() ch.Enabled = en end) end
+            end
+            for ch, props in pairs(lowSnap.atmo) do
+                if ch.Parent then
+                    for k, v in pairs(props) do pcall(function() ch[k] = v end) end
+                end
+            end
+            local ter = workspace:FindFirstChildOfClass("Terrain")
+            if ter and lowSnap.terrain then
+                for k, v in pairs(lowSnap.terrain) do
+                    pcall(function() ter[k] = v end)
+                end
+            end
+            for inst, par in pairs(lowSnap.sa) do
+                if par and par.Parent then pcall(function() inst.Parent = par end) end
+            end
+            for inst, tid in pairs(lowSnap.meshTex) do
+                if inst.Parent then pcall(function() inst.TextureID = tid end) end
+            end
+            for inst, tid in pairs(lowSnap.smTex) do
+                if inst.Parent then pcall(function() inst.TextureId = tid end) end
+            end
+            for inst, tr in pairs(lowSnap.decals) do
+                if inst.Parent then pcall(function() inst.Transparency = tr end) end
+            end
+            for inst, en in pairs(lowSnap.enabled) do
+                if inst.Parent then pcall(function() inst.Enabled = en end) end
+            end
+            lowSnap = nil
+            if fullbright then setFullbright(true) end
+            if noFogBlur then setNoFogBlur(true) end
+        end
+    end
+
+    extState.fn.setHideClutter = function(val)
+        extState.hideClutter = val
+        if val then
+            local map = workspace:FindFirstChild("Map")
+            if not map then return end
+            local deco = map:FindFirstChild("Decorations")
+            local mprops = map:FindFirstChild("Modern_Props")
+            local targets = {
+                deco and deco:FindFirstChild("NewTree"),
+                mprops and mprops:FindFirstChild("BridgeLanterns"),
+                mprops and mprops:FindFirstChild("RoofUnits"),
+            }
+            for _, t in ipairs(targets) do
+                if t and t.Parent and not clutterParked[t] then
+                    clutterParked[t] = t.Parent
+                    t.Parent = nil
+                end
+            end
+        else
+            for inst, par in pairs(clutterParked) do
+                if par and par.Parent then
+                    pcall(function() inst.Parent = par end)
+                end
+            end
+            table.clear(clutterParked)
+        end
+    end
 end
 initExtendedModules()
