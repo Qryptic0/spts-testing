@@ -115,6 +115,7 @@ local extState = {
     hopMaxIdx = 1,
     lowRender = false,
     hideClutter = false,
+    eyeDarkMode = false,
     activeProfile = "default",
     autoLoadConfig = false,
     safePctOptions = {
@@ -1420,6 +1421,9 @@ local MapTpBtn = createPillBtn(mapLocRow, UDim2.new(0, 46, 0, 30), UDim2.new(1, 
 createToggle(miscGroup, "Fullbright", "Keeps dark caves and night lighting bright.", fullbright, function(v)
     setFullbright(v)
 end, "fullbright")
+createToggle(miscGroup, "Dark Mode (Eye Saver)", "Dim night ambiance, warm tint & zero bloom/glare.", extState.eyeDarkMode, function(v)
+    if extState.fn.setEyeDarkMode then extState.fn.setEyeDarkMode(v) else extState.eyeDarkMode = v end
+end, "eyeDarkMode")
 createToggle(miscGroup, "Clear Fog & Blur", "Removes atmospheric haze, fog, blur & depth effects.", noFogBlur, function(v)
     setNoFogBlur(v)
 end, "noFogBlur")
@@ -3485,6 +3489,13 @@ end
 setFullbright = function(val)
     fullbright = val
     if val then
+        if extState.eyeDarkMode then
+            if cfgApi.toggles.eyeDarkMode then
+                cfgApi.toggles.eyeDarkMode.setAndApply(false)
+            elseif extState.fn.setEyeDarkMode then
+                extState.fn.setEyeDarkMode(false)
+            end
+        end
         if not origLighting then
             origLighting = {
                 Brightness = Lighting.Brightness,
@@ -3747,6 +3758,7 @@ cleanupUtility = function()
     setPlayerESP(false)
     setEspChams(false)
     setFullbright(false)
+    if extState.fn.setEyeDarkMode then extState.fn.setEyeDarkMode(false) end
     setNoFogBlur(false)
     if extState.fn.setLowRender then extState.fn.setLowRender(false) end
     if extState.fn.setHideClutter then extState.fn.setHideClutter(false) end
@@ -4002,7 +4014,7 @@ local function initExtendedModules()
         "autoMS", "autoJF", "autoMed", "autoBestWeight",
         "autoMainQuest", "autoQuestClaim", "smartBTFarm",
         "autoHitNPC", "tpToNPC",
-        "revealInvis", "playerESP", "espChams", "fullbright", "noFogBlur", "lowRender", "hideClutter", "unlockZoom", "ctrlClickTP", "noclip",
+        "revealInvis", "playerESP", "espChams", "fullbright", "eyeDarkMode", "noFogBlur", "lowRender", "hideClutter", "unlockZoom", "ctrlClickTP", "noclip",
         "safeEscapeEnabled", "proxGuardEnabled",
     }
 
@@ -4032,6 +4044,7 @@ local function initExtendedModules()
                 playerESP = playerESP,
                 espChams = espChams,
                 fullbright = fullbright,
+                eyeDarkMode = extState.eyeDarkMode,
                 noFogBlur = noFogBlur,
                 lowRender = extState.lowRender,
                 hideClutter = extState.hideClutter,
@@ -4719,8 +4732,9 @@ local function initExtendedModules()
                 ch.Density = 0
                 ch.Haze = 0
                 ch.Glare = 0
-            elseif ch:IsA("BloomEffect") or ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect")
-                or ch:IsA("SunRaysEffect") or ch:IsA("ColorGradingEffect") or ch:IsA("ColorCorrectionEffect") then
+            elseif (ch:IsA("BloomEffect") or ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect")
+                or ch:IsA("SunRaysEffect") or ch:IsA("ColorGradingEffect") or ch:IsA("ColorCorrectionEffect"))
+                and ch.Name ~= "SPTS_EyeCareDark" then
                 ch.Enabled = false
             end
         end
@@ -4769,8 +4783,9 @@ local function initExtendedModules()
             for _, ch in ipairs(Lighting:GetChildren()) do
                 if ch:IsA("Atmosphere") then
                     lowSnap.atmo[ch] = { Density = ch.Density, Haze = ch.Haze, Glare = ch.Glare }
-                elseif ch:IsA("BloomEffect") or ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect")
-                    or ch:IsA("SunRaysEffect") or ch:IsA("ColorGradingEffect") or ch:IsA("ColorCorrectionEffect") then
+                elseif (ch:IsA("BloomEffect") or ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect")
+                    or ch:IsA("SunRaysEffect") or ch:IsA("ColorGradingEffect") or ch:IsA("ColorCorrectionEffect"))
+                    and ch.Name ~= "SPTS_EyeCareDark" then
                     lowSnap.fx[ch] = ch.Enabled
                 end
             end
@@ -4806,8 +4821,9 @@ local function initExtendedModules()
                             lrGuard = false
                         end
                     end))
-                elseif ch:IsA("BloomEffect") or ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect")
-                    or ch:IsA("SunRaysEffect") or ch:IsA("ColorGradingEffect") or ch:IsA("ColorCorrectionEffect") then
+                elseif (ch:IsA("BloomEffect") or ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect")
+                    or ch:IsA("SunRaysEffect") or ch:IsA("ColorGradingEffect") or ch:IsA("ColorCorrectionEffect"))
+                    and ch.Name ~= "SPTS_EyeCareDark" then
                     table.insert(lowConns, ch:GetPropertyChangedSignal("Enabled"):Connect(function()
                         if extState.lowRender and ch.Enabled then
                             ch.Enabled = false
@@ -4876,7 +4892,117 @@ local function initExtendedModules()
             end
             lowSnap = nil
             if fullbright then setFullbright(true) end
+            if extState.eyeDarkMode and extState.fn.setEyeDarkMode then extState.fn.setEyeDarkMode(true) end
             if noFogBlur then setNoFogBlur(true) end
+        end
+    end
+
+    -- === 6. EYE-FRIENDLY DARK MODE ===
+    local eyeSnap = nil
+    local eyeConns = {}
+    local eyeIgnore = false
+    local eyeCC = nil
+
+    local function applyEyeCareProps()
+        eyeIgnore = true
+        Lighting.ClockTime = 0
+        Lighting.Brightness = 0.6
+        Lighting.GlobalShadows = false
+        Lighting.ExposureCompensation = -0.35
+        Lighting.Ambient = Color3.fromRGB(58, 60, 70)
+        Lighting.OutdoorAmbient = Color3.fromRGB(68, 70, 82)
+        Lighting.ColorShift_Top = Color3.fromRGB(36, 38, 48)
+        Lighting.ColorShift_Bottom = Color3.fromRGB(14, 14, 20)
+        for _, ch in ipairs(Lighting:GetChildren()) do
+            if ch:IsA("BloomEffect") or ch:IsA("SunRaysEffect") then
+                ch.Enabled = false
+            end
+        end
+        eyeIgnore = false
+    end
+
+    extState.fn.setEyeDarkMode = function(val)
+        extState.eyeDarkMode = val
+        for _, c in ipairs(eyeConns) do pcall(function() c:Disconnect() end) end
+        table.clear(eyeConns)
+
+        if val then
+            if fullbright then
+                if cfgApi.toggles.fullbright then
+                    cfgApi.toggles.fullbright.setAndApply(false)
+                else
+                    setFullbright(false)
+                end
+            end
+            if not eyeSnap then
+                eyeSnap = {
+                    ClockTime = Lighting.ClockTime,
+                    Brightness = Lighting.Brightness,
+                    GlobalShadows = Lighting.GlobalShadows,
+                    ExposureCompensation = Lighting.ExposureCompensation,
+                    Ambient = Lighting.Ambient,
+                    OutdoorAmbient = Lighting.OutdoorAmbient,
+                    ColorShift_Top = Lighting.ColorShift_Top,
+                    ColorShift_Bottom = Lighting.ColorShift_Bottom,
+                    fx = {},
+                }
+                for _, ch in ipairs(Lighting:GetChildren()) do
+                    if ch:IsA("BloomEffect") or ch:IsA("SunRaysEffect") then
+                        eyeSnap.fx[ch] = ch.Enabled
+                    end
+                end
+            end
+
+            if not (eyeCC and eyeCC.Parent) then
+                eyeCC = Lighting:FindFirstChild("SPTS_EyeCareDark")
+                if not eyeCC then
+                    eyeCC = Instance.new("ColorCorrectionEffect")
+                    eyeCC.Name = "SPTS_EyeCareDark"
+                    eyeCC.Parent = Lighting
+                end
+            end
+            eyeCC.Brightness = -0.14
+            eyeCC.Contrast = -0.08
+            eyeCC.Saturation = -0.18
+            eyeCC.TintColor = Color3.fromRGB(246, 232, 212)
+            eyeCC.Enabled = true
+
+            applyEyeCareProps()
+            table.insert(eyeConns, Lighting.Changed:Connect(function()
+                if extState.eyeDarkMode and not eyeIgnore then
+                    applyEyeCareProps()
+                end
+            end))
+            for _, ch in ipairs(Lighting:GetChildren()) do
+                if ch:IsA("BloomEffect") or ch:IsA("SunRaysEffect") then
+                    table.insert(eyeConns, ch:GetPropertyChangedSignal("Enabled"):Connect(function()
+                        if extState.eyeDarkMode and not eyeIgnore and ch.Enabled then
+                            ch.Enabled = false
+                        end
+                    end))
+                end
+            end
+        else
+            if eyeCC then
+                pcall(function() eyeCC:Destroy() end)
+                eyeCC = nil
+            end
+            if eyeSnap then
+                eyeIgnore = true
+                Lighting.ClockTime = eyeSnap.ClockTime
+                Lighting.Brightness = eyeSnap.Brightness
+                Lighting.GlobalShadows = eyeSnap.GlobalShadows
+                Lighting.ExposureCompensation = eyeSnap.ExposureCompensation
+                Lighting.Ambient = eyeSnap.Ambient
+                Lighting.OutdoorAmbient = eyeSnap.OutdoorAmbient
+                Lighting.ColorShift_Top = eyeSnap.ColorShift_Top
+                Lighting.ColorShift_Bottom = eyeSnap.ColorShift_Bottom
+                for ch, en in pairs(eyeSnap.fx) do
+                    if ch.Parent then pcall(function() ch.Enabled = en end) end
+                end
+                eyeIgnore = false
+                eyeSnap = nil
+            end
         end
     end
 
