@@ -6063,6 +6063,58 @@ local function initExtendedModules()
         end
     end
 
+    local PERF_SLICE_SEC = 0.002
+
+    local function createPerfSlicer(isCancelled)
+        local ops = 0
+        local sliceStart = os.clock()
+        return function()
+            ops += 1
+            if ops % 24 == 0 and (os.clock() - sliceStart) >= PERF_SLICE_SEC then
+                task.wait()
+                if not ScreenGui.Parent or isTornDown or (isCancelled and isCancelled()) then
+                    return true
+                end
+                sliceStart = os.clock()
+            end
+            return false
+        end
+    end
+
+    local function runSlicedDFS(roots, initTag, visitFn, isCancelled)
+        task.spawn(function()
+            task.wait()
+            if not ScreenGui.Parent or isTornDown or isCancelled() then return end
+            local stack, tags = {}, {}
+            for i = #roots, 1, -1 do
+                local n = #stack + 1
+                stack[n] = roots[i]
+                tags[n] = initTag
+            end
+            local slicer = createPerfSlicer(isCancelled)
+            while #stack > 0 do
+                if isCancelled() or not ScreenGui.Parent or isTornDown then return end
+                local topN = #stack
+                local inst = stack[topN]
+                local tag = tags[topN]
+                stack[topN] = nil
+                tags[topN] = nil
+                if inst and inst.Parent then
+                    local descend, nextTag = visitFn(inst, tag)
+                    if descend then
+                        local ch = inst:GetChildren()
+                        for i = #ch, 1, -1 do
+                            local n = #stack + 1
+                            stack[n] = ch[i]
+                            tags[n] = nextTag
+                        end
+                    end
+                end
+                if slicer() then return end
+            end
+        end)
+    end
+
     local function collectVisualMapRoots(map)
         local queue = {}
         for _, top in ipairs(map:GetChildren()) do
@@ -6084,46 +6136,40 @@ local function initExtendedModules()
                 pcall(function() ter[k] = v end)
             end
         end
-        local cnt = 0
-        local function tickYield()
-            cnt += 1
-            if genToCheck and not isTornDown and cnt % 400 == 0 then
-                task.wait()
-                return lowRenderGen ~= genToCheck
-            end
-            return false
-        end
+        local tickYield = (genToCheck and not isTornDown) and createPerfSlicer(function()
+            return lowRenderGen ~= genToCheck
+        end) or nil
         for inst, mat in pairs(snap.mat) do
             if inst.Parent then inst.Material = mat end
-            if tickYield() then return end
+            if tickYield and tickYield() then return end
         end
         for inst in pairs(snap.sh) do
             if inst.Parent then inst.CastShadow = true end
-            if tickYield() then return end
+            if tickYield and tickYield() then return end
         end
         for inst, r in pairs(snap.refl) do
             if inst.Parent then inst.Reflectance = r end
-            if tickYield() then return end
+            if tickYield and tickYield() then return end
         end
         for inst, par in pairs(snap.sa) do
             if par and par.Parent then inst.Parent = par end
-            if tickYield() then return end
+            if tickYield and tickYield() then return end
         end
         for inst, tid in pairs(snap.meshTex) do
             if inst.Parent then inst.TextureID = tid end
-            if tickYield() then return end
+            if tickYield and tickYield() then return end
         end
         for inst, tid in pairs(snap.smTex) do
             if inst.Parent then inst.TextureId = tid end
-            if tickYield() then return end
+            if tickYield and tickYield() then return end
         end
         for inst, tr in pairs(snap.decals) do
             if inst.Parent then inst.Transparency = tr end
-            if tickYield() then return end
+            if tickYield and tickYield() then return end
         end
         for inst in pairs(snap.en) do
             if inst.Parent then inst.Enabled = true end
-            if tickYield() then return end
+            if tickYield and tickYield() then return end
         end
     end
 
@@ -6203,24 +6249,12 @@ local function initExtendedModules()
                     end
                 end))
                 local roots = collectVisualMapRoots(map)
-                task.spawn(function()
-                    local processed = 0
-                    for _, top in ipairs(roots) do
-                        if lowRenderGen ~= myGen or not extState.lowRender or not ScreenGui.Parent then return end
-                        if not isProtectedMapDescendant(top, map) then
-                            simplifyMapInst(top, snap)
-                            for _, d in ipairs(top:GetDescendants()) do
-                                if lowRenderGen ~= myGen or not extState.lowRender or not ScreenGui.Parent then return end
-                                if not isProtectedMapDescendant(d, map) then
-                                    simplifyMapInst(d, snap)
-                                end
-                                processed += 1
-                                if processed % 350 == 0 then
-                                    task.wait()
-                                end
-                            end
-                        end
-                    end
+                runSlicedDFS(roots, false, function(inst)
+                    if isProtectedMapDescendant(inst, map) then return false end
+                    simplifyMapInst(inst, snap)
+                    return true
+                end, function()
+                    return lowRenderGen ~= myGen or not extState.lowRender
                 end)
             end
         elseif lowSnap then
@@ -6234,6 +6268,8 @@ local function initExtendedModules()
                 finishLowRestore()
             else
                 task.spawn(function()
+                    task.wait()
+                    if lowRenderGen ~= myGen or isTornDown then return end
                     restoreLowSnap(snap, myGen)
                     if lowRenderGen == myGen then finishLowRestore = nil end
                 end)
@@ -6249,7 +6285,12 @@ local function initExtendedModules()
         if d:IsA("BasePart") then
             d.LocalTransparencyModifier = 1
             if d.CastShadow then d.CastShadow = false end
-        elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")
+        elseif d:IsA("ParticleEmitter") then
+            if d.Enabled then d.Enabled = false end
+            d.Rate = 0
+            d.TimeScale = 0
+            d:Clear()
+        elseif d:IsA("Trail") or d:IsA("Beam")
             or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Sparkles") or d:IsA("Light") then
             if d.Enabled then d.Enabled = false end
         elseif d:IsA("Decal") or d:IsA("Texture") then
@@ -6370,15 +6411,9 @@ local function initExtendedModules()
     end
 
     local function restoreTrees(genToCheck)
-        local cnt = 0
-        local function tickYield()
-            cnt += 1
-            if genToCheck and not isTornDown and cnt % 450 == 0 then
-                task.wait()
-                return treeGen ~= genToCheck
-            end
-            return false
-        end
+        local tickYield = (genToCheck and not isTornDown) and createPerfSlicer(function()
+            return treeGen ~= genToCheck
+        end) or nil
         for inst, tr in pairs(treeSnap.tr) do
             if inst.Parent then
                 inst.Transparency = tr
@@ -6387,15 +6422,15 @@ local function initExtendedModules()
                 inst.CanQuery = treeSnap.qry[inst]
             end
             GH.clearedTreeParts[inst] = nil
-            if tickYield() then return end
+            if tickYield and tickYield() then return end
         end
         for inst, tr in pairs(treeSnap.dec) do
             if inst.Parent then inst.Transparency = tr end
-            if tickYield() then return end
+            if tickYield and tickYield() then return end
         end
         for inst in pairs(treeSnap.en) do
             if inst.Parent then inst.Enabled = true end
-            if tickYield() then return end
+            if tickYield and tickYield() then return end
         end
         table.clear(treeSnap.tr); table.clear(treeSnap.col); table.clear(treeSnap.sh)
         table.clear(treeSnap.qry); table.clear(treeSnap.dec); table.clear(treeSnap.en)
@@ -6423,21 +6458,17 @@ local function initExtendedModules()
                         applyClearTreePart(d)
                     end
                 end))
-                task.spawn(function()
-                    local cnt = 0
-                    for _, rf in ipairs(roots) do
-                        if treeGen ~= myGen or not extState.clearTrees or not ScreenGui.Parent then return end
-                        for _, d in ipairs(rf:GetDescendants()) do
-                            if treeGen ~= myGen or not extState.clearTrees or not ScreenGui.Parent then return end
-                            if isTreeOrBushInst(d, map) then
-                                applyClearTreePart(d)
-                            end
-                            cnt += 1
-                            if cnt % 450 == 0 then
-                                task.wait()
-                            end
-                        end
+                runSlicedDFS(roots, false, function(inst, inTree)
+                    local nm = inst.Name
+                    if PROTECTED_MAP_NAMES[nm] then return false, false end
+                    local nowInTree = inTree or (TREE_CONTAINER_NAMES[nm] == true)
+                        or (nm:match("^Theme_Tree") ~= nil) or (nm:match("^Tree%d+$") ~= nil)
+                    if nowInTree then
+                        applyClearTreePart(inst)
                     end
+                    return true, nowInTree
+                end, function()
+                    return treeGen ~= myGen or not extState.clearTrees
                 end)
             end
         elseif next(treeSnap.tr) ~= nil or next(treeSnap.dec) ~= nil or next(treeSnap.en) ~= nil then
@@ -6449,6 +6480,8 @@ local function initExtendedModules()
                 finishTreeRestore()
             else
                 task.spawn(function()
+                    task.wait()
+                    if treeGen ~= myGen or isTornDown then return end
                     restoreTrees(myGen)
                     if treeGen == myGen then finishTreeRestore = nil end
                 end)
@@ -6592,30 +6625,24 @@ local function initExtendedModules()
 
     local function restoreClutter(snap, genToCheck)
         if not snap then return end
-        local cnt = 0
-        local function tickYield()
-            cnt += 1
-            if genToCheck and not isTornDown and cnt % 400 == 0 then
-                task.wait()
-                return clutterGen ~= genToCheck
-            end
-            return false
-        end
+        local tickYield = (genToCheck and not isTornDown) and createPerfSlicer(function()
+            return clutterGen ~= genToCheck
+        end) or nil
         for inst, tr in pairs(snap.tr) do
             if inst.Parent then inst.Transparency = tr end
-            if tickYield() then return end
+            if tickYield and tickYield() then return end
         end
         for inst in pairs(snap.sh) do
             if inst.Parent then inst.CastShadow = true end
-            if tickYield() then return end
+            if tickYield and tickYield() then return end
         end
         for inst in pairs(snap.col) do
             if inst.Parent then inst.CanCollide = true end
-            if tickYield() then return end
+            if tickYield and tickYield() then return end
         end
         for inst in pairs(snap.en) do
             if inst.Parent then inst.Enabled = true end
-            if tickYield() then return end
+            if tickYield and tickYield() then return end
         end
     end
 
@@ -6645,32 +6672,20 @@ local function initExtendedModules()
             end
             local snap = { tr = {}, sh = {}, col = {}, en = {} }
             clutterSnap = snap
-            task.spawn(function()
-                local cnt = 0
-                local function hideInst(d)
-                    if d:IsA("BasePart") then
-                        local tr = d.Transparency
-                        if tr < 1 then snap.tr[d] = tr; d.Transparency = 1 end
-                        if d.CastShadow then snap.sh[d] = true; d.CastShadow = false end
-                        if d.CanCollide then snap.col[d] = true; d.CanCollide = false end
-                    elseif d:IsA("Light") or d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") or d:IsA("Fire") then
-                        if d.Enabled then snap.en[d] = true; d.Enabled = false end
-                    elseif (d:IsA("Decal") or d:IsA("Texture")) and d.Transparency < 1 then
-                        snap.tr[d] = d.Transparency; d.Transparency = 1
-                    end
+            runSlicedDFS(targets, false, function(d)
+                if d:IsA("BasePart") then
+                    local tr = d.Transparency
+                    if tr < 1 then snap.tr[d] = tr; d.Transparency = 1 end
+                    if d.CastShadow then snap.sh[d] = true; d.CastShadow = false end
+                    if d.CanCollide then snap.col[d] = true; d.CanCollide = false end
+                elseif d:IsA("Light") or d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") or d:IsA("Fire") then
+                    if d.Enabled then snap.en[d] = true; d.Enabled = false end
+                elseif (d:IsA("Decal") or d:IsA("Texture")) and d.Transparency < 1 then
+                    snap.tr[d] = d.Transparency; d.Transparency = 1
                 end
-                for _, t in ipairs(targets) do
-                    if clutterGen ~= myGen or not extState.hideClutter or not ScreenGui.Parent then return end
-                    hideInst(t)
-                    for _, d in ipairs(t:GetDescendants()) do
-                        if clutterGen ~= myGen or not extState.hideClutter or not ScreenGui.Parent then return end
-                        hideInst(d)
-                        cnt += 1
-                        if cnt % 400 == 0 then
-                            task.wait()
-                        end
-                    end
-                end
+                return true
+            end, function()
+                return clutterGen ~= myGen or not extState.hideClutter
             end)
         elseif clutterSnap then
             local snap = clutterSnap
@@ -6683,6 +6698,8 @@ local function initExtendedModules()
                 finishClutterRestore()
             else
                 task.spawn(function()
+                    task.wait()
+                    if clutterGen ~= myGen or isTornDown then return end
                     restoreClutter(snap, myGen)
                     if clutterGen == myGen then finishClutterRestore = nil end
                 end)
