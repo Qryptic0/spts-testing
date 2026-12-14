@@ -1274,6 +1274,8 @@ StatCycleBtn.Activated:Connect(function()
 end)
 
 -- === TAB 6: UTILITY ===
+local TargetPlrBtn, refreshViewBtn
+local function initUtilityTab()
 local visGroup = createGroup(pageUtility, 1)
 createToggle(visGroup, "Reveal Invisible Players", "Locally reveals players using T-invisibility without ESP.", revealInvis, function(v)
     setRevealInvis(v)
@@ -1309,7 +1311,7 @@ end)
 
 local miscGroup = createGroup(pageUtility, 2)
 local tpPlrRow = miscGroup.makeRowBase("Target Player", "Pick a player to teleport or spectate.", 276, 58)
-local TargetPlrBtn = createDropdownPill(tpPlrRow, UDim2.new(0, 152, 0, 30), UDim2.new(1, -264, 0.5, -15), "Select...")
+TargetPlrBtn = createDropdownPill(tpPlrRow, UDim2.new(0, 152, 0, 30), UDim2.new(1, -264, 0.5, -15), "Select...")
 local TpPlrBtn = createPillBtn(tpPlrRow, UDim2.new(0, 44, 0, 30), UDim2.new(1, -106, 0.5, -15), "TP", THEME.PillBg)
 local ViewPlrBtn = createPillBtn(tpPlrRow, UDim2.new(0, 48, 0, 30), UDim2.new(1, -56, 0.5, -15), "View", THEME.PillBg)
 
@@ -1389,7 +1391,7 @@ TpPlrBtn.Activated:Connect(function()
     end
 end)
 
-local function refreshViewBtn()
+refreshViewBtn = function()
     local bg = spectateTarget and THEME.AccentZone or THEME.PillBg
     local bd = spectateTarget and THEME.AccentZoneBorder or THEME.BorderSoft
     ViewPlrBtn:SetAttribute("BaseColor", bg)
@@ -1410,6 +1412,8 @@ ViewPlrBtn.Activated:Connect(function()
     setSpectate(not spectateTarget)
     refreshViewBtn()
 end)
+end
+initUtilityTab()
 
 -- === GAME HELPERS ===
 local function getMainEnv()
@@ -2436,7 +2440,7 @@ task.spawn(function()
 end)
 
 -- === UTILITY MODULE (REVEAL INVIS, OPTIMIZED ESP, WORLD & MAP TOOLS) ===
-do
+local function initUtilityModule()
 local RunService = game:GetService("RunService")
 local invisCharWatch = {} -- [char] = { plr = plr, conns = {} }
 local invisParts = {}     -- [inst] = { char = char, plr = plr, origTrans = num, origLTM = num, disabledConns = {} }
@@ -3329,3 +3333,4 @@ task.spawn(function()
     end
 end)
 end
+initUtilityModule()
