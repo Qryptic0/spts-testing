@@ -390,6 +390,12 @@ local function getRate(key)
 end
 
 -- === UI CLEANUP & SETUP ===
+local globalEnv = (type(getgenv) == "function" and getgenv()) or _G
+if type(globalEnv._SPTS_Utility_Teardown) == "function" then
+    pcall(globalEnv._SPTS_Utility_Teardown)
+    globalEnv._SPTS_Utility_Teardown = nil
+end
+
 local pGui = LocalPlayer:WaitForChild("PlayerGui")
 local old = pGui:FindFirstChild("WaypointUI")
 if old then old:Destroy() end
@@ -403,11 +409,17 @@ local function track(conn)
     return conn
 end
 
+local isTornDown = false
+local teardownAll = nil
+
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "WaypointUI"
 ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 ScreenGui.Parent = pGui
+track(ScreenGui.Destroying:Connect(function()
+    if teardownAll then teardownAll() end
+end))
 
 local function tween(obj, props, dur)
     TweenService:Create(obj, TweenInfo.new(dur or 0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
@@ -1186,9 +1198,9 @@ local questGroup = createGroup(pageZones, 1)
 createToggle(questGroup, "Auto Main Quest", "Auto trains required stats, kills Bullies & turns in.", autoMainQuest, function(v)
     autoMainQuest = v
     if not v then
-        stopActiveZoneTools("PS")
-        stopActiveZoneTools("FS")
-        stopActiveZoneTools("BT")
+        if activeZoneStat ~= "PS" then stopActiveZoneTools("PS") end
+        if activeZoneStat ~= "FS" then stopActiveZoneTools("FS") end
+        if activeZoneStat ~= "BT" then stopActiveZoneTools("BT") end
     end
 end, "autoMainQuest")
 createToggle(questGroup, "Auto Claim Quests", "Claims finished Daily, Weekly & Main quests.", autoQuestClaim, function(v) autoQuestClaim = v end, "autoQuestClaim")
@@ -2508,39 +2520,7 @@ end
 
 -- === CLOSE BUTTON ===
 CloseBtn.Activated:Connect(function()
-    autoTP = false
-    autoMS = false
-    autoJF = false
-    autoMed = false
-    autoBestWeight = false
-    autoBestBTWeight = false
-    autoBestFistWeight = false
-    autoConcealAura = false
-    autoRespawn = false
-    autoHitNPC = false
-    tpToNPC = false
-    useExtraSkills = false
-    smartBTFarm = false
-    autoQuestClaim = false
-    autoMainQuest = false
-    activeZoneStat = nil
-    revealInvis = false
-    playerESP = false
-    espChams = false
-    fullbright = false
-    spectateTarget = false
-    guardHolding = false
-    extState.safeEscapeEnabled = false
-    extState.proxGuardEnabled = false
-    extState.combatCycleEnabled = false
-    extState.clearTrees = false
-    extState.hideAttackVFX = false
-    pcall(clearZonePlatform)
-    pcall(stopSoulAttackNPC)
-    pcall(cleanupUtility)
-    for _, c in ipairs(connections) do
-        pcall(function() c:Disconnect() end)
-    end
+    if teardownAll then teardownAll() end
     ScreenGui:Destroy()
 end)
 
@@ -3198,7 +3178,7 @@ task.spawn(function()
             local range = (mqKillBully or inSmartFarm) and math.huge or (inCycle and 360 or npcMaxRange)
             local cOpt = combatTargetOptions[combatTargetIdx]
             local preferType = (mqKillBully and mqKillSpawnKey)
-                or (inSmartFarm and extState.smartFarmMobSet)
+                or (inSmartFarm and (GH.smartActiveMobKey or extState.smartFarmMobSet))
                 or (inCycle and GH.cycleCurKey)
                 or (cOpt and cOpt.spawnKey)
                 or nil
@@ -3232,7 +3212,7 @@ task.spawn(function()
                 local cdSlow = hasX2 and 0.52 or 1.02
                 local usedSkills = {}
 
-                if actualDist <= 17 and useExtraSkills and GH.canUseSkill("Punch", cdFast) then
+                if actualDist <= 17 and GH.canUseSkill("Punch", cdFast) then
                     hand = (hand == "Right") and "Left" or "Right"
                     RemoteEvent:FireServer({ "Skill_Punch", hand })
                     table.insert(usedSkills, "Punch")
@@ -3304,6 +3284,9 @@ task.spawn(function()
         else
             mqHealingWait = false
             GH.cycleCurKey = nil
+            local char = LocalPlayer.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if hrp and hrp.Anchored then hrp.Anchored = false end
             stopSoulAttackNPC()
             setCombatStatus("Combat: Idle", THEME.TextSecondary)
             task.wait(0.25)
@@ -3343,17 +3326,20 @@ task.spawn(function()
                 end
 
                 if smartFarmState == "BT" then
+                    GH.smartActiveMobKey = nil
                     local btPart = findZonePart("BodyToughness", btCfg.part)
                     if btPart and not isInsidePart(root.Position, btPart) then
                         tpTo(CFrame.new(btPart.Position + Vector3.new(0, 2, 0)))
                     end
                 elseif smartFarmState == "BULLY" then
                     local activeKey = mobKeys[GH.smartMobIdx]
+                    GH.smartActiveMobKey = activeKey
                     local mobCF = getMobAreaCFrame(activeKey)
-                    local aliveNear = getNearestMonster(340, extState.smartFarmMobSet)
+                    local aliveNear = getNearestMonster(340, activeKey)
                     if not aliveNear and #mobKeys > 1 and (tick() - (GH.smartMobArrive or 0)) >= 2.0 then
                         GH.smartMobIdx = (GH.smartMobIdx % #mobKeys) + 1
                         activeKey = mobKeys[GH.smartMobIdx]
+                        GH.smartActiveMobKey = activeKey
                         mobCF = getMobAreaCFrame(activeKey)
                         GH.smartMobArrive = tick()
                         tpTo(mobCF)
@@ -3365,6 +3351,7 @@ task.spawn(function()
             end
             task.wait(0.15)
         else
+            GH.smartActiveMobKey = nil
             task.wait(0.3)
         end
     end
@@ -4310,11 +4297,47 @@ setEspChams = function(val)
     end
 end
 
-local origLighting = nil
+-- Unified canonical lighting snapshot shared by Fullbright, EyeDarkMode, NoFogBlur, and LowRender
+cfgApi.lightingIgnoring = false
+cfgApi.baseLightingSnap = nil
+
+local function captureBaseLighting()
+    if cfgApi.baseLightingSnap then return end
+    local snap = {
+        props = {
+            Brightness = Lighting.Brightness,
+            ClockTime = Lighting.ClockTime,
+            FogStart = Lighting.FogStart,
+            FogEnd = Lighting.FogEnd,
+            GlobalShadows = Lighting.GlobalShadows,
+            ExposureCompensation = Lighting.ExposureCompensation,
+            Ambient = Lighting.Ambient,
+            OutdoorAmbient = Lighting.OutdoorAmbient,
+            ColorShift_Top = Lighting.ColorShift_Top,
+            ColorShift_Bottom = Lighting.ColorShift_Bottom,
+            EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
+            EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
+            ShadowSoftness = Lighting.ShadowSoftness,
+        },
+        sky = Lighting:FindFirstChildOfClass("Sky"),
+        atmo = {},
+        fx = {},
+    }
+    for _, ch in ipairs(Lighting:GetChildren()) do
+        if ch:IsA("Atmosphere") then
+            snap.atmo[ch] = { Density = ch.Density, Haze = ch.Haze, Glare = ch.Glare }
+        elseif (ch:IsA("BloomEffect") or ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect")
+            or ch:IsA("SunRaysEffect") or ch:IsA("ColorGradingEffect") or ch:IsA("ColorCorrectionEffect"))
+            and ch.Name ~= "SPTS_EyeCareDark" then
+            snap.fx[ch] = ch.Enabled
+        end
+    end
+    cfgApi.baseLightingSnap = snap
+end
+cfgApi.captureBaseLighting = captureBaseLighting
+
 local lightingConn = nil
-local fbIgnore = false
 local function applyFullbrightProps()
-    fbIgnore = true
     Lighting.Brightness = 2.2
     Lighting.ClockTime = 14
     if not noFogBlur and not extState.lowRender then
@@ -4325,8 +4348,8 @@ local function applyFullbrightProps()
     Lighting.OutdoorAmbient = Color3.fromRGB(165, 165, 165)
     Lighting.ColorShift_Top = Color3.new(0, 0, 0)
     Lighting.ColorShift_Bottom = Color3.new(0, 0, 0)
-    fbIgnore = false
 end
+cfgApi.applyFullbrightProps = applyFullbrightProps
 
 setFullbright = function(val)
     if val and extState.eyeDarkMode then
@@ -4337,54 +4360,27 @@ setFullbright = function(val)
         end
     end
     fullbright = val
-    if val then
-        if not origLighting then
-            origLighting = {
-                Brightness = Lighting.Brightness,
-                ClockTime = Lighting.ClockTime,
-                FogEnd = Lighting.FogEnd,
-                GlobalShadows = Lighting.GlobalShadows,
-                Ambient = Lighting.Ambient,
-                OutdoorAmbient = Lighting.OutdoorAmbient,
-                ColorShift_Top = Lighting.ColorShift_Top,
-                ColorShift_Bottom = Lighting.ColorShift_Bottom,
-            }
-        end
-        applyFullbrightProps()
-        if not lightingConn then
-            lightingConn = Lighting.Changed:Connect(function()
-                if fullbright and not fbIgnore then
-                    applyFullbrightProps()
-                end
-            end)
-        end
-    else
-        if lightingConn then
-            lightingConn:Disconnect()
-            lightingConn = nil
-        end
-        if origLighting then
-            fbIgnore = true
-            Lighting.Brightness = origLighting.Brightness
-            Lighting.ClockTime = origLighting.ClockTime
-            Lighting.FogEnd = origLighting.FogEnd
-            Lighting.GlobalShadows = origLighting.GlobalShadows
-            Lighting.Ambient = origLighting.Ambient
-            Lighting.OutdoorAmbient = origLighting.OutdoorAmbient
-            Lighting.ColorShift_Top = origLighting.ColorShift_Top
-            Lighting.ColorShift_Bottom = origLighting.ColorShift_Bottom
-            fbIgnore = false
-            origLighting = nil
-        end
-        if cfgApi.reapplyLighting then cfgApi.reapplyLighting() end
+    if lightingConn then
+        lightingConn:Disconnect()
+        lightingConn = nil
     end
+    if val then
+        captureBaseLighting()
+        lightingConn = Lighting.Changed:Connect(function(prop)
+            if fullbright and not cfgApi.lightingIgnoring then
+                if prop == "Brightness" or prop == "ClockTime" or prop == "GlobalShadows"
+                    or prop == "Ambient" or prop == "OutdoorAmbient" or prop == "ColorShift_Top"
+                    or prop == "ColorShift_Bottom" or prop == "FogEnd" then
+                    if cfgApi.reapplyLighting then cfgApi.reapplyLighting() end
+                end
+            end
+        end)
+    end
+    if cfgApi.reapplyLighting then cfgApi.reapplyLighting() end
 end
 
-local nfSaved = nil
 local nfConns = {}
-local nfIgnore = false
 local function applyClearAtmosphere()
-    nfIgnore = true
     Lighting.FogStart = 100000
     Lighting.FogEnd = 1000000
     for _, ch in ipairs(Lighting:GetChildren()) do
@@ -4392,77 +4388,43 @@ local function applyClearAtmosphere()
             ch.Density = 0
             ch.Haze = 0
             ch.Glare = 0
-        elseif ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect") or ch:IsA("SunRaysEffect") or ch:IsA("BloomEffect") or ch:IsA("ColorGradingEffect") then
+        elseif (ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect") or ch:IsA("SunRaysEffect")
+            or ch:IsA("BloomEffect") or ch:IsA("ColorGradingEffect")) and ch.Name ~= "SPTS_EyeCareDark" then
             ch.Enabled = false
         end
     end
-    nfIgnore = false
 end
+cfgApi.applyClearAtmosphere = applyClearAtmosphere
 
 setNoFogBlur = function(val)
     noFogBlur = val
     for _, c in ipairs(nfConns) do pcall(function() c:Disconnect() end) end
     table.clear(nfConns)
     if val then
-        if not nfSaved then
-            nfSaved = {
-                FogStart = Lighting.FogStart,
-                FogEnd = Lighting.FogEnd,
-                objs = {},
-            }
-            for _, ch in ipairs(Lighting:GetChildren()) do
-                if ch:IsA("Atmosphere") then
-                    nfSaved.objs[ch] = { Density = ch.Density, Haze = ch.Haze, Glare = ch.Glare }
-                elseif ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect") or ch:IsA("SunRaysEffect") or ch:IsA("BloomEffect") or ch:IsA("ColorGradingEffect") then
-                    nfSaved.objs[ch] = { Enabled = ch.Enabled }
-                end
-            end
-        end
-        applyClearAtmosphere()
+        captureBaseLighting()
         table.insert(nfConns, Lighting.Changed:Connect(function(prop)
-            if noFogBlur and not nfIgnore and (prop == "FogStart" or prop == "FogEnd") then
-                nfIgnore = true
-                Lighting.FogStart = 100000
-                Lighting.FogEnd = 1000000
-                nfIgnore = false
+            if noFogBlur and not cfgApi.lightingIgnoring and (prop == "FogStart" or prop == "FogEnd") then
+                if cfgApi.reapplyLighting then cfgApi.reapplyLighting() end
             end
         end))
         for _, ch in ipairs(Lighting:GetChildren()) do
             if ch:IsA("Atmosphere") then
                 table.insert(nfConns, ch.Changed:Connect(function()
-                    if noFogBlur and not nfIgnore then
-                        nfIgnore = true
-                        ch.Density = 0
-                        ch.Haze = 0
-                        ch.Glare = 0
-                        nfIgnore = false
+                    if noFogBlur and not cfgApi.lightingIgnoring then
+                        if cfgApi.reapplyLighting then cfgApi.reapplyLighting() end
                     end
                 end))
-            elseif ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect") or ch:IsA("SunRaysEffect") or ch:IsA("BloomEffect") or ch:IsA("ColorGradingEffect") then
+            elseif (ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect") or ch:IsA("SunRaysEffect")
+                or ch:IsA("BloomEffect") or ch:IsA("ColorGradingEffect")) and ch.Name ~= "SPTS_EyeCareDark" then
                 table.insert(nfConns, ch:GetPropertyChangedSignal("Enabled"):Connect(function()
-                    if noFogBlur and not nfIgnore and ch.Enabled then
-                        nfIgnore = true
-                        ch.Enabled = false
-                        nfIgnore = false
+                    if noFogBlur and not cfgApi.lightingIgnoring and ch.Enabled then
+                        if cfgApi.reapplyLighting then cfgApi.reapplyLighting() end
                     end
                 end))
             end
         end
-    elseif nfSaved then
-        nfIgnore = true
-        Lighting.FogStart = nfSaved.FogStart
-        Lighting.FogEnd = nfSaved.FogEnd
-        for inst, props in pairs(nfSaved.objs) do
-            if inst.Parent then
-                for k, v in pairs(props) do
-                    pcall(function() inst[k] = v end)
-                end
-            end
-        end
-        nfIgnore = false
-        nfSaved = nil
-        if cfgApi.reapplyLighting then cfgApi.reapplyLighting() end
     end
+    if cfgApi.reapplyLighting then cfgApi.reapplyLighting() end
 end
 
 local origMaxZoom = nil
@@ -4802,6 +4764,55 @@ initUtilityModule()
 
 -- === EXTENDED MODULES (TARGET STATS, CONFIG PERSISTENCE, SMART SERVER HOP, AFK GUARD) ===
 local function initExtendedModules()
+
+teardownAll = function()
+    if isTornDown then return end
+    isTornDown = true
+    autoTP = false
+    autoMS = false
+    autoJF = false
+    autoMed = false
+    autoBestWeight = false
+    autoBestBTWeight = false
+    autoBestFistWeight = false
+    autoConcealAura = false
+    autoRespawn = false
+    autoHitNPC = false
+    tpToNPC = false
+    useExtraSkills = false
+    smartBTFarm = false
+    autoQuestClaim = false
+    autoMainQuest = false
+    activeZoneStat = nil
+    revealInvis = false
+    playerESP = false
+    espChams = false
+    fullbright = false
+    noFogBlur = false
+    spectateTarget = false
+    guardHolding = false
+    extState.safeEscapeEnabled = false
+    extState.proxGuardEnabled = false
+    extState.combatCycleEnabled = false
+    extState.clearTrees = false
+    extState.hideAttackVFX = false
+    extState.lowRender = false
+    extState.hideClutter = false
+    extState.eyeDarkMode = false
+    local ch = LocalPlayer.Character
+    local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+    if hrp and hrp.Anchored then pcall(function() hrp.Anchored = false end) end
+    pcall(clearZonePlatform)
+    pcall(stopSoulAttackNPC)
+    pcall(cleanupUtility)
+    for _, c in ipairs(connections) do
+        pcall(function() c:Disconnect() end)
+    end
+    if globalEnv._SPTS_Utility_Teardown == teardownAll then
+        globalEnv._SPTS_Utility_Teardown = nil
+    end
+end
+globalEnv._SPTS_Utility_Teardown = teardownAll
     local HttpService = game:GetService("HttpService")
     local TeleportService = game:GetService("TeleportService")
     local reqFn = request or http_request or (syn and syn.request) or (http and http.request)
@@ -5608,8 +5619,9 @@ local function initExtendedModules()
                         end
                     else -- "ARMED"
                         local safeThreshold = (extState.safePctOptions[extState.safeEscapePctIdx] or extState.safePctOptions[2]).val
+                        local btEmergencyThreshold = math.max(4, math.min(safeThreshold, smartEscapePct - 6))
                         local lowHPTriggered = extState.safeEscapeEnabled
-                            and ((not smartBTFarm and hpPct <= safeThreshold) or (smartBTFarm and hpPct <= 15))
+                            and ((not smartBTFarm and hpPct <= safeThreshold) or (smartBTFarm and hpPct <= btEmergencyThreshold))
                             and not isAtSafeSpot(root.Position, char)
 
                         if lowHPTriggered and safeCF then
@@ -5789,24 +5801,13 @@ local function initExtendedModules()
         table.clear(lowConns)
 
         if val then
+            captureBaseLighting()
             local okRQ, curRQ = pcall(function() return settings().Rendering.QualityLevel end)
-            local sky = Lighting:FindFirstChildOfClass("Sky")
             local ter = workspace:FindFirstChildOfClass("Terrain")
             local okDec, curDec = pcall(function() return ter and ter.Decoration end)
 
             lowSnap = {
                 ql = okRQ and curRQ or nil,
-                sky = sky,
-                lighting = {
-                    GlobalShadows = Lighting.GlobalShadows,
-                    ShadowSoftness = Lighting.ShadowSoftness,
-                    EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
-                    EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
-                    FogStart = Lighting.FogStart,
-                    FogEnd = Lighting.FogEnd,
-                },
-                fx = {},
-                atmo = {},
                 terrain = ter and {
                     WaterWaveSize = ter.WaterWaveSize,
                     WaterWaveSpeed = ter.WaterWaveSpeed,
@@ -5822,20 +5823,7 @@ local function initExtendedModules()
                 enabled = {},
             }
 
-            for _, ch in ipairs(Lighting:GetChildren()) do
-                if ch:IsA("Atmosphere") then
-                    lowSnap.atmo[ch] = { Density = ch.Density, Haze = ch.Haze, Glare = ch.Glare }
-                elseif (ch:IsA("BloomEffect") or ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect")
-                    or ch:IsA("SunRaysEffect") or ch:IsA("ColorGradingEffect") or ch:IsA("ColorCorrectionEffect"))
-                    and ch.Name ~= "SPTS_EyeCareDark" then
-                    lowSnap.fx[ch] = ch.Enabled
-                end
-            end
-
             pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
-            if sky then sky.Parent = nil end
-            applyLowLighting()
-
             if ter then
                 ter.WaterWaveSize = 0
                 ter.WaterWaveSpeed = 0
@@ -5844,31 +5832,26 @@ local function initExtendedModules()
                 pcall(function() ter.Decoration = false end)
             end
 
-            local lrGuard = false
-            table.insert(lowConns, Lighting.Changed:Connect(function()
-                if extState.lowRender and not lrGuard then
-                    lrGuard = true
-                    if Lighting.GlobalShadows then Lighting.GlobalShadows = false end
-                    if Lighting.FogStart ~= 100000 then Lighting.FogStart = 100000 end
-                    if Lighting.FogEnd ~= 1000000 then Lighting.FogEnd = 1000000 end
-                    lrGuard = false
+            table.insert(lowConns, Lighting.Changed:Connect(function(prop)
+                if extState.lowRender and not cfgApi.lightingIgnoring
+                    and (prop == "GlobalShadows" or prop == "FogStart" or prop == "FogEnd"
+                    or prop == "EnvironmentDiffuseScale" or prop == "EnvironmentSpecularScale") then
+                    if cfgApi.reapplyLighting then cfgApi.reapplyLighting() end
                 end
             end))
             for _, ch in ipairs(Lighting:GetChildren()) do
                 if ch:IsA("Atmosphere") then
                     table.insert(lowConns, ch.Changed:Connect(function()
-                        if extState.lowRender and not lrGuard then
-                            lrGuard = true
-                            ch.Density = 0; ch.Haze = 0; ch.Glare = 0
-                            lrGuard = false
+                        if extState.lowRender and not cfgApi.lightingIgnoring then
+                            if cfgApi.reapplyLighting then cfgApi.reapplyLighting() end
                         end
                     end))
                 elseif (ch:IsA("BloomEffect") or ch:IsA("BlurEffect") or ch:IsA("DepthOfFieldEffect")
                     or ch:IsA("SunRaysEffect") or ch:IsA("ColorGradingEffect") or ch:IsA("ColorCorrectionEffect"))
                     and ch.Name ~= "SPTS_EyeCareDark" then
                     table.insert(lowConns, ch:GetPropertyChangedSignal("Enabled"):Connect(function()
-                        if extState.lowRender and ch.Enabled then
-                            ch.Enabled = false
+                        if extState.lowRender and not cfgApi.lightingIgnoring and ch.Enabled then
+                            if cfgApi.reapplyLighting then cfgApi.reapplyLighting() end
                         end
                     end))
                 end
@@ -5896,20 +5879,6 @@ local function initExtendedModules()
         elseif lowSnap then
             if lowSnap.ql then
                 pcall(function() settings().Rendering.QualityLevel = lowSnap.ql end)
-            end
-            if lowSnap.sky then
-                pcall(function() lowSnap.sky.Parent = Lighting end)
-            end
-            for k, v in pairs(lowSnap.lighting) do
-                pcall(function() Lighting[k] = v end)
-            end
-            for ch, en in pairs(lowSnap.fx) do
-                if ch.Parent then pcall(function() ch.Enabled = en end) end
-            end
-            for ch, props in pairs(lowSnap.atmo) do
-                if ch.Parent then
-                    for k, v in pairs(props) do pcall(function() ch[k] = v end) end
-                end
             end
             local ter = workspace:FindFirstChildOfClass("Terrain")
             if ter and lowSnap.terrain then
@@ -5942,8 +5911,8 @@ local function initExtendedModules()
                 if inst.Parent then pcall(function() inst.Enabled = en end) end
             end
             lowSnap = nil
-            if cfgApi.reapplyLighting then cfgApi.reapplyLighting() end
         end
+        if cfgApi.reapplyLighting then cfgApi.reapplyLighting() end
         updatePerfStatus()
     end
 
@@ -6081,14 +6050,36 @@ local function initExtendedModules()
         updatePerfStatus()
     end
 
-    -- === 6. EYE-FRIENDLY DARK MODE ===
-    local eyeSnap = nil
+    -- === 6. EYE-FRIENDLY DARK MODE & UNIFIED LIGHTING STACK ===
     local eyeConns = {}
-    local eyeIgnore = false
     local eyeCC = nil
 
+    local function ensureEyeCC()
+        if not (eyeCC and eyeCC.Parent) then
+            eyeCC = Lighting:FindFirstChild("SPTS_EyeCareDark")
+            if not eyeCC then
+                eyeCC = Instance.new("ColorCorrectionEffect")
+                eyeCC.Name = "SPTS_EyeCareDark"
+                eyeCC.Parent = Lighting
+            end
+        end
+        eyeCC.Brightness = -0.14
+        eyeCC.Contrast = -0.08
+        eyeCC.Saturation = -0.18
+        eyeCC.TintColor = Color3.fromRGB(246, 232, 212)
+        eyeCC.Enabled = true
+    end
+
+    local function destroyEyeCC()
+        if eyeCC then
+            pcall(function() eyeCC:Destroy() end)
+            eyeCC = nil
+        end
+        local stray = Lighting:FindFirstChild("SPTS_EyeCareDark")
+        if stray then pcall(function() stray:Destroy() end) end
+    end
+
     local function applyEyeCareProps()
-        eyeIgnore = true
         Lighting.ClockTime = 0
         Lighting.Brightness = 0.6
         Lighting.GlobalShadows = false
@@ -6102,23 +6093,56 @@ local function initExtendedModules()
                 ch.Enabled = false
             end
         end
-        eyeIgnore = false
     end
 
     cfgApi.reapplyLighting = function()
+        local anyActive = fullbright or extState.eyeDarkMode or noFogBlur or extState.lowRender
+        cfgApi.lightingIgnoring = true
+        local snap = cfgApi.baseLightingSnap
+        if snap then
+            for k, v in pairs(snap.props) do
+                pcall(function() Lighting[k] = v end)
+            end
+            if not extState.lowRender and snap.sky and snap.sky.Parent ~= Lighting then
+                pcall(function() snap.sky.Parent = Lighting end)
+            end
+            for ch, props in pairs(snap.atmo) do
+                if ch.Parent then
+                    for k, v in pairs(props) do pcall(function() ch[k] = v end) end
+                end
+            end
+            for ch, en in pairs(snap.fx) do
+                if ch.Parent then pcall(function() ch.Enabled = en end) end
+            end
+        end
+
+        if not anyActive then
+            destroyEyeCC()
+            cfgApi.baseLightingSnap = nil
+            cfgApi.lightingIgnoring = false
+            return
+        end
+
         if fullbright then
+            destroyEyeCC()
             applyFullbrightProps()
-        end
-        if extState.eyeDarkMode then
+        elseif extState.eyeDarkMode then
+            ensureEyeCC()
             applyEyeCareProps()
-            if eyeCC and eyeCC.Parent then eyeCC.Enabled = true end
+        else
+            destroyEyeCC()
         end
+
         if noFogBlur then
             applyClearAtmosphere()
         end
         if extState.lowRender then
+            if snap and snap.sky and snap.sky.Parent then
+                pcall(function() snap.sky.Parent = nil end)
+            end
             applyLowLighting()
         end
+        cfgApi.lightingIgnoring = false
     end
 
     extState.fn.setEyeDarkMode = function(val)
@@ -6133,79 +6157,30 @@ local function initExtendedModules()
                     setFullbright(false)
                 end
             end
+            captureBaseLighting()
             extState.eyeDarkMode = true
-            if not eyeSnap then
-                eyeSnap = {
-                    ClockTime = Lighting.ClockTime,
-                    Brightness = Lighting.Brightness,
-                    GlobalShadows = Lighting.GlobalShadows,
-                    ExposureCompensation = Lighting.ExposureCompensation,
-                    Ambient = Lighting.Ambient,
-                    OutdoorAmbient = Lighting.OutdoorAmbient,
-                    ColorShift_Top = Lighting.ColorShift_Top,
-                    ColorShift_Bottom = Lighting.ColorShift_Bottom,
-                    fx = {},
-                }
-                for _, ch in ipairs(Lighting:GetChildren()) do
-                    if ch:IsA("BloomEffect") or ch:IsA("SunRaysEffect") then
-                        eyeSnap.fx[ch] = ch.Enabled
+            table.insert(eyeConns, Lighting.Changed:Connect(function(prop)
+                if extState.eyeDarkMode and not cfgApi.lightingIgnoring then
+                    if prop == "ClockTime" or prop == "Brightness" or prop == "GlobalShadows"
+                        or prop == "ExposureCompensation" or prop == "Ambient" or prop == "OutdoorAmbient"
+                        or prop == "ColorShift_Top" or prop == "ColorShift_Bottom" then
+                        cfgApi.reapplyLighting()
                     end
-                end
-            end
-
-            if not (eyeCC and eyeCC.Parent) then
-                eyeCC = Lighting:FindFirstChild("SPTS_EyeCareDark")
-                if not eyeCC then
-                    eyeCC = Instance.new("ColorCorrectionEffect")
-                    eyeCC.Name = "SPTS_EyeCareDark"
-                    eyeCC.Parent = Lighting
-                end
-            end
-            eyeCC.Brightness = -0.14
-            eyeCC.Contrast = -0.08
-            eyeCC.Saturation = -0.18
-            eyeCC.TintColor = Color3.fromRGB(246, 232, 212)
-            eyeCC.Enabled = true
-
-            applyEyeCareProps()
-            table.insert(eyeConns, Lighting.Changed:Connect(function()
-                if extState.eyeDarkMode and not eyeIgnore then
-                    applyEyeCareProps()
                 end
             end))
             for _, ch in ipairs(Lighting:GetChildren()) do
                 if ch:IsA("BloomEffect") or ch:IsA("SunRaysEffect") then
                     table.insert(eyeConns, ch:GetPropertyChangedSignal("Enabled"):Connect(function()
-                        if extState.eyeDarkMode and not eyeIgnore and ch.Enabled then
-                            ch.Enabled = false
+                        if extState.eyeDarkMode and not cfgApi.lightingIgnoring and ch.Enabled then
+                            cfgApi.reapplyLighting()
                         end
                     end))
                 end
             end
         else
             extState.eyeDarkMode = false
-            if eyeCC then
-                pcall(function() eyeCC:Destroy() end)
-                eyeCC = nil
-            end
-            if eyeSnap then
-                eyeIgnore = true
-                Lighting.ClockTime = eyeSnap.ClockTime
-                Lighting.Brightness = eyeSnap.Brightness
-                Lighting.GlobalShadows = eyeSnap.GlobalShadows
-                Lighting.ExposureCompensation = eyeSnap.ExposureCompensation
-                Lighting.Ambient = eyeSnap.Ambient
-                Lighting.OutdoorAmbient = eyeSnap.OutdoorAmbient
-                Lighting.ColorShift_Top = eyeSnap.ColorShift_Top
-                Lighting.ColorShift_Bottom = eyeSnap.ColorShift_Bottom
-                for ch, en in pairs(eyeSnap.fx) do
-                    if ch.Parent then pcall(function() ch.Enabled = en end) end
-                end
-                eyeIgnore = false
-                eyeSnap = nil
-            end
-            if cfgApi.reapplyLighting then cfgApi.reapplyLighting() end
         end
+        cfgApi.reapplyLighting()
     end
 
     extState.fn.setHideClutter = function(val)
@@ -6245,3 +6220,52 @@ local function initExtendedModules()
     end
 end
 initExtendedModules()
+
+teardownAll = function()
+    if isTornDown then return end
+    isTornDown = true
+    autoTP = false
+    autoMS = false
+    autoJF = false
+    autoMed = false
+    autoBestWeight = false
+    autoBestBTWeight = false
+    autoBestFistWeight = false
+    autoConcealAura = false
+    autoRespawn = false
+    autoHitNPC = false
+    tpToNPC = false
+    useExtraSkills = false
+    smartBTFarm = false
+    autoQuestClaim = false
+    autoMainQuest = false
+    activeZoneStat = nil
+    revealInvis = false
+    playerESP = false
+    espChams = false
+    fullbright = false
+    noFogBlur = false
+    spectateTarget = false
+    guardHolding = false
+    extState.safeEscapeEnabled = false
+    extState.proxGuardEnabled = false
+    extState.combatCycleEnabled = false
+    extState.clearTrees = false
+    extState.hideAttackVFX = false
+    extState.lowRender = false
+    extState.hideClutter = false
+    extState.eyeDarkMode = false
+    local ch = LocalPlayer.Character
+    local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+    if hrp and hrp.Anchored then pcall(function() hrp.Anchored = false end) end
+    pcall(clearZonePlatform)
+    pcall(stopSoulAttackNPC)
+    pcall(cleanupUtility)
+    for _, c in ipairs(connections) do
+        pcall(function() c:Disconnect() end)
+    end
+    if globalEnv._SPTS_Utility_Teardown == teardownAll then
+        globalEnv._SPTS_Utility_Teardown = nil
+    end
+end
+globalEnv._SPTS_Utility_Teardown = teardownAll
