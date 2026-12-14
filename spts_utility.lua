@@ -5976,14 +5976,23 @@ local function initExtendedModules()
                     suppressVFXDescendant(d)
                 end
             end
-            local lpChar = LocalPlayer.Character
-            if lpChar then
-                table.insert(vfxConns, lpChar.DescendantAdded:Connect(function(d)
+            local function hookCharVFX(ch)
+                if not ch then return end
+                table.insert(vfxConns, ch.DescendantAdded:Connect(function(d)
                     if extState.hideAttackVFX then
                         suppressVFXDescendant(d)
                     end
                 end))
+                for _, d in ipairs(ch:GetDescendants()) do
+                    suppressVFXDescendant(d)
+                end
             end
+            hookCharVFX(LocalPlayer.Character)
+            table.insert(vfxConns, LocalPlayer.CharacterAdded:Connect(function(ch)
+                if extState.hideAttackVFX then
+                    hookCharVFX(ch)
+                end
+            end))
         else
             for inst, en in pairs(vfxSnap) do
                 if inst.Parent then pcall(function() inst.Enabled = en end) end
@@ -6205,7 +6214,8 @@ local function initExtendedModules()
             local map = workspace:FindFirstChild("Map")
             if not map then updatePerfStatus(); return end
             local mprops = map:FindFirstChild("Modern_Props")
-            local town = map:FindFirstChild("Town")
+            local deco = map:FindFirstChild("Decorations")
+            local town = (deco and deco:FindFirstChild("Town")) or map:FindFirstChild("Town")
             local targets = {
                 mprops and mprops:FindFirstChild("BridgeLanterns"),
                 mprops and mprops:FindFirstChild("RoofUnits"),
