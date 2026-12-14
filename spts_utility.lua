@@ -63,7 +63,7 @@ local lastDeathCFrame = nil
 
 local revealInvis = false
 local playerESP = false
-local espChams = true
+local espChams = false
 local espRangeOptions = {
     { label = "500 studs",  val = 500 },
     { label = "1000 studs", val = 1000 },
@@ -954,8 +954,8 @@ local function createToggle(groupObj, title, desc, defaultVal, onChanged)
 end
 
 -- === FORWARD DECLARATIONS FOR UI CALLBACKS ===
-local equipBestWeight, applyMeditation, stopActiveZoneTools, stopSoulAttackNPC
-local setRevealInvis, setPlayerESP, refreshESP, refreshAllWatchedInvis, setFullbright, setNoFogBlur, setUnlockZoom, setCtrlClickTP, setNoclip, setSpectate, resolveMapLocCFrame, cleanupUtility
+local equipBestWeight, applyMeditation, stopActiveZoneTools, stopSoulAttackNPC, tpTo
+local setRevealInvis, setPlayerESP, setEspChams, refreshESP, refreshAllWatchedInvis, setFullbright, setNoFogBlur, setUnlockZoom, setCtrlClickTP, setNoclip, setSpectate, resolveMapLocCFrame, cleanupUtility
 
 -- === SIDEBAR NAVIGATION & 6 TABS ===
 addNavCategory("In-Game", 1)
@@ -1280,15 +1280,11 @@ local visGroup = createGroup(pageUtility, 1)
 createToggle(visGroup, "Reveal Invisible Players", "Locally reveals players using T-invisibility without ESP.", revealInvis, function(v)
     setRevealInvis(v)
 end)
-createToggle(visGroup, "Player ESP", "Optimized chams, name, status, HP bar & distance.", playerESP, function(v)
+createToggle(visGroup, "Player ESP", "Optimized name, status, HP bar & distance tags.", playerESP, function(v)
     setPlayerESP(v)
 end)
-createToggle(visGroup, "ESP Highlight (Chams)", "See-through body outline on nearest 24 players.", espChams, function(v)
-    espChams = v
-    if playerESP then
-        refreshAllWatchedInvis()
-    end
-    refreshESP()
+createToggle(visGroup, "ESP Highlight (Chams)", "Independent see-through body outline on nearest 24 players.", espChams, function(v)
+    setEspChams(v)
 end)
 
 local espRangeRow = visGroup.makeRowBase("ESP Distance", "Maximum distance to render Player ESP.", 152, 58)
@@ -1490,11 +1486,12 @@ local function enableBuiltInFlight()
     end
 end
 
-local function tpTo(cf)
+tpTo = function(cf)
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if root and hum and hum.Health > 0 then
+        hum.Sit = false
         root.Anchored = false
         root.AssemblyLinearVelocity = Vector3.zero
         root.CFrame = cf
@@ -2442,11 +2439,12 @@ end)
 -- === UTILITY MODULE (REVEAL INVIS, OPTIMIZED ESP, WORLD & MAP TOOLS) ===
 local function initUtilityModule()
 local RunService = game:GetService("RunService")
-local invisCharWatch = {} -- [char] = { plr = plr, conns = {} }
-local invisParts = {}     -- [inst] = { char = char, plr = plr, origTrans = num, origLTM = num, disabledConns = {} }
+local invisCharWatch = {} -- [char] = { plr = plr, conns = {} } (ONLY currently invisible chars)
+local invisParts = {}     -- [inst] = { char = char, plr = plr, origTrans = num, origLTM = num, appliedTrans = num, connsChecked = bool, disabledConns = {} }
 local invisCharFlags = {} -- [char] = true when character is confirmed invisible
 local hadInvisAttr = {}   -- [char] = true if SPTS_Invisible attribute was seen
 local ignoreTrans = {}
+local visGen = 0
 
 local SKIP_PART_NAMES = {
     HumanoidRootPart = true,
@@ -2506,26 +2504,13 @@ local function isCharCurrentlyInvis(plr, char)
     if hadInvisAttr[char] then
         return false
     end
-    for _, ch in ipairs(char:GetChildren()) do
-        if ch:IsA("BasePart") then
-            if CORE_LIMBS[ch.Name] then
-                local entry = invisParts[ch]
-                local t = entry and entry.origTrans or ch.Transparency
-                local l = entry and entry.origLTM or ch.LocalTransparencyModifier
-                if t >= 0.95 or l >= 0.95 then
-                    return true
-                end
-            elseif ch.Name == "Head" then
-                local ot = ch:FindFirstChild("SPTS_OT")
-                if ot and ot:IsA("NumberValue") and ot.Value < 0.9 then
-                    local entry = invisParts[ch]
-                    local t = entry and entry.origTrans or ch.Transparency
-                    local l = entry and entry.origLTM or ch.LocalTransparencyModifier
-                    if t >= 0.95 or l >= 0.95 then
-                        return true
-                    end
-                end
-            end
+    local ut = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
+    if ut and ut:IsA("BasePart") then
+        local entry = invisParts[ut]
+        local t = entry and entry.origTrans or ut.Transparency
+        local l = entry and entry.origLTM or ut.LocalTransparencyModifier
+        if t >= 0.95 or l >= 0.95 then
+            return true
         end
     end
     return false
@@ -2575,10 +2560,13 @@ local function getPartDesiredVisibility(inst, charInvis)
     if not charInvis then return nil, nil end
     if revealInvis then
         if inst:IsA("Texture") then
+            if inst.Transparency < 0.95 and not invisParts[inst] then
+                return nil, nil
+            end
             return 0.35, 0
         end
         return 0.02, 0
-    elseif playerESP and espChams and inst:IsA("BasePart") then
+    elseif espChams and inst:IsA("BasePart") then
         -- Highlight renders only when effective transparency < 0.99
         return 0.96, 0
     end
@@ -2587,6 +2575,12 @@ end
 
 local function syncInvisPart(plr, char, inst)
     if ignoreTrans[inst] or not inst.Parent then return end
+    if not revealInvis and not inst:IsA("BasePart") then
+        if invisParts[inst] then
+            restorePartVisibility(inst, not invisCharFlags[char])
+        end
+        return
+    end
     if not isVisualTargetPart(char, inst) then return end
 
     local charInvis = invisCharFlags[char] == true
@@ -2600,6 +2594,7 @@ local function syncInvisPart(plr, char, inst)
                 plr = plr,
                 origTrans = inst.Transparency,
                 origLTM = inst.LocalTransparencyModifier,
+                connsChecked = false,
                 disabledConns = {},
             }
             invisParts[inst] = existing
@@ -2611,7 +2606,10 @@ local function syncInvisPart(plr, char, inst)
                 existing.origLTM = inst.LocalTransparencyModifier
             end
         end
-        disableGameInvisConns(inst, existing.disabledConns)
+        if not existing.connsChecked and inst.Transparency >= 0.95 then
+            disableGameInvisConns(inst, existing.disabledConns)
+            existing.connsChecked = true
+        end
         existing.appliedTrans = targetTrans
         if math.abs(inst.Transparency - targetTrans) > 0.002 or math.abs(inst.LocalTransparencyModifier - targetLTM) > 0.002 then
             ignoreTrans[inst] = true
@@ -2624,19 +2622,7 @@ local function syncInvisPart(plr, char, inst)
     end
 end
 
-local function applyCharVisibility(plr, char)
-    if not (char and char.Parent) then return end
-    local charInvis = isCharCurrentlyInvis(plr, char)
-    invisCharFlags[char] = charInvis or nil
-    for _, d in ipairs(char:GetDescendants()) do
-        syncInvisPart(plr, char, d)
-    end
-    if not charInvis then
-        hadInvisAttr[char] = nil
-    end
-end
-
-local function unwatchCharInvis(char)
+local function unwatchCharInvis(char, keepVisibleIfUninvis)
     local w = invisCharWatch[char]
     if w then
         for _, c in ipairs(w.conns) do
@@ -2651,41 +2637,68 @@ local function unwatchCharInvis(char)
         end
     end
     for _, inst in ipairs(toRestore) do
-        restorePartVisibility(inst, false)
+        restorePartVisibility(inst, keepVisibleIfUninvis == true)
     end
     invisCharFlags[char] = nil
-    hadInvisAttr[char] = nil
+    if not keepVisibleIfUninvis then
+        hadInvisAttr[char] = nil
+    end
+end
+
+local function applyCharVisibility(plr, char)
+    if not (char and char.Parent) then return end
+    local charInvis = isCharCurrentlyInvis(plr, char)
+    invisCharFlags[char] = charInvis or nil
+    if not charInvis then
+        hadInvisAttr[char] = nil
+        unwatchCharInvis(char, true)
+        return
+    end
+    for _, d in ipairs(char:GetDescendants()) do
+        syncInvisPart(plr, char, d)
+    end
 end
 
 local function watchCharInvis(plr, char)
-    if not char or invisCharWatch[char] then return end
+    if not char or not char.Parent or invisCharWatch[char] then return end
+    if not (revealInvis or espChams) then return end
+    if not isCharCurrentlyInvis(plr, char) then return end
+
     local conns = {}
     invisCharWatch[char] = { plr = plr, conns = conns }
+    invisCharFlags[char] = true
 
     local watchedInsts = {}
     local function hookInst(d)
+        if not revealInvis and d:IsA("Texture") then return end
         if d.Name == "SPTS_OT" and d.Parent then
-            applyCharVisibility(plr, char)
+            syncInvisPart(plr, char, d.Parent)
             return
         end
         if isVisualTargetPart(char, d) and not watchedInsts[d] then
             watchedInsts[d] = true
+            syncInvisPart(plr, char, d)
             table.insert(conns, d:GetPropertyChangedSignal("Transparency"):Connect(function()
                 if ignoreTrans[d] then return end
                 local entry = invisParts[d]
                 if CORE_LIMBS[d.Name] and d.Transparency < 0.9 and plr:GetAttribute("SPTS_Invisible") == nil
                     and (not entry or math.abs(d.Transparency - (entry.appliedTrans or -9)) > 0.01) then
                     hadInvisAttr[char] = true
-                    applyCharVisibility(plr, char)
+                    unwatchCharInvis(char, true)
                     return
                 end
-                invisCharFlags[char] = isCharCurrentlyInvis(plr, char) or nil
-                syncInvisPart(plr, char, d)
+                if d.Transparency >= 0.95 and entry then
+                    entry.connsChecked = false
+                end
+                if invisCharFlags[char] then
+                    syncInvisPart(plr, char, d)
+                end
             end))
             table.insert(conns, d:GetPropertyChangedSignal("LocalTransparencyModifier"):Connect(function()
                 if ignoreTrans[d] then return end
-                invisCharFlags[char] = isCharCurrentlyInvis(plr, char) or nil
-                syncInvisPart(plr, char, d)
+                if invisCharFlags[char] then
+                    syncInvisPart(plr, char, d)
+                end
             end))
         end
     end
@@ -2693,13 +2706,10 @@ local function watchCharInvis(plr, char)
     for _, d in ipairs(char:GetDescendants()) do
         hookInst(d)
     end
-    applyCharVisibility(plr, char)
 
     table.insert(conns, char.DescendantAdded:Connect(function(d)
+        if not invisCharWatch[char] then return end
         hookInst(d)
-        if isVisualTargetPart(char, d) then
-            syncInvisPart(plr, char, d)
-        end
     end))
 end
 
@@ -2827,11 +2837,22 @@ local function getESPColor(plr, isInvis)
     return Color3.fromRGB(142, 226, 178), st
 end
 
+local function isQuickInvis(plr, char)
+    if invisCharFlags[char] then return true end
+    if plr and plr.Parent and plr:GetAttribute("SPTS_Invisible") ~= nil then return true end
+    if not char then return false end
+    local ut = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
+    return ut and ut:IsA("BasePart") and (ut.Transparency >= 0.95 or ut.LocalTransparencyModifier >= 0.95) or false
+end
+
 refreshESP = function()
-    if not playerESP then
+    if not playerESP and not espChams then
         for _, entry in pairs(espEntries) do
             if entry.bb then entry.bb.Enabled = false end
-            if entry.hl then entry.hl.Enabled = false end
+            if entry.hl then
+                entry.hl.Enabled = false
+                entry.hl.Adornee = nil
+            end
         end
         return
     end
@@ -2858,10 +2879,12 @@ refreshESP = function()
                     else
                         entry.bb.Enabled = false
                         entry.hl.Enabled = false
+                        entry.hl.Adornee = nil
                     end
                 elseif entry then
                     entry.bb.Enabled = false
                     entry.hl.Enabled = false
+                    entry.hl.Adornee = nil
                 end
             else
                 clearESPEntry(plr)
@@ -2869,39 +2892,58 @@ refreshESP = function()
         end
     end
 
-    if #visible > 24 then
+    if espChams and #visible > 24 then
         table.sort(visible, function(a, b) return a.dist < b.dist end)
     end
 
     for idx, item in ipairs(visible) do
         local e = item.entry
-        if e.head == e.root then
-            local hd = e.char:FindFirstChild("Head")
-            if hd then
-                e.head = hd
-                e.bb.Adornee = hd
-            end
-        end
-        local isInvis = (e.player:GetAttribute("SPTS_Invisible") ~= nil) or (invisCharFlags[e.char] == true)
-        local inSafe = e.char:FindFirstChild("SafeZoneShield") ~= nil
+        local isInvis = isQuickInvis(e.player, e.char)
         local col, stName = getESPColor(e.player, isInvis)
-        if isInvis and not stName then
-            local ls = e.player:FindFirstChild("leaderstats")
-            local stObj = ls and ls:FindFirstChild("Status")
-            stName = stObj and tostring(stObj.Value) or "Innocent"
-        end
 
-        local nameTxt = isInvis and (e.player.Name .. " [INVIS]") or e.player.Name
-        if e.lastName ~= nameTxt then
-            e.lastName = nameTxt
-            e.nameLbl.Text = nameTxt
-        end
+        if playerESP then
+            if e.head == e.root then
+                local hd = e.char:FindFirstChild("Head")
+                if hd then
+                    e.head = hd
+                    e.bb.Adornee = hd
+                end
+            end
+            if isInvis and not stName then
+                local ls = e.player:FindFirstChild("leaderstats")
+                local stObj = ls and ls:FindFirstChild("Status")
+                stName = stObj and tostring(stObj.Value) or "Innocent"
+            end
+            local inSafe = e.char:FindFirstChild("SafeZoneShield") ~= nil
 
-        local distRounded = math.floor(item.dist)
-        local infoTxt = string.format("%s%s  |  %dm", stName or "Innocent", inSafe and " [SAFE]" or "", distRounded)
-        if e.lastInfo ~= infoTxt then
-            e.lastInfo = infoTxt
-            e.infoLbl.Text = infoTxt
+            local nameTxt = isInvis and (e.player.Name .. " [INVIS]") or e.player.Name
+            if e.lastName ~= nameTxt then
+                e.lastName = nameTxt
+                e.nameLbl.Text = nameTxt
+            end
+
+            local distRounded = math.floor(item.dist)
+            local infoTxt = string.format("%s%s  |  %dm", stName or "Innocent", inSafe and " [SAFE]" or "", distRounded)
+            if e.lastInfo ~= infoTxt then
+                e.lastInfo = infoTxt
+                e.infoLbl.Text = infoTxt
+            end
+
+            local pct = math.clamp(e.hum.Health / math.max(1, e.hum.MaxHealth), 0, 1)
+            if not e.lastHpPct or math.abs(pct - e.lastHpPct) >= 0.02 then
+                e.lastHpPct = pct
+                e.hpFill.Size = UDim2.new(pct, 0, 1, 0)
+                if pct > 0.5 then
+                    e.hpFill.BackgroundColor3 = THEME.ToggleOn
+                elseif pct > 0.25 then
+                    e.hpFill.BackgroundColor3 = Color3.fromRGB(244, 188, 66)
+                else
+                    e.hpFill.BackgroundColor3 = Color3.fromRGB(240, 88, 94)
+                end
+            end
+            e.bb.Enabled = true
+        else
+            e.bb.Enabled = false
         end
 
         if e.lastColor ~= col then
@@ -2911,39 +2953,17 @@ refreshESP = function()
             e.hl.OutlineColor = col
         end
 
-        local pct = math.clamp(e.hum.Health / math.max(1, e.hum.MaxHealth), 0, 1)
-        if not e.lastHpPct or math.abs(pct - e.lastHpPct) >= 0.02 then
-            e.lastHpPct = pct
-            e.hpFill.Size = UDim2.new(pct, 0, 1, 0)
-            if pct > 0.5 then
-                e.hpFill.BackgroundColor3 = THEME.ToggleOn
-            elseif pct > 0.25 then
-                e.hpFill.BackgroundColor3 = Color3.fromRGB(244, 188, 66)
-            else
-                e.hpFill.BackgroundColor3 = Color3.fromRGB(240, 88, 94)
-            end
-        end
-
-        e.bb.Enabled = true
         local showChams = espChams and (idx <= 24)
         e.hl.Adornee = showChams and e.char or nil
         e.hl.Enabled = showChams
     end
 end
 
-local function ensureWatchAllPlayers()
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer and plr.Character then
-            watchCharInvis(plr, plr.Character)
-        end
-    end
-end
-
 local function clearAllWatchersIfUnused()
-    if not revealInvis and not playerESP then
+    if not revealInvis and not espChams then
         local chars = {}
         for c in pairs(invisCharWatch) do table.insert(chars, c) end
-        for _, c in ipairs(chars) do unwatchCharInvis(c) end
+        for _, c in ipairs(chars) do unwatchCharInvis(c, false) end
     end
 end
 
@@ -2955,12 +2975,41 @@ refreshAllWatchedInvis = function()
     end
 end
 
+local function ensureWatchInvisAsync()
+    visGen += 1
+    local myGen = visGen
+    refreshAllWatchedInvis()
+    local todo = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local char = plr.Character
+            if char and char.Parent and not invisCharWatch[char] and isCharCurrentlyInvis(plr, char) then
+                table.insert(todo, { plr = plr, char = char })
+            end
+        end
+    end
+    if #todo == 0 then return end
+    task.spawn(function()
+        local batch = 0
+        for _, item in ipairs(todo) do
+            if visGen ~= myGen or not ScreenGui.Parent or (not revealInvis and not espChams) then return end
+            if item.plr.Parent and item.char.Parent and not invisCharWatch[item.char] then
+                watchCharInvis(item.plr, item.char)
+                batch += 1
+                if batch % 2 == 0 then
+                    task.wait()
+                end
+            end
+        end
+    end)
+end
+
 setRevealInvis = function(val)
     revealInvis = val
     if val then
-        ensureWatchAllPlayers()
-        refreshAllWatchedInvis()
+        ensureWatchInvisAsync()
     else
+        visGen += 1
         refreshAllWatchedInvis()
         clearAllWatchersIfUnused()
     end
@@ -2969,12 +3018,42 @@ end
 setPlayerESP = function(val)
     playerESP = val
     if val then
-        ensureWatchAllPlayers()
-        refreshAllWatchedInvis()
         refreshESP()
     else
-        for plr in pairs(espEntries) do
-            clearESPEntry(plr)
+        if espChams then
+            for _, entry in pairs(espEntries) do
+                if entry.bb then entry.bb.Enabled = false end
+            end
+            refreshESP()
+        else
+            for plr in pairs(espEntries) do
+                clearESPEntry(plr)
+            end
+        end
+    end
+end
+
+setEspChams = function(val)
+    espChams = val
+    if val then
+        ensureWatchInvisAsync()
+        refreshESP()
+    else
+        if not revealInvis then
+            visGen += 1
+        end
+        if playerESP then
+            for _, entry in pairs(espEntries) do
+                if entry.hl then
+                    entry.hl.Enabled = false
+                    entry.hl.Adornee = nil
+                end
+            end
+            refreshESP()
+        else
+            for plr in pairs(espEntries) do
+                clearESPEntry(plr)
+            end
         end
         refreshAllWatchedInvis()
         clearAllWatchersIfUnused()
@@ -3248,46 +3327,111 @@ setSpectate = function(val)
     if myHum then cam.CameraSubject = myHum end
 end
 
+local torsoHooks = {} -- [char] = { conns = {} }
+local function unwatchTorso(char)
+    local t = torsoHooks[char]
+    if t then
+        for _, c in ipairs(t.conns) do pcall(function() c:Disconnect() end) end
+        torsoHooks[char] = nil
+    end
+end
+
 cleanupUtility = function()
     setRevealInvis(false)
     setPlayerESP(false)
+    setEspChams(false)
     setFullbright(false)
     setNoFogBlur(false)
     setUnlockZoom(false)
     setCtrlClickTP(false)
     setNoclip(false)
     setSpectate(false)
+    local chars = {}
+    for c in pairs(torsoHooks) do table.insert(chars, c) end
+    for _, c in ipairs(chars) do unwatchTorso(c) end
     if espHLFolder then pcall(function() espHLFolder:Destroy() end) end
     if espBBFolder then pcall(function() espBBFolder:Destroy() end) end
 end
 
+local function watchTorsoSignal(plr, char)
+    if not char or torsoHooks[char] then return end
+    local conns = {}
+    torsoHooks[char] = { conns = conns }
+    local hooked = false
+    local function attach(part)
+        if hooked or not part:IsA("BasePart") then return end
+        if part.Name ~= "UpperTorso" and part.Name ~= "Torso" then return end
+        hooked = true
+        table.insert(conns, part:GetPropertyChangedSignal("Transparency"):Connect(function()
+            if ignoreTrans[part] or not ScreenGui.Parent then return end
+            if not (revealInvis or espChams) then return end
+            if part.Transparency >= 0.95 then
+                if not invisCharWatch[char] then
+                    watchCharInvis(plr, char)
+                end
+            elseif part.Transparency < 0.9 and plr:GetAttribute("SPTS_Invisible") == nil and invisCharWatch[char] then
+                local entry = invisParts[part]
+                if not entry or math.abs(part.Transparency - (entry.appliedTrans or -9)) > 0.01 then
+                    hadInvisAttr[char] = true
+                    unwatchCharInvis(char, true)
+                end
+            end
+        end))
+    end
+    attach(char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso"))
+    if not hooked then
+        local ca
+        ca = char.ChildAdded:Connect(function(ch)
+            attach(ch)
+            if hooked and ca then
+                ca:Disconnect()
+                ca = nil
+            end
+        end)
+        table.insert(conns, ca)
+    end
+end
+
 local function bindPlayerHooks(plr)
     if plr == LocalPlayer then return end
-    if plr.Character and (revealInvis or playerESP) then
-        watchCharInvis(plr, plr.Character)
+    if plr.Character then
+        watchTorsoSignal(plr, plr.Character)
+        if (revealInvis or espChams) and isCharCurrentlyInvis(plr, plr.Character) then
+            watchCharInvis(plr, plr.Character)
+        end
     end
     track(plr:GetAttributeChangedSignal("SPTS_Invisible"):Connect(function()
         if not ScreenGui.Parent then return end
         local char = plr.Character
-        if char and (revealInvis or playerESP) then
-            watchCharInvis(plr, char)
-            applyCharVisibility(plr, char)
-            task.delay(0.15, function()
-                if ScreenGui.Parent and plr.Parent and plr.Character == char and (revealInvis or playerESP) then
-                    applyCharVisibility(plr, char)
+        local attrInvis = plr:GetAttribute("SPTS_Invisible") ~= nil
+        if char then
+            if attrInvis then
+                hadInvisAttr[char] = true
+                if revealInvis or espChams then
+                    watchCharInvis(plr, char)
+                    task.delay(0.15, function()
+                        if ScreenGui.Parent and plr.Parent and plr.Character == char
+                            and plr:GetAttribute("SPTS_Invisible") ~= nil and (revealInvis or espChams) then
+                            applyCharVisibility(plr, char)
+                        end
+                    end)
                 end
-            end)
+            else
+                hadInvisAttr[char] = nil
+                unwatchCharInvis(char, true)
+            end
         end
-        if playerESP then
+        if playerESP or espChams then
             task.defer(refreshESP)
         end
     end))
     track(plr.CharacterAdded:Connect(function(char)
         if not ScreenGui.Parent then return end
-        if revealInvis or playerESP then
+        watchTorsoSignal(plr, char)
+        if (revealInvis or espChams) and isCharCurrentlyInvis(plr, char) then
             watchCharInvis(plr, char)
         end
-        if playerESP then
+        if playerESP or espChams then
             task.defer(refreshESP)
         end
         if spectateTarget and plr == targetPlayer then
@@ -3299,7 +3443,8 @@ local function bindPlayerHooks(plr)
         end
     end))
     track(plr.CharacterRemoving:Connect(function(char)
-        unwatchCharInvis(char)
+        unwatchTorso(char)
+        unwatchCharInvis(char, false)
         clearESPEntry(plr)
     end))
 end
@@ -3309,7 +3454,10 @@ for _, plr in ipairs(Players:GetPlayers()) do
 end
 track(Players.PlayerAdded:Connect(bindPlayerHooks))
 track(Players.PlayerRemoving:Connect(function(plr)
-    if plr.Character then unwatchCharInvis(plr.Character) end
+    if plr.Character then
+        unwatchTorso(plr.Character)
+        unwatchCharInvis(plr.Character, false)
+    end
     clearESPEntry(plr)
     if targetPlayer == plr then
         targetPlayer = nil
@@ -3321,10 +3469,10 @@ track(Players.PlayerRemoving:Connect(function(plr)
     end
 end))
 
--- Throttled ESP update loop (sleeps completely when OFF, 5 Hz max when ON)
+-- Throttled ESP/Chams update loop (sleeps completely when both OFF, 5 Hz max when ON)
 task.spawn(function()
     while ScreenGui.Parent do
-        if playerESP then
+        if playerESP or espChams then
             refreshESP()
             task.wait(0.2)
         else
