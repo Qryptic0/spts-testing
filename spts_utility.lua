@@ -3665,7 +3665,7 @@ function GH.hasClearLOS(fromPos, toPos, targetModel, ignoreWidth)
     local params = GH.buildLOSParams(targetModel)
     local map = workspace:FindFirstChild("Map")
 
-    local centerHit = findSegmentBlocker(fromPos, toPos, params, map, targetModel, 0.55)
+    local centerHit = findSegmentBlocker(fromPos, toPos, params, map, targetModel, 0.4)
     if centerHit then return false, centerHit end
 
     if not ignoreWidth and dist >= 3.5 then
@@ -3677,13 +3677,13 @@ function GH.hasClearLOS(fromPos, toPos, targetModel, ignoreWidth)
             local sideDelta = dir * sideLen
             for _, sign in ipairs({ 1, -1 }) do
                 local sFrom = fromPos + right * (2.2 * sign)
-                local sideHit = findSegmentBlocker(sFrom, sFrom + sideDelta, params, map, targetModel, 0.65)
+                local sideHit = findSegmentBlocker(sFrom, sFrom + sideDelta, params, map, targetModel, 0.45)
                 if sideHit then return false, sideHit end
             end
         end
-        -- Check lower beam clearance (~5x5 projectile bottom edge) for curbs/ridges
-        local lowFrom = fromPos - Vector3.new(0, 1.35, 0)
-        local lowHit = findSegmentBlocker(lowFrom, lowFrom + dir * sideLen, params, map, targetModel, 0.85)
+        -- Check lower waist clearance without false-triggering on flat ground/dirt slabs beneath feet
+        local lowFrom = fromPos - Vector3.new(0, 0.35, 0)
+        local lowHit = findSegmentBlocker(lowFrom, lowFrom + dir * sideLen, params, map, targetModel, 0.35)
         if lowHit then return false, lowHit end
     end
     return true, nil
