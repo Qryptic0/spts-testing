@@ -3368,6 +3368,7 @@ function GH.canOneShotAllAttacks(data, areaKey, nearMelee, inSoulRange)
     return GH.getSplitPlan(data, areaKey, nearMelee, inSoulRange).allOneShot
 end
 
+do
 local NON_BLOCKING_MAP_CONTAINERS = {
     Training_Collisions = true,
     Safezones = true,
@@ -3840,6 +3841,7 @@ function GH.findClearAttackVantage(targetRoot, extraCands)
 
     local skyFallback = tPos + Vector3.new(0, 24, 0)
     return CFrame.new(skyFallback, tPos), tPos
+end
 end
 
 local mqHealingWait = false
