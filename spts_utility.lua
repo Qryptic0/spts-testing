@@ -9007,7 +9007,7 @@ local function initExtendedModules()
                 msJfLine,
             }, "\n")
 
-            local hpStr = (lt.hpMax and lt.hpMax > 0)
+            local hpStr = (lt.hpMax and lt.hpMax > 105)
                 and string.format("**HP:** %s (`%s/%s`)", mkBar(hpPct, 8), fmtNum(lt.hpCur or 0), fmtNum(lt.hpMax))
                 or string.format("**HP:** %s", mkBar(hpPct, 8))
             local multStr = (lt.btMult and lt.fsMult and lt.psMult)
@@ -9027,8 +9027,11 @@ local function initExtendedModules()
             -- Progression: Main Quest bar, Goal bar, All Next Zones, Token Multiplier Advisor
             local progLines = {}
             if lt.mqPct then
-                local mqHead = string.format("**%s** %s", tostring(lt.mqStatus or ("MQ #" .. tostring(lt.mqNo or "?"))), mkBar(lt.mqPct, 10))
-                if lt.mqExtra then mqHead = mqHead .. "\n-# Remaining: " .. lt.mqExtra end
+                local mqClean = tostring(lt.mqStatus or ("MQ #" .. tostring(lt.mqNo or "?")))
+                    :gsub(" %(%+%d+ more%)", "")
+                    :gsub(" | ", " • ")
+                local mqHead = string.format("**%s** %s", mqClean, mkBar(lt.mqPct, 10))
+                if lt.mqExtra then mqHead = mqHead .. "\n_Also need: " .. lt.mqExtra .. "_" end
                 table.insert(progLines, mqHead)
             else
                 table.insert(progLines, "**Main Quest:** " .. tostring(lt.mqStatus or "--"))
@@ -9040,8 +9043,13 @@ local function initExtendedModules()
             else
                 table.insert(progLines, "**Goal:** " .. tostring(lt.goalLine or "Not set"))
             end
-            table.insert(progLines, string.format("**Next Zones:** BT `%s` | FS `%s` | PS `%s`",
-                tostring(lt.btNext or "--"), tostring(lt.fsNext or "--"), tostring(lt.psNext or "--")))
+            local function cleanZoneTag(zStr)
+                local s = tostring(zStr or "--")
+                s = s:gsub(" %(---%)$", ""):gsub(" %(>30d%)$", "")
+                return s
+            end
+            table.insert(progLines, string.format("**Next Zones:** BT `%s` • FS `%s` • PS `%s`",
+                cleanZoneTag(lt.btNext), cleanZoneTag(lt.fsNext), cleanZoneTag(lt.psNext)))
 
             local readyMults = {}
             local cheapest = nil
@@ -9052,14 +9060,14 @@ local function initExtendedModules()
             }) do
                 if type(mSpec.p) == "number" and mSpec.p > 0 then
                     if (lt.tok or 0) >= mSpec.p then
-                        table.insert(readyMults, string.format("%s %s (%s)", mSpec.k, fmtMult(mSpec.nx or 0), fmtNum(mSpec.p)))
+                        table.insert(readyMults, string.format("`%s %s` (%s)", mSpec.k, fmtMult(mSpec.nx or 0), fmtNum(mSpec.p)))
                     elseif not cheapest or mSpec.p < cheapest.p then
                         cheapest = mSpec
                     end
                 end
             end
             if #readyMults > 0 then
-                table.insert(progLines, "🛒 **Upgrade Ready:** `" .. table.concat(readyMults, " • ") .. "` Tokens")
+                table.insert(progLines, "🛒 **Upgrade Ready:** " .. table.concat(readyMults, " • ") .. " Tokens")
             elseif cheapest then
                 local tokPct = math.min(100, ((lt.tok or 0) / cheapest.p) * 100)
                 local tokRem = math.max(0, cheapest.p - (lt.tok or 0))
