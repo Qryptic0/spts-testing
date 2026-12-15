@@ -1,4 +1,7 @@
 local Players = game:GetService("Players")
+if not game:IsLoaded() then
+    pcall(function() game.Loaded:Wait() end)
+end
 local Lighting = game:GetService("Lighting")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
@@ -125,6 +128,10 @@ local extState = {
     safeEscapeEnabled = false,
     safeEscapePctIdx = 2,
     safeEscapeDestIdx = 1,
+    hopOn10TLowHP = false,
+    hop10THolding = false,
+    hopBusy = false,
+    last10THopTry = 0,
     proxGuardEnabled = false,
     proxDistIdx = 2,
     proxFilterIdx = 1,
@@ -278,7 +285,7 @@ end
 
 local function fmtStatLine(paddedLabel, curVal, perSecRate)
     local r = perSecRate or 0
-    return string.format("%s%s   (+%s/s | %s/hr)", paddedLabel, fmtNum(curVal), fmtRateVal(r), fmtRateVal(r * 3600))
+    return string.format("%s%s (+%s/s | %s/hr)", paddedLabel, fmtNum(curVal), fmtRateVal(r), fmtRateVal(r * 3600))
 end
 
 local function parseNum(str)
@@ -391,7 +398,9 @@ local function getBestZone(shortKey, data)
 end
 
 -- === ROLLING 30S STAT TRACKER ===
-local statSamples = { BT = {}, FS = {}, PS = {}, MS = {}, JF = {}, TOK = {}, MQ = {} }
+local statSamples = { BT = {}, FS = {}, PS = {}, MS = {}, JF = {}, TOK = {}, SHD = {}, MQ = {} }
+local lastShardSample = nil
+local shardCumGain = 0
 local function recordStat(key, val)
     local tbl = statSamples[key]
     local now = tick()
@@ -482,7 +491,7 @@ local function addPad(inst, t, r, b, l)
 end
 
 -- Root wrapper (snapped to exact integer screen coordinates to prevent 0.5px Windows viewport blur)
-local WIN_W, WIN_H = 660, 500
+local WIN_W, WIN_H = 684, 512
 local Root = Instance.new("Frame")
 Root.Name = "MainRoot"
 Root.AnchorPoint = Vector2.new(0, 0)
@@ -816,11 +825,13 @@ local tabs = {}
 local activeTab = nil
 
 local function addNavCategory(title, order)
-    local f = Instance.new("Frame")
-    f.Size = UDim2.new(1, 0, 0, 24)
-    f.BackgroundTransparency = 1
-    f.LayoutOrder = order
-    f.Parent = SideList
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, 0, 0, 22)
+    btn.BackgroundTransparency = 1
+    btn.Text = ""
+    btn.AutoButtonColor = false
+    btn.LayoutOrder = order
+    btn.Parent = SideList
 
     local lbl = Instance.new("TextLabel")
     lbl.Size = UDim2.new(1, -18, 1, 0)
@@ -829,9 +840,9 @@ local function addNavCategory(title, order)
     lbl.Text = title
     lbl.TextXAlignment = Enum.TextXAlignment.Left
     lbl.TextColor3 = THEME.TextMuted
-    lbl.Font = Enum.Font.BuilderSansMedium
-    lbl.TextSize = 12
-    lbl.Parent = f
+    lbl.Font = Enum.Font.BuilderSansBold
+    lbl.TextSize = 11
+    lbl.Parent = btn
 
     local chev = Instance.new("TextLabel")
     chev.Size = UDim2.new(0, 14, 1, 0)
@@ -840,9 +851,18 @@ local function addNavCategory(title, order)
     chev.Text = "^"
     chev.TextColor3 = THEME.TextMuted
     chev.Font = Enum.Font.BuilderSansMedium
-    chev.TextSize = 11
-    chev.Parent = f
-    return f
+    chev.TextSize = 10
+    chev.Parent = btn
+
+    local catObj = { items = {}, expanded = true }
+    btn.Activated:Connect(function()
+        catObj.expanded = not catObj.expanded
+        chev.Rotation = catObj.expanded and 0 or 180
+        for _, tabBtn in ipairs(catObj.items) do
+            tabBtn.Visible = catObj.expanded
+        end
+    end)
+    return catObj
 end
 
 local function selectTab(tabObj)
@@ -860,9 +880,9 @@ local function selectTab(tabObj)
     end
 end
 
-local function createTab(name, order)
+local function createTab(name, order, catObj)
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, 0, 0, 30)
+    btn.Size = UDim2.new(1, 0, 0, 29)
     btn.BackgroundColor3 = THEME.PillBg
     btn.BackgroundTransparency = 1
     btn.Text = ""
@@ -871,6 +891,9 @@ local function createTab(name, order)
     btn.Parent = SideList
     addCorner(btn, 7)
     local st = addStroke(btn, THEME.BorderSoft, 1, 1)
+    if catObj and type(catObj.items) == "table" then
+        table.insert(catObj.items, btn)
+    end
 
     local lbl = Instance.new("TextLabel")
     lbl.Size = UDim2.new(1, -16, 1, 0)
@@ -893,11 +916,11 @@ local function createTab(name, order)
     page.ScrollBarImageColor3 = THEME.ScrollBar
     page.Visible = false
     page.Parent = ContentArea
-    addPad(page, 12, 12, 12, 12)
+    addPad(page, 10, 12, 10, 12)
     page:GetPropertyChangedSignal("CanvasPosition"):Connect(closeDropdown)
 
     local layout = Instance.new("UIListLayout")
-    layout.Padding = UDim.new(0, 12)
+    layout.Padding = UDim.new(0, 9)
     layout.SortOrder = Enum.SortOrder.LayoutOrder
     layout.Parent = page
 
@@ -919,7 +942,7 @@ local function createTab(name, order)
     return page
 end
 
-local function createGroup(parent, order)
+local function createGroup(parent, order, headerTitle, defaultExpanded)
     local group = Instance.new("Frame")
     group.Size = UDim2.new(1, 0, 0, 0)
     group.AutomaticSize = Enum.AutomaticSize.Y
@@ -936,6 +959,59 @@ local function createGroup(parent, order)
     layout.Parent = group
 
     local itemCount = 0
+    local headerBtn = nil
+    local headerDiv = nil
+    local expanded = (defaultExpanded ~= false)
+
+    local function syncExpandedState()
+        for _, ch in ipairs(group:GetChildren()) do
+            if ch:IsA("GuiObject") and ch ~= headerBtn then
+                ch.Visible = expanded
+            end
+        end
+    end
+
+    if headerTitle and headerTitle ~= "" then
+        headerBtn = Instance.new("TextButton")
+        headerBtn.Size = UDim2.new(1, 0, 0, 30)
+        headerBtn.BackgroundColor3 = THEME.PillBg
+        headerBtn.BackgroundTransparency = 0.55
+        headerBtn.Text = ""
+        headerBtn.AutoButtonColor = false
+        headerBtn.LayoutOrder = 0
+        headerBtn.Parent = group
+        addCorner(headerBtn, 9)
+
+        local hLbl = Instance.new("TextLabel")
+        hLbl.Size = UDim2.new(1, -36, 1, 0)
+        hLbl.Position = UDim2.new(0, 12, 0, 0)
+        hLbl.BackgroundTransparency = 1
+        hLbl.Text = string.upper(headerTitle)
+        hLbl.TextXAlignment = Enum.TextXAlignment.Left
+        hLbl.TextColor3 = THEME.TextSecondary
+        hLbl.Font = Enum.Font.BuilderSansBold
+        hLbl.TextSize = 11
+        hLbl.Parent = headerBtn
+
+        local chev = Instance.new("TextLabel")
+        chev.Size = UDim2.new(0, 16, 1, 0)
+        chev.Position = UDim2.new(1, -24, 0, 0)
+        chev.BackgroundTransparency = 1
+        chev.Text = "^"
+        chev.Rotation = expanded and 0 or 180
+        chev.TextColor3 = THEME.TextMuted
+        chev.Font = Enum.Font.BuilderSansMedium
+        chev.TextSize = 11
+        chev.Parent = headerBtn
+
+        headerBtn.Activated:Connect(function()
+            closeDropdown()
+            expanded = not expanded
+            chev.Rotation = expanded and 0 or 180
+            syncExpandedState()
+        end)
+    end
+
     local function nextOrder(skipDivider)
         if itemCount > 0 and not skipDivider then
             itemCount += 1
@@ -943,11 +1019,12 @@ local function createGroup(parent, order)
             divWrap.Size = UDim2.new(1, 0, 0, 1)
             divWrap.BackgroundTransparency = 1
             divWrap.LayoutOrder = itemCount
+            divWrap.Visible = expanded
             divWrap.Parent = group
 
             local div = Instance.new("Frame")
-            div.Size = UDim2.new(1, -28, 0, 1)
-            div.Position = UDim2.new(0, 14, 0, 0)
+            div.Size = UDim2.new(1, -24, 0, 1)
+            div.Position = UDim2.new(0, 12, 0, 0)
             div.BackgroundColor3 = Color3.new(1, 1, 1)
             div.BackgroundTransparency = THEME.DividerAlpha
             div.BorderSizePixel = 0
@@ -959,32 +1036,42 @@ local function createGroup(parent, order)
 
     local function makeRowBase(title, desc, rightPad, height)
         local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, 0, 0, height or (desc and 58 or 44))
+        local h = height
+        if not h then
+            h = desc and 48 or 38
+        elseif h == 58 then
+            h = 50
+        elseif h == 44 then
+            h = 38
+        end
+        row.Size = UDim2.new(1, 0, 0, h)
         row.BackgroundTransparency = 1
         row.LayoutOrder = nextOrder()
+        row.Visible = expanded
         row.Parent = group
 
         local tLbl = Instance.new("TextLabel")
-        tLbl.Size = UDim2.new(1, -(rightPad + 16), 0, 20)
-        tLbl.Position = UDim2.new(0, 14, 0, desc and 10 or 12)
+        tLbl.Size = UDim2.new(1, -(rightPad + 16), 0, 18)
+        tLbl.Position = UDim2.new(0, 12, 0, desc and 7 or math.floor((h - 18) / 2))
         tLbl.BackgroundTransparency = 1
         tLbl.Text = title
         tLbl.TextXAlignment = Enum.TextXAlignment.Left
         tLbl.TextColor3 = THEME.TextPrimary
         tLbl.Font = Enum.Font.BuilderSansBold
         tLbl.TextSize = 13
+        tLbl.TextTruncate = Enum.TextTruncate.AtEnd
         tLbl.Parent = row
 
         if desc then
             local dLbl = Instance.new("TextLabel")
-            dLbl.Size = UDim2.new(1, -(rightPad + 16), 0, 18)
-            dLbl.Position = UDim2.new(0, 14, 0, 30)
+            dLbl.Size = UDim2.new(1, -(rightPad + 16), 0, 16)
+            dLbl.Position = UDim2.new(0, 12, 0, 26)
             dLbl.BackgroundTransparency = 1
             dLbl.Text = desc
             dLbl.TextXAlignment = Enum.TextXAlignment.Left
             dLbl.TextColor3 = THEME.TextSecondary
             dLbl.Font = Enum.Font.BuilderSans
-            dLbl.TextSize = 12
+            dLbl.TextSize = 11
             dLbl.TextTruncate = Enum.TextTruncate.AtEnd
             dLbl.Parent = row
         end
@@ -995,6 +1082,10 @@ local function createGroup(parent, order)
         frame = group,
         nextOrder = nextOrder,
         makeRowBase = makeRowBase,
+        setExpanded = function(v)
+            expanded = v == true
+            syncExpandedState()
+        end,
     }
 end
 
@@ -1115,26 +1206,26 @@ local equipBestWeight, applyMeditation, stopActiveZoneTools, stopSoulAttackNPC, 
 local setRevealInvis, setPlayerESP, setEspChams, refreshESP, refreshAllWatchedInvis, setFullbright, setNoFogBlur, setUnlockZoom, setCtrlClickTP, setNoclip, setSpectate, resolveMapLocCFrame, cleanupUtility
 
 -- === SIDEBAR NAVIGATION & 9 TABS ===
-addNavCategory("In-Game", 1)
-local pageWaypoints = createTab("Waypoints", 2)
-local pageTraining  = createTab("Training", 3)
+local catFarm   = addNavCategory("Combat & Farm", 1)
+local pageTraining  = createTab("Training", 2, catFarm)
+local pageZones     = createTab("Zones & Farm", 3, catFarm)
+local pageCombat    = createTab("Combat", 4, catFarm)
 
-addNavCategory("Farming", 4)
-local pageZones     = createTab("Zones & Farm", 5)
-local pageCombat    = createTab("Combat", 6)
+local catWorld  = addNavCategory("World & Safety", 5)
+local pageWaypoints = createTab("Waypoints", 6, catWorld)
+local pageEscape    = createTab("Safe Escape", 7, catWorld)
+local pageUtility   = createTab("Utility", 8, catWorld)
 
-addNavCategory("Monitor", 7)
-local pageStats     = createTab("Stats & ETA", 8)
-local pageEscape    = createTab("Safe Escape", 9)
-local pageUtility   = createTab("Utility", 10)
-local pagePerf      = createTab("Performance", 11)
-local pageSettings  = createTab("Settings", 12)
+local catSystem = addNavCategory("Stats & Hub", 9)
+local pageStats     = createTab("Stats & ETA", 10, catSystem)
+local pagePerf      = createTab("Performance", 11, catSystem)
+local pageSettings  = createTab("Settings", 12, catSystem)
 
 selectTab(tabs[1])
 
 -- === TAB 1: WAYPOINTS ===
-local wpGroup = createGroup(pageWaypoints, 1)
-local wpHeaderRow = wpGroup.makeRowBase("Saved Waypoints", "Save coordinates and teleport anytime.", 156, 58)
+local wpGroup = createGroup(pageWaypoints, 1, "Saved Waypoints", true)
+local wpHeaderRow = wpGroup.makeRowBase("Waypoints", "Save coordinates and teleport anytime.", 156, 50)
 
 local wpActionRow = Instance.new("Frame")
 wpActionRow.Size = UDim2.new(0, 142, 0, 30)
@@ -1172,7 +1263,7 @@ createToggle(wpMoveGroup, "Teleport Back on Death", "Return to death spot after 
 createToggle(wpMoveGroup, "Anti-Idle Protection", "Prevent 20-minute Roblox AFK kick.", antiIdle, function(v) antiIdle = v end, "antiIdle")
 
 -- === TAB 2: TRAINING ===
-local trainAutoGroup = createGroup(pageTraining, 1)
+local trainAutoGroup = createGroup(pageTraining, 1, "Auto Training", true)
 createToggle(trainAutoGroup, "Auto Movement Speed", "Fires Add_MS_Request continuously.", autoMS, function(v) autoMS = v end, "autoMS")
 createToggle(trainAutoGroup, "Auto Jump Force", "Fires Add_JF_Request continuously.", autoJF, function(v) autoJF = v end, "autoJF")
 local medToggle = createToggle(trainAutoGroup, "Auto Meditate (Psychic)", "Equips Meditate and syncs Meditation_Request.", autoMed, function(v)
@@ -1190,8 +1281,7 @@ createToggle(trainAutoGroup, "Auto Best Dumbbell", "Equips best unlocked Dumbbel
     autoBestFistWeight = v
 end, "autoBestFistWeight")
 
-local trainSummaryGroup = createGroup(pageTraining, 2)
-trainSummaryGroup.makeRowBase("Live Training Summary", nil, 16, 40)
+local trainSummaryGroup = createGroup(pageTraining, 2, "Live Training Summary & Zone ETA", true)
 local trainReadoutWrap = Instance.new("Frame")
 trainReadoutWrap.Size = UDim2.new(1, 0, 0, 0)
 trainReadoutWrap.AutomaticSize = Enum.AutomaticSize.Y
@@ -1214,7 +1304,7 @@ TrainStatsBox.TextSize = 12
 TrainStatsBox.Parent = trainReadoutWrap
 
 -- === TAB 3: ZONES & FARM ===
-local questGroup = createGroup(pageZones, 1)
+local questGroup = createGroup(pageZones, 1, "Quests & Rewards", true)
 createToggle(questGroup, "Auto Main Quest", "Auto trains required stats, kills Bullies & turns in.", autoMainQuest, function(v)
     autoMainQuest = v
     if not v then
@@ -1238,7 +1328,7 @@ do
     cfgApi.btns.BestGearBtn = BestGearBtn
 end
 
-local zoneGroup = createGroup(pageZones, 2)
+local zoneGroup = createGroup(pageZones, 2, "Zone Lock & Quest Status", true)
 local zoneRow = zoneGroup.makeRowBase("Training Zone Lock", "Lock and train your highest unlocked zone.", 192, 58)
 local ZoneBTBtn = createPillBtn(zoneRow, UDim2.new(0, 56, 0, 30), UDim2.new(1, -194, 0.5, -15), "BT", THEME.PillBg)
 local ZoneFSBtn = createPillBtn(zoneRow, UDim2.new(0, 56, 0, 30), UDim2.new(1, -132, 0.5, -15), "FS", THEME.PillBg)
@@ -1265,11 +1355,15 @@ ZoneStatusLbl.Font = Enum.Font.BuilderSansMedium
 ZoneStatusLbl.TextSize = 12
 ZoneStatusLbl.Parent = zoneReadoutWrap
 
-local farmGroup = createGroup(pageZones, 3)
+local farmGroup = createGroup(pageZones, 3, "BT + Mob Farm & 10T Hop", true)
 createToggle(farmGroup, "BT + Mob Farm", "Trains BT until Escape HP%, then farms mobs to 100%.", smartBTFarm, function(v)
     smartBTFarm = v
     smartFarmState = "BT"
 end, "smartBTFarm")
+createToggle(farmGroup, "Hop Low HP (10T)", "Escapes & server hops at Escape % HP while in 10T Lava2.", extState.hopOn10TLowHP, function(v)
+    extState.hopOn10TLowHP = v
+    if not v then extState.hop10THolding = false end
+end, "hopOn10TLowHP")
 
 local btZoneRow = farmGroup.makeRowBase("BT Training Zone", "Which Body Toughness zone to farm in.", 164, 58)
 local SmartBTZoneBtn = createDropdownPill(btZoneRow, UDim2.new(0, 144, 0, 30), UDim2.new(1, -158, 0.5, -15), "1B GreenFire")
@@ -1320,21 +1414,18 @@ FarmStatusLbl.Parent = fStatWrap
 cfgApi.btns.FarmStatusLbl = FarmStatusLbl
 
 -- === TAB 4: COMBAT ===
-local combatGroup = createGroup(pageCombat, 1)
+local combatGroup = createGroup(pageCombat, 1, "Primary Combat", true)
 createToggle(combatGroup, "Auto Hit NPCs", "Smart range & LOS combat against targeted mobs.", autoHitNPC, function(v) autoHitNPC = v end, "autoHitNPC")
 createToggle(combatGroup, "TP Behind NPC", "Teleports behind & slightly above target while attacking.", tpToNPC, function(v) tpToNPC = v end, "tpToNPC")
 createToggle(combatGroup, "Auto Extra Skills", "Uses unlocked skills (Punch, Hammer, Sword Rain, etc.).", useExtraSkills, function(v) useExtraSkills = v end, "useExtraSkills")
-createToggle(combatGroup, "Smart LOS Combat", "Adapts attacks by distance & skips tree/wall-blocked shots.", extState.smartCombatLOS, function(v) extState.smartCombatLOS = v end, "smartCombatLOS")
-createToggle(combatGroup, "Reposition on Blocked LOS", "Automatically steps/angles around trees & walls to clear shots.", extState.smartRepositionLOS, function(v) extState.smartRepositionLOS = v end, "smartRepositionLOS")
-createToggle(combatGroup, "Split Attacks (1-Shot)", "Splits ready skills across targets when every attack 1-shots.", extState.splitAttacks, function(v) extState.splitAttacks = v end, "splitAttacks")
 
 do
-    local combatMobRow = combatGroup.makeRowBase("Combat Target", "Choose a specific mob to farm standalone, or Nearest Any.", 164, 58)
+    local combatMobRow = combatGroup.makeRowBase("Combat Target", "Choose a specific mob to farm standalone, or Nearest Any.", 164, 50)
     local CombatMobBtn = createDropdownPill(combatMobRow, UDim2.new(0, 144, 0, 30), UDim2.new(1, -158, 0.5, -15), combatTargetOptions[combatTargetIdx].label)
     cfgApi.btns.CombatMobBtn = CombatMobBtn
 end
 
-local rangeRow = combatGroup.makeRowBase("Targeting Range", "Max distance to target mobs (double-click value for Inf).", 196, 58)
+local rangeRow = combatGroup.makeRowBase("Targeting Range", "Max distance to target mobs (double-click value for Inf).", 196, 50)
 
 local SliderLbl = Instance.new("TextButton")
 SliderLbl.Size = UDim2.new(0, 42, 0, 24)
@@ -1388,25 +1479,12 @@ SliderKnob.Parent = SliderTrack
 addCorner(SliderKnob, 7)
 
 do
-    local roamGroup = createGroup(pageCombat, 2)
-    createToggle(roamGroup, "Combat Area Cycle", "Teleports between selected mob areas every N sec or on clear.", extState.combatCycleEnabled, function(v)
-        extState.combatCycleEnabled = v
-    end, "combatCycleEnabled")
-
-    local areasRow = roamGroup.makeRowBase("Selected Areas", "Multi-select NPC areas to rotate through.", 164, 58)
-    local CombatAreasBtn = createDropdownPill(areasRow, UDim2.new(0, 144, 0, 30), UDim2.new(1, -158, 0.5, -15), "City Bully")
-    cfgApi.btns.CombatAreasBtn = CombatAreasBtn
-
-    local delayRow = roamGroup.makeRowBase("Area Cycle Delay", "Max time per area before switching (switches early on clear).", 144, 58)
-    local CycleDelayBtn = createDropdownPill(delayRow, UDim2.new(0, 124, 0, 30), UDim2.new(1, -138, 0.5, -15), extState.cycleDelayOptions[extState.combatCycleDelayIdx].label)
-    cfgApi.btns.CycleDelayBtn = CycleDelayBtn
-
     local cStatWrap = Instance.new("Frame")
     cStatWrap.Size = UDim2.new(1, 0, 0, 0)
     cStatWrap.AutomaticSize = Enum.AutomaticSize.Y
     cStatWrap.BackgroundTransparency = 1
-    cStatWrap.LayoutOrder = roamGroup.nextOrder()
-    cStatWrap.Parent = roamGroup.frame
+    cStatWrap.LayoutOrder = combatGroup.nextOrder()
+    cStatWrap.Parent = combatGroup.frame
     addPad(cStatWrap, 8, 14, 10, 14)
 
     local CombatStatusLbl = Instance.new("TextLabel")
@@ -1422,45 +1500,64 @@ do
     CombatStatusLbl.Text = "Combat: Idle  |  LOS Ready"
     CombatStatusLbl.Parent = cStatWrap
     cfgApi.btns.CombatStatusLbl = CombatStatusLbl
+
+    local combatAdvGroup = createGroup(pageCombat, 2, "Smart LOS & Target Split", false)
+    createToggle(combatAdvGroup, "Smart LOS Combat", "Adapts attacks by distance & skips tree/wall-blocked shots.", extState.smartCombatLOS, function(v) extState.smartCombatLOS = v end, "smartCombatLOS")
+    createToggle(combatAdvGroup, "Reposition on Blocked LOS", "Automatically steps/angles around trees & walls to clear shots.", extState.smartRepositionLOS, function(v) extState.smartRepositionLOS = v end, "smartRepositionLOS")
+    createToggle(combatAdvGroup, "Split Attacks (1-Shot)", "Splits ready skills across targets when every attack 1-shots.", extState.splitAttacks, function(v) extState.splitAttacks = v end, "splitAttacks")
+
+    local roamGroup = createGroup(pageCombat, 3, "Combat Area Cycle", false)
+    createToggle(roamGroup, "Combat Area Cycle", "Teleports between selected mob areas every N sec or on clear.", extState.combatCycleEnabled, function(v)
+        extState.combatCycleEnabled = v
+    end, "combatCycleEnabled")
+
+    local areasRow = roamGroup.makeRowBase("Selected Areas", "Multi-select NPC areas to rotate through.", 164, 50)
+    local CombatAreasBtn = createDropdownPill(areasRow, UDim2.new(0, 144, 0, 30), UDim2.new(1, -158, 0.5, -15), "City Bully")
+    cfgApi.btns.CombatAreasBtn = CombatAreasBtn
+
+    local delayRow = roamGroup.makeRowBase("Area Cycle Delay", "Max time per area before switching (switches early on clear).", 144, 50)
+    local CycleDelayBtn = createDropdownPill(delayRow, UDim2.new(0, 124, 0, 30), UDim2.new(1, -138, 0.5, -15), extState.cycleDelayOptions[extState.combatCycleDelayIdx].label)
+    cfgApi.btns.CycleDelayBtn = CycleDelayBtn
 end
 
 -- === TAB 5: STATS & ETA ===
-local statsGroup = createGroup(pageStats, 1)
-statsGroup.makeRowBase("Live Stats & Gain Rates", nil, 16, 40)
+local statsGroup = createGroup(pageStats, 1, "Live Stats & Gain Rates", true)
 
 local statsBody = Instance.new("Frame")
-statsBody.Size = UDim2.new(1, 0, 0, 220)
+statsBody.Size = UDim2.new(1, 0, 0, 120)
 statsBody.BackgroundTransparency = 1
 statsBody.LayoutOrder = statsGroup.nextOrder()
 statsBody.Parent = statsGroup.frame
-addPad(statsBody, 10, 14, 12, 14)
+addPad(statsBody, 8, 12, 10, 12)
 
-local function makeStatRow(y, col)
+local function makeStatRow(xScale, y, col)
     local l = Instance.new("TextLabel")
-    l.Size = UDim2.new(1, 0, 0, 20)
-    l.Position = UDim2.new(0, 0, 0, y)
+    l.Size = UDim2.new(0.49, 0, 0, 18)
+    l.Position = UDim2.new(xScale, 0, 0, y)
     l.BackgroundTransparency = 1
     l.TextXAlignment = Enum.TextXAlignment.Left
     l.TextColor3 = col
     l.Font = Enum.Font.BuilderSansMedium
-    l.TextSize = 13
+    l.TextSize = 12
+    l.TextTruncate = Enum.TextTruncate.AtEnd
     l.Text = "..."
     l.Parent = statsBody
     return l
 end
 
-local btRow     = makeStatRow(0,   Color3.fromRGB(246, 173, 122))
-local fsRow     = makeStatRow(22,  THEME.AccentBright)
-local psRow     = makeStatRow(44,  Color3.fromRGB(197, 152, 252))
-local msRow     = makeStatRow(66,  Color3.fromRGB(114, 214, 204))
-local jfRow     = makeStatRow(88,  Color3.fromRGB(129, 209, 150))
-local tokRow    = makeStatRow(110, Color3.fromRGB(244, 208, 118))
-local weightRow = makeStatRow(132, Color3.fromRGB(184, 191, 208))
-local hpRow     = makeStatRow(154, Color3.fromRGB(240, 134, 138))
-local shardRow  = makeStatRow(176, Color3.fromRGB(168, 196, 255))
+local btRow     = makeStatRow(0,    0,  Color3.fromRGB(246, 173, 122))
+local fsRow     = makeStatRow(0,    20, THEME.AccentBright)
+local psRow     = makeStatRow(0,    40, Color3.fromRGB(197, 152, 252))
+local shardRow  = makeStatRow(0,    60, Color3.fromRGB(168, 196, 255))
+local weightRow = makeStatRow(0,    80, Color3.fromRGB(184, 191, 208))
 
-local calcGroup = createGroup(pageStats, 2)
-local statKeys = {"MS", "JF", "BT", "FS", "PS", "TOK"}
+local msRow     = makeStatRow(0.51, 0,  Color3.fromRGB(114, 214, 204))
+local jfRow     = makeStatRow(0.51, 20, Color3.fromRGB(129, 209, 150))
+local tokRow    = makeStatRow(0.51, 40, Color3.fromRGB(244, 208, 118))
+local hpRow     = makeStatRow(0.51, 60, Color3.fromRGB(240, 134, 138))
+
+local calcGroup = createGroup(pageStats, 2, "Target Goal Calculator", true)
+local statKeys = {"MS", "JF", "BT", "FS", "PS", "TOK", "SHD"}
 local statOptions = {
     { key = "MS",  label = "Movement Speed (MS)" },
     { key = "JF",  label = "Jump Force (JF)" },
@@ -1468,14 +1565,15 @@ local statOptions = {
     { key = "FS",  label = "Fist Strength (FS)" },
     { key = "PS",  label = "Psychic Power (PS)" },
     { key = "TOK", label = "Tokens (TOK)" },
+    { key = "SHD", label = "Shards (SHD)" },
 }
 local selectedStatIdx = 1
 
-local statSelRow = calcGroup.makeRowBase("Target Stat", "Stat or Tokens to track in the Goal Calculator.", 152, 58)
+local statSelRow = calcGroup.makeRowBase("Target Stat", "Stat, Tokens or Shards to track in the Goal Calculator.", 152, 58)
 local StatCycleBtn = createDropdownPill(statSelRow, UDim2.new(0, 132, 0, 30), UDim2.new(1, -146, 0.5, -15), "MS")
 cfgApi.btns.StatCycleBtn = StatCycleBtn
 
-local goalValRow = calcGroup.makeRowBase("Goal Target", "Enter target value (e.g. 250K, 5M, 100M).", 152, 58)
+local goalValRow = calcGroup.makeRowBase("Goal Target", "Enter target value (e.g. 250K, 5M, 25K).", 152, 58)
 local GoalBox = Instance.new("TextBox")
 cfgApi.btns.GoalBox = GoalBox
 GoalBox.Size = UDim2.new(0, 132, 0, 30)
@@ -1530,7 +1628,7 @@ end)
 -- === TAB 6: UTILITY ===
 local TargetPlrBtn, refreshViewBtn
 local function initUtilityTab()
-local visGroup = createGroup(pageUtility, 1)
+local visGroup = createGroup(pageUtility, 1, "ESP & Visibility", true)
 createToggle(visGroup, "Reveal Invisible Players", "Locally reveals players using T-invisibility without ESP.", revealInvis, function(v)
     setRevealInvis(v)
 end, "revealInvis")
@@ -1560,8 +1658,8 @@ EspRangeBtn.Activated:Connect(function()
     )
 end)
 
-local miscGroup = createGroup(pageUtility, 2)
-local tpPlrRow = miscGroup.makeRowBase("Target Player", "Pick a player to inspect, teleport or spectate.", 276, 58)
+local miscGroup = createGroup(pageUtility, 2, "Player & Map Teleports", true)
+local tpPlrRow = miscGroup.makeRowBase("Target Player", "Pick a player to inspect, teleport or spectate.", 276, 50)
 TargetPlrBtn = createDropdownPill(tpPlrRow, UDim2.new(0, 152, 0, 30), UDim2.new(1, -264, 0.5, -15), "Select...")
 cfgApi.btns.TargetPlrBtn = TargetPlrBtn
 local TpPlrBtn = createPillBtn(tpPlrRow, UDim2.new(0, 44, 0, 30), UDim2.new(1, -106, 0.5, -15), "TP", THEME.PillBg)
@@ -1594,38 +1692,39 @@ local MapLocBtn = createDropdownPill(mapLocRow, UDim2.new(0, 148, 0, 30), UDim2.
 cfgApi.btns.MapLocBtn = MapLocBtn
 local MapTpBtn = createPillBtn(mapLocRow, UDim2.new(0, 46, 0, 30), UDim2.new(1, -60, 0.5, -15), "TP", THEME.PillBg)
 
-createToggle(miscGroup, "Auto Conceal Aura", "Automatically hides your power aura once AuraToggle unlocks.", autoConcealAura, function(v)
+local worldGroup = createGroup(pageUtility, 3, "Character & Lighting", false)
+createToggle(worldGroup, "Auto Conceal Aura", "Automatically hides your power aura once AuraToggle unlocks.", autoConcealAura, function(v)
     autoConcealAura = v
 end, "autoConcealAura")
-createToggle(miscGroup, "Auto Invis", "Auto activates Skill_Invisible & re-cloaks between attacks.", extState.autoInvis, function(v)
+createToggle(worldGroup, "Auto Invis", "Auto activates Skill_Invisible & re-cloaks between attacks.", extState.autoInvis, function(v)
     extState.autoInvis = v
     if v and extState.fn.tryAutoInvis then
         task.spawn(extState.fn.tryAutoInvis)
     end
 end, "autoInvis")
-createToggle(miscGroup, "Fullbright", "Keeps dark caves and night lighting bright.", fullbright, function(v)
+createToggle(worldGroup, "Fullbright", "Keeps dark caves and night lighting bright.", fullbright, function(v)
     setFullbright(v)
 end, "fullbright")
-createToggle(miscGroup, "Dark Mode (Eye Saver)", "Dim night ambiance, warm tint & zero bloom/glare.", extState.eyeDarkMode, function(v)
+createToggle(worldGroup, "Dark Mode (Eye Saver)", "Dim night ambiance, warm tint & zero bloom/glare.", extState.eyeDarkMode, function(v)
     if extState.fn.setEyeDarkMode then extState.fn.setEyeDarkMode(v) else extState.eyeDarkMode = v end
 end, "eyeDarkMode")
-createToggle(miscGroup, "Unlock Max Zoom", "Extends camera zoom distance to 1500 studs across the map.", unlockZoom, function(v)
+createToggle(worldGroup, "Unlock Max Zoom", "Extends camera zoom distance to 1500 studs across the map.", unlockZoom, function(v)
     setUnlockZoom(v)
 end, "unlockZoom")
-createToggle(miscGroup, "Ctrl + Click TP", "Hold Ctrl + Left Click anywhere in the world to teleport.", ctrlClickTP, function(v)
+createToggle(worldGroup, "Ctrl + Click TP", "Hold Ctrl + Left Click anywhere in the world to teleport.", ctrlClickTP, function(v)
     setCtrlClickTP(v)
 end, "ctrlClickTP")
-createToggle(miscGroup, "Noclip", "Pass freely through walls, caves & map collisions.", noclip, function(v)
+createToggle(worldGroup, "Noclip", "Pass freely through walls, caves & map collisions.", noclip, function(v)
     setNoclip(v)
 end, "noclip")
 
 -- === DEDICATED SAFE ESCAPE TAB ===
-local guardGroup = createGroup(pageEscape, 1)
+local guardGroup = createGroup(pageEscape, 1, "AFK Safe Escape & Guard", true)
 createToggle(guardGroup, "AFK Safe Escape", "Teleports to safe spot when HP drops below Safe %.", extState.safeEscapeEnabled, function(v)
     if extState.fn.setSafeEscape then extState.fn.setSafeEscape(v) else extState.safeEscapeEnabled = v end
 end, "safeEscapeEnabled")
 
-local safeEscRow = guardGroup.makeRowBase("Safe Escape HP %", "Health threshold to trigger safe escape.", 144, 58)
+local safeEscRow = guardGroup.makeRowBase("Safe Escape HP %", "Health threshold to trigger safe escape.", 144, 50)
 local SafeEscPctBtn = createDropdownPill(safeEscRow, UDim2.new(0, 124, 0, 30), UDim2.new(1, -138, 0.5, -15), extState.safePctOptions[extState.safeEscapePctIdx].label)
 cfgApi.btns.SafeEscPctBtn = SafeEscPctBtn
 SafeEscPctBtn.Activated:Connect(function()
@@ -1635,7 +1734,7 @@ SafeEscPctBtn.Activated:Connect(function()
     end, 134)
 end)
 
-local safeDestRow = guardGroup.makeRowBase("Safe Destination", "Where Safe Escape & Proximity Guard teleport.", 176, 58)
+local safeDestRow = guardGroup.makeRowBase("Safe Destination", "Where Safe Escape & Proximity Guard teleport.", 176, 50)
 local SafeDestBtn = createDropdownPill(safeDestRow, UDim2.new(0, 156, 0, 30), UDim2.new(1, -170, 0.5, -15), extState.safeDestOptions[extState.safeEscapeDestIdx].label)
 cfgApi.btns.SafeDestBtn = SafeDestBtn
 SafeDestBtn.Activated:Connect(function()
@@ -1648,36 +1747,6 @@ end)
 createToggle(guardGroup, "Proximity Guard", "Escapes or server hops if nearby players threaten AFK.", extState.proxGuardEnabled, function(v)
     if extState.fn.setProxGuard then extState.fn.setProxGuard(v) else extState.proxGuardEnabled = v end
 end, "proxGuardEnabled")
-
-local proxDistRow = guardGroup.makeRowBase("Guard Distance", "Detection radius around your AFK spot.", 154, 58)
-local ProxDistBtn = createDropdownPill(proxDistRow, UDim2.new(0, 134, 0, 30), UDim2.new(1, -148, 0.5, -15), extState.proxDistOptions[extState.proxDistIdx].label)
-cfgApi.btns.ProxDistBtn = ProxDistBtn
-ProxDistBtn.Activated:Connect(function()
-    openDropdown(ProxDistBtn, extState.proxDistOptions, function(i) return i == extState.proxDistIdx end, function(i, opt)
-        extState.proxDistIdx = i
-        ProxDistBtn.Text = opt.label
-    end, 144)
-end)
-
-local proxFilterRow = guardGroup.makeRowBase("Target Filter", "Which players trigger Proximity Guard.", 168, 58)
-local ProxFilterBtn = createDropdownPill(proxFilterRow, UDim2.new(0, 148, 0, 30), UDim2.new(1, -162, 0.5, -15), extState.proxFilterOptions[extState.proxFilterIdx].label)
-cfgApi.btns.ProxFilterBtn = ProxFilterBtn
-ProxFilterBtn.Activated:Connect(function()
-    openDropdown(ProxFilterBtn, extState.proxFilterOptions, function(i) return i == extState.proxFilterIdx end, function(i, opt)
-        extState.proxFilterIdx = i
-        ProxFilterBtn.Text = opt.label
-    end, 158)
-end)
-
-local proxActRow = guardGroup.makeRowBase("Guard Action", "Response when a player triggers Proximity Guard.", 168, 58)
-local ProxActionBtn = createDropdownPill(proxActRow, UDim2.new(0, 148, 0, 30), UDim2.new(1, -162, 0.5, -15), extState.proxActionOptions[extState.proxActionIdx].label)
-cfgApi.btns.ProxActionBtn = ProxActionBtn
-ProxActionBtn.Activated:Connect(function()
-    openDropdown(ProxActionBtn, extState.proxActionOptions, function(i) return i == extState.proxActionIdx end, function(i, opt)
-        extState.proxActionIdx = i
-        ProxActionBtn.Text = opt.label
-    end, 162)
-end)
 
 local guardWrap = Instance.new("Frame")
 guardWrap.Size = UDim2.new(1, 0, 0, 0)
@@ -1701,9 +1770,59 @@ GuardStatusLbl.Text = "Guard: Idle  |  Enable Safe Escape or Proximity Guard"
 GuardStatusLbl.Parent = guardWrap
 cfgApi.btns.GuardStatusLbl = GuardStatusLbl
 
+do
+    local proxTuneGroup = createGroup(pageEscape, 2, "Proximity Guard Tuning", false)
+
+    local proxDistRow = proxTuneGroup.makeRowBase("Guard Distance", "Detection radius around your AFK spot.", 154, 50)
+    local ProxDistBtn = createDropdownPill(proxDistRow, UDim2.new(0, 134, 0, 30), UDim2.new(1, -148, 0.5, -15), extState.proxDistOptions[extState.proxDistIdx].label)
+    cfgApi.btns.ProxDistBtn = ProxDistBtn
+    ProxDistBtn.Activated:Connect(function()
+        openDropdown(ProxDistBtn, extState.proxDistOptions, function(i) return i == extState.proxDistIdx end, function(i, opt)
+            extState.proxDistIdx = i
+            ProxDistBtn.Text = opt.label
+        end, 144)
+    end)
+
+    local proxFilterRow = proxTuneGroup.makeRowBase("Target Filter", "Which players trigger Proximity Guard.", 168, 50)
+    local ProxFilterBtn = createDropdownPill(proxFilterRow, UDim2.new(0, 148, 0, 30), UDim2.new(1, -162, 0.5, -15), extState.proxFilterOptions[extState.proxFilterIdx].label)
+    cfgApi.btns.ProxFilterBtn = ProxFilterBtn
+    ProxFilterBtn.Activated:Connect(function()
+        openDropdown(ProxFilterBtn, extState.proxFilterOptions, function(i) return i == extState.proxFilterIdx end, function(i, opt)
+            extState.proxFilterIdx = i
+            ProxFilterBtn.Text = opt.label
+        end, 158)
+    end)
+
+    local proxActRow = proxTuneGroup.makeRowBase("Guard Action", "Response when a player triggers Proximity Guard.", 168, 50)
+    local ProxActionBtn = createDropdownPill(proxActRow, UDim2.new(0, 148, 0, 30), UDim2.new(1, -162, 0.5, -15), extState.proxActionOptions[extState.proxActionIdx].label)
+    cfgApi.btns.ProxActionBtn = ProxActionBtn
+    ProxActionBtn.Activated:Connect(function()
+        openDropdown(ProxActionBtn, extState.proxActionOptions, function(i) return i == extState.proxActionIdx end, function(i, opt)
+            extState.proxActionIdx = i
+            ProxActionBtn.Text = opt.label
+        end, 162)
+    end)
+end
+
 -- === DEDICATED PERFORMANCE TAB (ISOLATED FROM COMBAT / EFFECTS) ===
 do
-    local perfGroup = createGroup(pagePerf, 1)
+    local perfGroup = createGroup(pagePerf, 1, "Performance Optimization", true)
+    local presetRow = perfGroup.makeRowBase("Full Perf Preset", "Toggle every map, tree, building & VFX optimization cleanly.", 142, 48)
+    local perfAllOnBtn = createPillBtn(presetRow, UDim2.new(0, 60, 0, 28), UDim2.new(1, -134, 0.5, -14), "All ON", THEME.SuccessTintBg)
+    perfAllOnBtn.TextColor3 = THEME.SuccessText
+    local pOnSt = perfAllOnBtn:FindFirstChildOfClass("UIStroke")
+    if pOnSt then pOnSt.Color = THEME.SuccessTintBorder; pOnSt.Transparency = 0 end
+    local perfAllOffBtn = createPillBtn(presetRow, UDim2.new(0, 62, 0, 28), UDim2.new(1, -68, 0.5, -14), "All OFF", THEME.PillBg)
+
+    local PERF_KEYS = { "lowRender", "clearTrees", "hideBuildings", "hideClutter", "hideAttackVFX", "noFogBlur" }
+    local function setAllPerfModules(on)
+        for _, k in ipairs(PERF_KEYS) do
+            local t = cfgApi.toggles[k]
+            if t then t.setAndApply(on) end
+        end
+    end
+    perfAllOnBtn.Activated:Connect(function() setAllPerfModules(true) end)
+    perfAllOffBtn.Activated:Connect(function() setAllPerfModules(false) end)
     createToggle(perfGroup, "Low Render Mode (Potato)", "Map-only SmoothPlastic, Quality 1 & no shadows; safe for combat.", extState.lowRender, function(v)
         if extState.fn.setLowRender then extState.fn.setLowRender(v) else extState.lowRender = v end
     end, "lowRender")
@@ -1829,8 +1948,8 @@ initUtilityTab()
 
 -- === TAB 7: SETTINGS (CONFIG & SMART SERVER HOP) ===
 local function initSettingsTab()
-    local cfgGroup = createGroup(pageSettings, 1)
-    local profRow = cfgGroup.makeRowBase("Config Profile", "Save, load or switch waypoints & all settings.", 254, 58)
+    local cfgGroup = createGroup(pageSettings, 1, "Config Profiles", true)
+    local profRow = cfgGroup.makeRowBase("Active Profile", "Save, load or switch waypoints & all settings.", 254, 50)
     local ProfileBtn = createDropdownPill(profRow, UDim2.new(0, 126, 0, 30), UDim2.new(1, -244, 0.5, -15), extState.activeProfile)
     local SaveCfgBtn = createPillBtn(profRow, UDim2.new(0, 46, 0, 30), UDim2.new(1, -112, 0.5, -15), "Save", THEME.SuccessTintBg)
     SaveCfgBtn.TextColor3 = THEME.SuccessText
@@ -1841,31 +1960,6 @@ local function initSettingsTab()
     local ldSt = LoadCfgBtn:FindFirstChildOfClass("UIStroke")
     if ldSt then ldSt.Color = THEME.AccentZoneBorder; ldSt.Transparency = 0 end
     cfgApi.btns.ProfileBtn = ProfileBtn
-
-    local manageRow = cfgGroup.makeRowBase("Manage Profile", "Create a profile, delete active or reset all.", 278, 58)
-    local ProfileNameBox = Instance.new("TextBox")
-    ProfileNameBox.Size = UDim2.new(0, 104, 0, 30)
-    ProfileNameBox.Position = UDim2.new(1, -270, 0.5, -15)
-    ProfileNameBox.BackgroundColor3 = THEME.InputBg
-    ProfileNameBox.Text = ""
-    ProfileNameBox.PlaceholderText = "name..."
-    ProfileNameBox.TextXAlignment = Enum.TextXAlignment.Left
-    ProfileNameBox.TextColor3 = THEME.TextPrimary
-    ProfileNameBox.PlaceholderColor3 = THEME.TextMuted
-    ProfileNameBox.Font = Enum.Font.BuilderSansMedium
-    ProfileNameBox.TextSize = 12
-    ProfileNameBox.ClearTextOnFocus = false
-    ProfileNameBox.Parent = manageRow
-    addCorner(ProfileNameBox, 7)
-    addStroke(ProfileNameBox, THEME.BorderSoft, 1)
-    addPad(ProfileNameBox, 0, 8, 0, 8)
-
-    local CreateCfgBtn = createPillBtn(manageRow, UDim2.new(0, 44, 0, 30), UDim2.new(1, -160, 0.5, -15), "New", THEME.PillBg)
-    local DelCfgBtn = createPillBtn(manageRow, UDim2.new(0, 42, 0, 30), UDim2.new(1, -110, 0.5, -15), "Del", THEME.DangerTintBg)
-    DelCfgBtn.TextColor3 = THEME.DangerText
-    local dlSt = DelCfgBtn:FindFirstChildOfClass("UIStroke")
-    if dlSt then dlSt.Color = THEME.DangerTintBorder; dlSt.Transparency = 0 end
-    local ResetCfgBtn = createPillBtn(manageRow, UDim2.new(0, 48, 0, 30), UDim2.new(1, -62, 0.5, -15), "Reset", THEME.PillBg)
 
     local autoLoadToggle = createToggle(cfgGroup, "Auto-Load Profile", "Automatically apply active profile when launching script.", extState.autoLoadConfig, function(v)
         if extState.fn.setAutoLoad then extState.fn.setAutoLoad(v) else extState.autoLoadConfig = v end
@@ -1893,6 +1987,32 @@ local function initSettingsTab()
     CfgStatusLbl.Text = "Config: Ready  |  Folder: SPTS_Tekkit"
     CfgStatusLbl.Parent = cfgWrap
     cfgApi.btns.CfgStatusLbl = CfgStatusLbl
+
+    local cfgManageGroup = createGroup(pageSettings, 2, "Profile Tools (Create / Delete / Reset)", false)
+    local manageRow = cfgManageGroup.makeRowBase("Manage Profile", "Create a profile, delete active or reset all.", 278, 50)
+    local ProfileNameBox = Instance.new("TextBox")
+    ProfileNameBox.Size = UDim2.new(0, 104, 0, 30)
+    ProfileNameBox.Position = UDim2.new(1, -270, 0.5, -15)
+    ProfileNameBox.BackgroundColor3 = THEME.InputBg
+    ProfileNameBox.Text = ""
+    ProfileNameBox.PlaceholderText = "name..."
+    ProfileNameBox.TextXAlignment = Enum.TextXAlignment.Left
+    ProfileNameBox.TextColor3 = THEME.TextPrimary
+    ProfileNameBox.PlaceholderColor3 = THEME.TextMuted
+    ProfileNameBox.Font = Enum.Font.BuilderSansMedium
+    ProfileNameBox.TextSize = 12
+    ProfileNameBox.ClearTextOnFocus = false
+    ProfileNameBox.Parent = manageRow
+    addCorner(ProfileNameBox, 7)
+    addStroke(ProfileNameBox, THEME.BorderSoft, 1)
+    addPad(ProfileNameBox, 0, 8, 0, 8)
+
+    local CreateCfgBtn = createPillBtn(manageRow, UDim2.new(0, 44, 0, 30), UDim2.new(1, -160, 0.5, -15), "New", THEME.PillBg)
+    local DelCfgBtn = createPillBtn(manageRow, UDim2.new(0, 42, 0, 30), UDim2.new(1, -110, 0.5, -15), "Del", THEME.DangerTintBg)
+    DelCfgBtn.TextColor3 = THEME.DangerText
+    local dlSt = DelCfgBtn:FindFirstChildOfClass("UIStroke")
+    if dlSt then dlSt.Color = THEME.DangerTintBorder; dlSt.Transparency = 0 end
+    local ResetCfgBtn = createPillBtn(manageRow, UDim2.new(0, 48, 0, 30), UDim2.new(1, -62, 0.5, -15), "Reset", THEME.PillBg)
 
     ProfileBtn.Activated:Connect(function()
         local list = extState.fn.listProfiles and extState.fn.listProfiles() or { "default" }
@@ -1931,34 +2051,12 @@ local function initSettingsTab()
         if extState.fn.resetDefaults then extState.fn.resetDefaults() end
     end)
 
-    local srvGroup = createGroup(pageSettings, 2)
+    local srvGroup = createGroup(pageSettings, 3, "Smart Server Hop", true)
     createToggle(srvGroup, "Auto-Rejoin Script on Hop", "Uses queue_on_teleport to reload the hub automatically after hopping.", extState.autoExecOnHop, function(v)
         if extState.fn.setAutoExecOnHop then extState.fn.setAutoExecOnHop(v) else extState.autoExecOnHop = v end
     end, "autoExecOnHop")
 
-    local hopSrcRow = srvGroup.makeRowBase("Rejoin Script Source", "Which GitHub branch queue_on_teleport runs + copy AutoExec.", 236, 58)
-    local HopSourceBtn = createDropdownPill(hopSrcRow, UDim2.new(0, 136, 0, 30), UDim2.new(1, -228, 0.5, -15), extState.hopSourceOptions[extState.hopSourceIdx].label)
-    cfgApi.btns.HopSourceBtn = HopSourceBtn
-    local CopyExecBtn = createPillBtn(hopSrcRow, UDim2.new(0, 74, 0, 30), UDim2.new(1, -86, 0.5, -15), "Copy Exec", THEME.PillBg)
-    CopyExecBtn.Activated:Connect(function()
-        local opt = extState.hopSourceOptions[extState.hopSourceIdx] or extState.hopSourceOptions[1]
-        local ls = string.format('loadstring(game:HttpGet("%s"))()', opt.url)
-        if type(setclipboard) == "function" then
-            pcall(setclipboard, ls)
-            CfgStatusLbl.Text = "Copied AutoExec loadstring for " .. opt.label
-        elseif cfgApi.btns.SrvStatusLbl then
-            cfgApi.btns.SrvStatusLbl.Text = ls
-        end
-    end)
-    HopSourceBtn.Activated:Connect(function()
-        openDropdown(HopSourceBtn, extState.hopSourceOptions, function(i) return i == extState.hopSourceIdx end, function(i, opt)
-            extState.hopSourceIdx = i
-            HopSourceBtn.Text = opt.label
-            if extState.fn.saveMeta then extState.fn.saveMeta() end
-        end, 168)
-    end)
-
-    local hopRow = srvGroup.makeRowBase("Hop Threshold", "Max player count required before switching.", 176, 58)
+    local hopRow = srvGroup.makeRowBase("Hop Threshold", "Max player count required before switching.", 176, 50)
     local HopMaxBtn = createDropdownPill(hopRow, UDim2.new(0, 156, 0, 30), UDim2.new(1, -170, 0.5, -15), extState.hopMaxOptions[extState.hopMaxIdx].label)
     cfgApi.btns.HopMaxBtn = HopMaxBtn
     HopMaxBtn.Activated:Connect(function()
@@ -1968,7 +2066,7 @@ local function initSettingsTab()
         end, 166)
     end)
 
-    local actRow = srvGroup.makeRowBase("Server Hop", "Scans for a matching low-pop server before switching.", 234, 58)
+    local actRow = srvGroup.makeRowBase("Server Hop", "Scans for a matching low-pop server before switching.", 234, 50)
     local ScanSrvBtn = createPillBtn(actRow, UDim2.new(0, 56, 0, 30), UDim2.new(1, -226, 0.5, -15), "Scan", THEME.PillBg)
     local SmartHopBtn = createPillBtn(actRow, UDim2.new(0, 84, 0, 30), UDim2.new(1, -164, 0.5, -15), "Smart Hop", THEME.AccentZone)
     local hpSt = SmartHopBtn:FindFirstChildOfClass("UIStroke")
@@ -1996,6 +2094,29 @@ local function initSettingsTab()
     SrvStatusLbl.Text = string.format("Current: %s (%d players)  |  Press Scan or Smart Hop", string.sub(game.JobId, 1, 8), #Players:GetPlayers())
     SrvStatusLbl.Parent = srvWrap
     cfgApi.btns.SrvStatusLbl = SrvStatusLbl
+
+    local srvSrcGroup = createGroup(pageSettings, 4, "Rejoin Script Source", false)
+    local hopSrcRow = srvSrcGroup.makeRowBase("AutoExec Branch", "Which GitHub branch queue_on_teleport runs + copy AutoExec.", 236, 50)
+    local HopSourceBtn = createDropdownPill(hopSrcRow, UDim2.new(0, 136, 0, 30), UDim2.new(1, -228, 0.5, -15), extState.hopSourceOptions[extState.hopSourceIdx].label)
+    cfgApi.btns.HopSourceBtn = HopSourceBtn
+    local CopyExecBtn = createPillBtn(hopSrcRow, UDim2.new(0, 74, 0, 30), UDim2.new(1, -86, 0.5, -15), "Copy Exec", THEME.PillBg)
+    CopyExecBtn.Activated:Connect(function()
+        local opt = extState.hopSourceOptions[extState.hopSourceIdx] or extState.hopSourceOptions[1]
+        local ls = string.format('loadstring(game:HttpGet("%s"))()', opt.url)
+        if type(setclipboard) == "function" then
+            pcall(setclipboard, ls)
+            CfgStatusLbl.Text = "Copied AutoExec loadstring for " .. opt.label
+        elseif cfgApi.btns.SrvStatusLbl then
+            cfgApi.btns.SrvStatusLbl.Text = ls
+        end
+    end)
+    HopSourceBtn.Activated:Connect(function()
+        openDropdown(HopSourceBtn, extState.hopSourceOptions, function(i) return i == extState.hopSourceIdx end, function(i, opt)
+            extState.hopSourceIdx = i
+            HopSourceBtn.Text = opt.label
+            if extState.fn.saveMeta then extState.fn.saveMeta() end
+        end, 168)
+    end)
 
     ScanSrvBtn.Activated:Connect(function()
         if extState.fn.scanServers then task.spawn(extState.fn.scanServers) end
@@ -2468,6 +2589,7 @@ local function ensureAirPlatform(part)
     local excl = { LocalPlayer.Character }
     if zonePlatform then table.insert(excl, zonePlatform) end
     params.FilterDescendantsInstances = excl
+    params.RespectCanCollide = true
     local hit = workspace:Raycast(part.Position, Vector3.new(0, -12, 0), params)
     if hit then
         clearZonePlatform()
@@ -3730,7 +3852,7 @@ function GH.isSpotOpen(cand)
         return false
     end
     local params = GH.buildLOSParams(nil)
-    local tHit = workspace:Raycast(cand + Vector3.new(0, 12, 0), Vector3.new(0, -12.5, 0), params)
+    local tHit = workspace:Raycast(cand + Vector3.new(0, 4.5, 0), Vector3.new(0, -5.0, 0), params)
     if tHit and not isNonBlockingMapPart(tHit.Instance, map) and tHit.Position.Y > (cand.Y - 0.5) then
         return false
     end
@@ -3741,11 +3863,32 @@ local function findWalkableGroundY(x, z, refY)
     local map = workspace:FindFirstChild("Map")
     local origin = Vector3.new(x, refY + 24, z)
     local down = Vector3.new(0, -52, 0)
-    local params = GH.buildLOSParams(nil)
-    local hit = workspace:Raycast(origin, down, params)
-    local bestY = (hit and hit.Position.Y) or nil
+    local char = LocalPlayer.Character
+    local mons = workspace:FindFirstChild("Monsters")
+    local eff = workspace:FindFirstChild("Effects")
+    local solidParams = GH.solidFloorParams
+    if not solidParams or GH.solidFloorChar ~= char or GH.solidFloorMons ~= mons then
+        solidParams = RaycastParams.new()
+        solidParams.FilterType = Enum.RaycastFilterType.Exclude
+        local excl = {}
+        if char then table.insert(excl, char) end
+        if mons then table.insert(excl, mons) end
+        if eff then table.insert(excl, eff) end
+        if map then
+            for name in pairs(NON_BLOCKING_MAP_CONTAINERS) do
+                local child = map:FindFirstChild(name)
+                if child then table.insert(excl, child) end
+            end
+        end
+        solidParams.FilterDescendantsInstances = excl
+        solidParams.RespectCanCollide = true
+        GH.solidFloorParams = solidParams
+        GH.solidFloorChar = char
+        GH.solidFloorMons = mons
+    end
+    local hit = workspace:Raycast(origin, down, solidParams)
+    local bestY = (hit and not isNonBlockingMapPart(hit.Instance, map) and hit.Position.Y) or nil
     if map then
-        local pEnd = origin + down
         local grid = GH.ensureLOSGrid()
         if grid then
             local gx = math.floor(x / LOS_GRID_CELL)
@@ -3755,7 +3898,11 @@ local function findWalkableGroundY(x, z, refY)
             if bucket then
                 for i = 1, #bucket do
                     local p = bucket[i]
-                    if p.Parent and not isNonBlockingMapPart(p, map) and rayIntersectsPartOBB(origin, down, p, 0.1) then
+                    if p.Parent and p.CanCollide
+                        and not (GH.hiddenClutterParts and GH.hiddenClutterParts[p])
+                        and not (GH.clearedTreeParts and GH.clearedTreeParts[p])
+                        and not isNonBlockingMapPart(p, map)
+                        and rayIntersectsPartOBB(origin, down, p, 0.1) then
                         local topY = p.Position.Y + p.Size.Y * 0.5
                         if topY <= refY + 22 and topY >= refY - 20 and (not bestY or topY > bestY) then
                             bestY = topY
@@ -3887,7 +4034,7 @@ task.spawn(function()
     while ScreenGui.Parent do
         local inSmartFarm = (smartBTFarm and smartFarmState == "BULLY")
         local inCycle = (extState.combatCycleEnabled and not guardHolding and not mqKillBully and not smartBTFarm and not activeZoneStat)
-        if (autoHitNPC or mqKillBully or inSmartFarm or inCycle) and not guardHolding then
+        if (autoHitNPC or mqKillBully or inSmartFarm or inCycle) and not guardHolding and not extState.hop10THolding then
             local char = LocalPlayer.Character
             local hum = char and char:FindFirstChildOfClass("Humanoid")
             local myRoot = char and char:FindFirstChild("HumanoidRootPart")
@@ -4275,7 +4422,7 @@ task.spawn(function()
     end
 end)
 
--- Fast Configurable BT + Multi-Mob Farm loop (checks HP every 0.15s)
+-- Fast Configurable BT + Multi-Mob Farm + 10T Low-HP Server Hop loop
 local function getMobAreaCFrame(spawnKey)
     local cPos = GH.getSpawnCenter(spawnKey or "1")
     if cPos then
@@ -4284,20 +4431,65 @@ local function getMobAreaCFrame(spawnKey)
     return CFrame.new(550, 252, 600)
 end
 
+local function get10THopSafeCFrame()
+    local safeDestOpt = extState.safeDestOptions[extState.safeEscapeDestIdx] or extState.safeDestOptions[1]
+    return (safeDestOpt and resolveMapLocCFrame(safeDestOpt)) or CFrame.new(445, 251, 882)
+end
+
 task.spawn(function()
     while ScreenGui.Parent do
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local btCfg = smartBTZones[smartBTZoneIdx]
+        local lava2Part = (extState.hopOn10TLowHP or extState.hop10THolding) and findZonePart("BodyToughness", "LavaPart2") or nil
+        local insideLava2 = (lava2Part and root and isInsidePart(root.Position, lava2Part)) or false
+        local targeting10T = (btCfg and btCfg.part == "LavaPart2" and smartBTFarm and smartFarmState == "BT") or insideLava2
+
+        if extState.hop10THolding then
+            local safeCF = get10THopSafeCFrame()
+            if root and lava2Part and (root.Position - lava2Part.Position).Magnitude < 60 then
+                tpTo(safeCF)
+            end
+            local hpPct = (hum and hum.Health > 0 and hum.MaxHealth > 0) and (hum.Health / hum.MaxHealth) or 0
+            if not extState.hopOn10TLowHP or (not extState.hopBusy and hpPct >= 0.99 and (tick() - (extState.last10THopTry or 0)) >= 2.5) then
+                extState.hop10THolding = false
+            end
+            task.wait(0.25)
+            continue
+        end
+
+        if extState.hopOn10TLowHP and not guardHolding and targeting10T and hum and root and hum.Health > 0 and hum.MaxHealth > 0 then
+            local hpPct = hum.Health / hum.MaxHealth
+            if hpPct <= (smartEscapePct / 100) then
+                extState.hop10THolding = true
+                zoneGeneration += 1
+                clearZonePlatform()
+                pcall(stopSoulAttackNPC)
+                tpTo(get10THopSafeCFrame())
+                if cfgApi.btns.FarmStatusLbl then
+                    cfgApi.btns.FarmStatusLbl.TextColor3 = THEME.DangerText
+                    cfgApi.btns.FarmStatusLbl.Text = string.format("10T Low HP (%.0f%%) -> Escaped & hopping server!", hpPct * 100)
+                end
+                task.wait(0.08)
+                if (tick() - (extState.last10THopTry or 0)) >= 8 and extState.fn.smartHop then
+                    extState.last10THopTry = tick()
+                    task.spawn(extState.fn.smartHop, nil, true)
+                end
+                task.wait(0.25)
+                continue
+            end
+        end
+
         if smartBTFarm and not guardHolding then
-            local char = LocalPlayer.Character
-            local hum = char and char:FindFirstChildOfClass("Humanoid")
-            local root = char and char:FindFirstChild("HumanoidRootPart")
             if hum and root and hum.Health > 0 and hum.MaxHealth > 0 then
                 local hpPct = hum.Health / hum.MaxHealth
-                local btCfg = smartBTZones[smartBTZoneIdx]
                 local mobKeys = GH.getOrderedMobKeys(extState.smartFarmMobSet)
                 GH.smartMobIdx = GH.smartMobIdx or 1
                 if GH.smartMobIdx > #mobKeys then GH.smartMobIdx = 1 end
 
-                if smartFarmState == "BT" and hpPct <= (smartEscapePct / 100) then
+                local use10THopInstead = extState.hopOn10TLowHP and btCfg.part == "LavaPart2"
+                if not use10THopInstead and smartFarmState == "BT" and hpPct <= (smartEscapePct / 100) then
                     smartFarmState = "BULLY"
                     GH.smartMobArrive = tick()
                     tpTo(getMobAreaCFrame(mobKeys[GH.smartMobIdx]))
@@ -4330,10 +4522,10 @@ task.spawn(function()
                     end
                 end
             end
-            task.wait(0.15)
+            task.wait((btCfg.part == "LavaPart2" and smartFarmState == "BT") and 0.05 or 0.15)
         else
             GH.smartActiveMobKey = nil
-            task.wait(0.3)
+            task.wait((extState.hopOn10TLowHP and targeting10T) and 0.05 or 0.3)
         end
     end
 end)
@@ -4367,8 +4559,8 @@ function GH.updateShardTracker(data, nowTs)
     local tr = GH.shardTrack
     local t = nowTs or tick()
     local curShards = (type(data) == "table" and type(data.Items) == "table") and tonumber(data.Items.Shard) or nil
-    local isGrinding = (smartBTFarm == true) or (autoHitNPC == true) or (extState.combatCycleEnabled == true)
-    local paused = (guardHolding == true)
+    local isGrinding = (smartBTFarm == true) or (autoHitNPC == true) or (extState.combatCycleEnabled == true) or (mqKillBully == true)
+    local paused = (guardHolding == true) or (extState.hop10THolding == true)
 
     if isGrinding and not tr.wasGrinding then
         local dtInit = math.clamp(t - (tr.lastTs or t), 0, 2)
@@ -4443,6 +4635,11 @@ task.spawn(function()
             local ms = data.MovementSpeed or 0
             local jf = data.JumpForce or 0
             local tok = data.Token or 0
+            local curShards = (type(data.Items) == "table" and tonumber(data.Items.Shard)) or 0
+            if lastShardSample ~= nil and curShards > lastShardSample then
+                shardCumGain += (curShards - lastShardSample)
+            end
+            lastShardSample = curShards
 
             recordStat("BT", bt)
             recordStat("FS", fs)
@@ -4450,6 +4647,7 @@ task.spawn(function()
             recordStat("MS", ms)
             recordStat("JF", jf)
             recordStat("TOK", tok)
+            recordStat("SHD", shardCumGain)
 
             local btRate = getRate("BT")
             local fsRate = getRate("FS")
@@ -4457,6 +4655,7 @@ task.spawn(function()
             local msRate = getRate("MS")
             local jfRate = getRate("JF")
             local tokRate = getRate("TOK")
+            local rollingShdRate = getRate("SHD")
 
             local targetTier, nextWeight = getTargetWeightTier(data)
             local nextWeightETA = "MAXED"
@@ -4573,10 +4772,10 @@ task.spawn(function()
             local bestFistTier = hasDumbbell and GH.getTargetFistWeightTier(data) or 0
             local bestBTChain, bestBTZoneIdx = GH.getBestBTChainSetup(data)
 
-            if guardHolding then
+            if guardHolding or extState.hop10THolding then
                 clearZonePlatform()
-                zoneStatus = "Zone: Paused (Safe Guard)"
-            elseif desiredZone and not (smartBTFarm and desiredZone == "BT") then
+                zoneStatus = extState.hop10THolding and "Zone: Hopping (10T Low HP)" or "Zone: Paused (Safe Guard)"
+            elseif desiredZone and not smartBTFarm then
                 local bestZ, nextZ = getBestZone(desiredZone, data)
                 if desiredZone == "BT" and bestBTChain > 0 and bestBTZoneIdx then
                     local cfgEntry = zoneData.BT.zones[bestBTZoneIdx]
@@ -4642,7 +4841,7 @@ task.spawn(function()
                 clearZonePlatform()
             end
 
-            if (autoMed or mqMed) and not guardHolding and char and hum and hum.Health > 0 and not char:FindFirstChild("Meditate") then
+            if (autoMed or mqMed) and not guardHolding and not extState.hop10THolding and char and hum and hum.Health > 0 and not char:FindFirstChild("Meditate") then
                 task.spawn(applyMeditation, true)
             end
 
@@ -4679,37 +4878,39 @@ task.spawn(function()
             ZoneStatusLbl.Text = zoneStatus .. "\n" .. mqStatus .. "\n" .. sideLine
             SideFooter.Text = mqNo and ("MQ #" .. tostring(mqNo) .. (desiredZone and (" | " .. desiredZone) or "")) or "SPTS Utility"
 
-            btRow.Text     = fmtStatLine("Body Toughness:  ", bt,  btRate)
-            fsRow.Text     = fmtStatLine("Fist Strength:   ", fs,  fsRate)
-            psRow.Text     = fmtStatLine("Psychic Power:   ", ps,  psRate)
-            msRow.Text     = fmtStatLine("Movement Speed:  ", ms,  msRate)
-            jfRow.Text     = fmtStatLine("Jump Force:      ", jf,  jfRate)
-            tokRow.Text    = fmtStatLine("Tokens:          ", tok, tokRate)
-            weightRow.Text = string.format("Equipped Weight: Tier %d / %d", data.EquippedWeight or 0, targetTier)
+            btRow.Text     = fmtStatLine("BT:   ", bt,  btRate)
+            fsRow.Text     = fmtStatLine("FS:   ", fs,  fsRate)
+            psRow.Text     = fmtStatLine("PS:   ", ps,  psRate)
+            msRow.Text     = fmtStatLine("MS:   ", ms,  msRate)
+            jfRow.Text     = fmtStatLine("JF:   ", jf,  jfRate)
+            tokRow.Text    = fmtStatLine("TOK:  ", tok, tokRate)
+            weightRow.Text = string.format("WT:   Tier %d / %d", data.EquippedWeight or 0, targetTier)
 
             if hum and hum.MaxHealth > 0 then
-                hpRow.Text = string.format("Health:          %d%% (%s / %s)", math.floor((hum.Health / hum.MaxHealth) * 100), fmtNum(hum.Health), fmtNum(hum.MaxHealth))
+                hpRow.Text = string.format("HP:   %d%% (%s / %s)", math.floor((hum.Health / hum.MaxHealth) * 100), fmtNum(hum.Health), fmtNum(hum.MaxHealth))
             else
-                hpRow.Text = "Health:          dead"
+                hpRow.Text = "HP:   dead"
             end
 
             GH.updateShardTracker(data, tick())
-            local curShards = (type(data.Items) == "table" and tonumber(data.Items.Shard)) or 0
             if GH.shardCompactRate then
-                shardRow.Text = string.format("Shards:          %s   (%s)", fmtNum(curShards), GH.shardCompactRate)
+                shardRow.Text = string.format("SHD:  %s (%s)", fmtNum(curShards), GH.shardCompactRate)
             else
-                shardRow.Text = string.format("Shards:          %s", fmtNum(curShards))
+                shardRow.Text = string.format("SHD:  %s", fmtNum(curShards))
             end
 
             -- Goal ETA Calculator
             local statKey = statKeys[selectedStatIdx]
+            local shdRate = (GH.shardTrack and GH.shardTrack.activeSec >= 3 and GH.shardTrack.perMin > 0)
+                and (GH.shardTrack.perMin / 60) or rollingShdRate
             local allStats = {
-                MS  = { val = ms,  rate = msRate },
-                JF  = { val = jf,  rate = jfRate },
-                BT  = { val = bt,  rate = btRate },
-                FS  = { val = fs,  rate = fsRate },
-                PS  = { val = ps,  rate = psRate },
-                TOK = { val = tok, rate = tokRate },
+                MS  = { val = ms,        rate = msRate },
+                JF  = { val = jf,        rate = jfRate },
+                BT  = { val = bt,        rate = btRate },
+                FS  = { val = fs,        rate = fsRate },
+                PS  = { val = ps,        rate = psRate },
+                TOK = { val = tok,       rate = tokRate },
+                SHD = { val = curShards, rate = shdRate },
             }
             local cur = allStats[statKey]
             local goalVal = parseNum(GoalBox.Text)
@@ -5940,7 +6141,7 @@ local function initExtendedModules()
     local toggleKeys = {
         "autoTP", "autoFly", "autoRespawn", "tpBackOnRespawn", "antiIdle",
         "autoMS", "autoJF", "autoMed", "autoBestWeight", "autoBestBTWeight", "autoBestFistWeight", "autoConcealAura", "autoInvis",
-        "autoMainQuest", "autoQuestClaim", "smartBTFarm",
+        "autoMainQuest", "autoQuestClaim", "smartBTFarm", "hopOn10TLowHP",
         "autoHitNPC", "tpToNPC", "useExtraSkills", "smartCombatLOS", "smartRepositionLOS", "splitAttacks", "combatCycleEnabled",
         "revealInvis", "playerESP", "espChams", "fullbright", "eyeDarkMode", "noFogBlur",
         "lowRender", "clearTrees", "hideBuildings", "hideAttackVFX", "hideClutter", "unlockZoom", "ctrlClickTP", "noclip",
@@ -5981,6 +6182,7 @@ local function initExtendedModules()
                 autoMainQuest = autoMainQuest,
                 autoQuestClaim = autoQuestClaim,
                 smartBTFarm = smartBTFarm,
+                hopOn10TLowHP = extState.hopOn10TLowHP,
                 autoHitNPC = autoHitNPC,
                 tpToNPC = tpToNPC,
                 useExtraSkills = useExtraSkills,
@@ -6287,41 +6489,20 @@ local function initExtendedModules()
         setCfgStatus(v and ("Auto-Load ON (" .. extState.activeProfile .. ")") or "Auto-Load OFF", THEME.TextSecondary)
     end
 
-    -- Auto-load saved meta & profile if enabled
-    if hasFS and isfile(META_PATH) then
-        local okM, rawM = pcall(readfile, META_PATH)
-        if okM and type(rawM) == "string" then
-            local decM, meta = pcall(HttpService.JSONDecode, HttpService, rawM)
-            if decM and type(meta) == "table" then
-                if type(meta.activeProfile) == "string" then
-                    extState.activeProfile = sanitizeName(meta.activeProfile)
-                    if cfgApi.btns.ProfileBtn then cfgApi.btns.ProfileBtn.Text = extState.activeProfile end
-                end
-                if type(meta.hopSourceIdx) == "number" and extState.hopSourceOptions[meta.hopSourceIdx] then
-                    extState.hopSourceIdx = meta.hopSourceIdx
-                    if cfgApi.btns.HopSourceBtn then cfgApi.btns.HopSourceBtn.Text = extState.hopSourceOptions[extState.hopSourceIdx].label end
-                end
-                if type(meta.autoExecOnHop) == "boolean" then
-                    extState.autoExecOnHop = meta.autoExecOnHop
-                    if cfgApi.toggles.autoExecOnHop then cfgApi.toggles.autoExecOnHop.set(meta.autoExecOnHop) end
-                end
-                if meta.autoLoadConfig == true then
-                    extState.autoLoadConfig = true
-                    if cfgApi.btns.autoLoadToggle then cfgApi.btns.autoLoadToggle.set(true) end
-                    if isfile(profilePath(extState.activeProfile)) then
-                        extState.fn.loadProfile(extState.activeProfile)
-                    end
-                end
-            end
-        end
-    end
+    -- (Meta & auto-load executes at end of initExtendedModules after all feature handlers register)
 
     -- === 3. SMART LOW-POP SERVER HOP ===
     local failedServers = {}
     local hopBusy = false
     local hopAttempts = 0
     local pendingTargetMax = nil
+    local forceServerSwitch = false
     local qotQueuedThisSession = false
+
+    local function setHopBusy(val)
+        hopBusy = val
+        extState.hopBusy = val
+    end
 
     extState.fn.setAutoExecOnHop = function(v)
         extState.autoExecOnHop = v
@@ -6407,7 +6588,7 @@ local function initExtendedModules()
 
     extState.fn.scanServers = function()
         if hopBusy then return end
-        hopBusy = true
+        setHopBusy(true)
         local opt = extState.hopMaxOptions[extState.hopMaxIdx]
         local maxPlr = opt and opt.maxPlr or 1
         setSrvStatus("Scanning public servers (" .. (opt and opt.label or "1 Player") .. ")...", THEME.AccentBright)
@@ -6424,25 +6605,36 @@ local function initExtendedModules()
             setSrvStatus(string.format("No matching server (%s) found across %d servers. Current: %d plr.",
                 opt and opt.label or "1P", scanned, #Players:GetPlayers()), THEME.WarningBorder)
         end
-        hopBusy = false
+        setHopBusy(false)
     end
 
     local function attemptHopStep()
         local opt = extState.hopMaxOptions[extState.hopMaxIdx]
         local maxPlr = pendingTargetMax or (opt and opt.maxPlr or 1)
-        if maxPlr == 1 and #Players:GetPlayers() <= 1 then
+        if not forceServerSwitch and maxPlr == 1 and #Players:GetPlayers() <= 1 then
             setSrvStatus("Already in a 1-player server — staying here.", THEME.SuccessText)
-            hopBusy = false
+            setHopBusy(false)
             return
         end
 
         setSrvStatus("Finding low-pop server before switching...", THEME.AccentBright)
         local pools, minPlr, scanned = fetchServers(maxPlr)
         local pool = (minPlr < math.huge) and pools[minPlr] or nil
+        if (not pool or #pool == 0) and forceServerSwitch and maxPlr < 4 then
+            pools, minPlr, scanned = fetchServers(4)
+            pool = (minPlr < math.huge) and pools[minPlr] or nil
+        end
         if not pool or #pool == 0 then
+            if forceServerSwitch then
+                setSrvStatus("No other low-pop server found — rejoining current server!", THEME.WarningBorder)
+                queueScriptOnTeleport()
+                pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer) end)
+                setHopBusy(false)
+                return
+            end
             setSrvStatus(string.format("No server matching '%s' found (scanned %d) — staying here.",
                 opt and opt.label or tostring(maxPlr), scanned), THEME.WarningBorder)
-            hopBusy = false
+            setHopBusy(false)
             return
         end
 
@@ -6458,15 +6650,16 @@ local function initExtendedModules()
         end)
         if not okTp then
             setSrvStatus("Teleport error: " .. tostring(errTp), THEME.DangerText)
-            hopBusy = false
+            setHopBusy(false)
         end
     end
 
-    extState.fn.smartHop = function(overrideMax)
+    extState.fn.smartHop = function(overrideMax, forceSwitch)
         if hopBusy then return end
-        hopBusy = true
+        setHopBusy(true)
         hopAttempts = 0
         pendingTargetMax = overrideMax
+        forceServerSwitch = (forceSwitch == true)
         attemptHopStep()
     end
 
@@ -6492,7 +6685,7 @@ local function initExtendedModules()
                 end
             end)
         else
-            hopBusy = false
+            setHopBusy(false)
             setSrvStatus("Hop aborted after 3 failed joins: " .. tostring(errMsg), THEME.DangerText)
         end
     end))
@@ -6689,7 +6882,10 @@ local function initExtendedModules()
                     else -- "ARMED"
                         local safeThreshold = (extState.safePctOptions[extState.safeEscapePctIdx] or extState.safePctOptions[2]).val
                         local btEmergencyThreshold = math.max(4, math.min(safeThreshold, smartEscapePct - 6))
+                        local handledBy10THop = extState.hopOn10TLowHP and (smartBTFarm and smartBTZones[smartBTZoneIdx] and smartBTZones[smartBTZoneIdx].part == "LavaPart2")
                         local lowHPTriggered = extState.safeEscapeEnabled
+                            and not extState.hop10THolding
+                            and not handledBy10THop
                             and ((not smartBTFarm and hpPct <= safeThreshold) or (smartBTFarm and hpPct <= btEmergencyThreshold))
                             and not isAtSafeSpot(root.Position, char)
 
@@ -6751,11 +6947,51 @@ local function initExtendedModules()
     local treeSnap = { tr = {}, col = {}, sh = {}, qry = {}, dec = {}, en = {} }
     local finishTreeRestore = nil
     local clutterGen = 0
+    local clutterConns = {}
     local clutterSnap = nil
     local finishClutterRestore = nil
     local buildingsGen = 0
+    local buildingsConns = {}
     local buildingsSnap = nil
     local finishBuildingsRestore = nil
+    local perfBaseSnap = {
+        tr  = setmetatable({}, { __mode = "k" }),
+        col = setmetatable({}, { __mode = "k" }),
+        sh  = setmetatable({}, { __mode = "k" }),
+        qry = setmetatable({}, { __mode = "k" }),
+        dec = setmetatable({}, { __mode = "k" }),
+    }
+
+    local function recordBaseHideProps(d)
+        if d:IsA("BasePart") then
+            if perfBaseSnap.tr[d] == nil then
+                perfBaseSnap.tr[d] = d.Transparency
+                perfBaseSnap.col[d] = d.CanCollide
+                perfBaseSnap.sh[d] = d.CastShadow
+                perfBaseSnap.qry[d] = d.CanQuery
+            end
+        elseif d:IsA("Decal") or d:IsA("Texture") then
+            if perfBaseSnap.dec[d] == nil then
+                perfBaseSnap.dec[d] = d.Transparency
+            end
+        end
+    end
+
+    local function isHeldByHideMode(d, excludeMode)
+        if excludeMode ~= "tree" and extState.clearTrees
+            and (treeSnap.tr[d] ~= nil or treeSnap.dec[d] ~= nil or treeSnap.en[d] ~= nil) then
+            return true
+        end
+        if excludeMode ~= "bld" and extState.hideBuildings and buildingsSnap
+            and (buildingsSnap.tr[d] ~= nil or buildingsSnap.col[d] ~= nil or buildingsSnap.sh[d] ~= nil or buildingsSnap.en[d] ~= nil) then
+            return true
+        end
+        if excludeMode ~= "clut" and extState.hideClutter and clutterSnap
+            and (clutterSnap.tr[d] ~= nil or clutterSnap.col[d] ~= nil or clutterSnap.sh[d] ~= nil or clutterSnap.en[d] ~= nil) then
+            return true
+        end
+        return false
+    end
 
     local PROTECTED_MAP_NAMES = {
         Training_Collisions = true,
@@ -6808,7 +7044,7 @@ local function initExtendedModules()
     local function simplifyMapInst(d, snap)
         if not d or not d.Parent then return end
         if (GH.clearedTreeParts and GH.clearedTreeParts[d]) or (GH.hiddenClutterParts and GH.hiddenClutterParts[d]) then return end
-        if buildingsSnap and (buildingsSnap.tr[d] ~= nil or buildingsSnap.col[d] ~= nil) then return end
+        if isHeldByHideMode(d, "low") then return end
         if d:IsA("BasePart") then
             local mat = d.Material
             if mat ~= Enum.Material.SmoothPlastic then
@@ -6949,11 +7185,26 @@ local function initExtendedModules()
         end
     end
 
+    local function waitForPerfMap(isCancelled)
+        local map = workspace:FindFirstChild("Map")
+        if map and map:FindFirstChild("Decorations") then return map end
+        local deadline = os.clock() + 15
+        while os.clock() < deadline do
+            if not ScreenGui.Parent or isTornDown or (isCancelled and isCancelled()) then return nil end
+            map = workspace:FindFirstChild("Map")
+            if map and map:FindFirstChild("Decorations") then return map end
+            task.wait(0.25)
+        end
+        return workspace:FindFirstChild("Map")
+    end
+
     local function runSlicedDFS(roots, initTag, visitFn, isCancelled)
         spawnPerfWorker(function()
             task.wait()
             if not ScreenGui.Parent or isTornDown or isCancelled() then return end
-            local rList = type(roots) == "function" and roots() or roots
+            local map = waitForPerfMap(isCancelled)
+            if not map or not ScreenGui.Parent or isTornDown or isCancelled() then return end
+            local rList = type(roots) == "function" and roots(map) or roots
             if not rList or #rList == 0 then return end
             local stack, tags = {}, {}
             for i = #rList, 1, -1 do
@@ -7014,7 +7265,7 @@ local function initExtendedModules()
             if tickYield and tickYield() then return end
         end
         for inst in pairs(snap.sh) do
-            if inst.Parent then inst.CastShadow = true end
+            if inst.Parent and not isHeldByHideMode(inst, "low") then inst.CastShadow = true end
             if tickYield and tickYield() then return end
         end
         for inst, r in pairs(snap.refl) do
@@ -7034,11 +7285,11 @@ local function initExtendedModules()
             if tickYield and tickYield() then return end
         end
         for inst, tr in pairs(snap.decals) do
-            if inst.Parent then inst.Transparency = tr end
+            if inst.Parent and not isHeldByHideMode(inst, "low") then inst.Transparency = tr end
             if tickYield and tickYield() then return end
         end
         for inst in pairs(snap.en) do
-            if inst.Parent then inst.Enabled = true end
+            if inst.Parent and not isHeldByHideMode(inst, "low") then inst.Enabled = true end
             if tickYield and tickYield() then return end
         end
     end
@@ -7111,23 +7362,33 @@ local function initExtendedModules()
                 end
             end
 
-            local map = workspace:FindFirstChild("Map")
-            if map then
-                table.insert(lowConns, map.DescendantAdded:Connect(function(d)
-                    if extState.lowRender and lowSnap == snap and not isProtectedMapDescendant(d, map) then
+            local function bindLowMap(m)
+                if not (m and extState.lowRender and lowRenderGen == myGen and lowSnap == snap) then return end
+                table.insert(lowConns, m.DescendantAdded:Connect(function(d)
+                    if extState.lowRender and lowSnap == snap and not isProtectedMapDescendant(d, m) then
                         simplifyMapInst(d, snap)
                     end
                 end))
-                runSlicedDFS(function()
-                    return collectVisualMapRoots(map)
-                end, false, function(inst)
-                    if isProtectedMapDescendant(inst, map) then return false end
-                    simplifyMapInst(inst, snap)
-                    return true
-                end, function()
-                    return lowRenderGen ~= myGen or not extState.lowRender
+            end
+            local mapNow = workspace:FindFirstChild("Map")
+            if mapNow then
+                bindLowMap(mapNow)
+            else
+                task.spawn(function()
+                    local m = waitForPerfMap(function() return lowRenderGen ~= myGen or not extState.lowRender end)
+                    bindLowMap(m)
                 end)
             end
+            runSlicedDFS(function(m)
+                return collectVisualMapRoots(m)
+            end, false, function(inst)
+                local m = workspace:FindFirstChild("Map")
+                if not m or isProtectedMapDescendant(inst, m) then return false end
+                simplifyMapInst(inst, snap)
+                return true
+            end, function()
+                return lowRenderGen ~= myGen or not extState.lowRender
+            end)
         elseif lowSnap then
             local snap = lowSnap
             lowSnap = nil
@@ -7257,13 +7518,53 @@ local function initExtendedModules()
         return low:find("leaf", 1, true) ~= nil or low:find("leaves", 1, true) ~= nil or low:find("bush", 1, true) ~= nil
     end
 
+    local function collectTreeRoots(map)
+        local roots = {}
+        local deco = map:FindFirstChild("Decorations")
+        if deco then
+            for _, ch in ipairs(deco:GetChildren()) do
+                local nm = ch.Name
+                if TREE_CONTAINER_NAMES[nm] or nm:match("^Theme_Tree") or nm:match("^Tree%d+$") then
+                    table.insert(roots, ch)
+                elseif nm == "Expansion_Decoration" then
+                    local isl = ch:FindFirstChild("Island")
+                    if isl then
+                        for _, zone in ipairs(isl:GetChildren()) do
+                            for _, zc in ipairs(zone:GetChildren()) do
+                                local znm = zc.Name
+                                if TREE_CONTAINER_NAMES[znm] or znm:match("^Theme_Tree") or znm:match("^Tree%d+$") then
+                                    table.insert(roots, zc)
+                                elseif znm == "Environment" then
+                                    for _, ec in ipairs(zc:GetChildren()) do
+                                        local enm = ec.Name
+                                        if TREE_CONTAINER_NAMES[enm] or enm:match("^Theme_Tree") or enm:match("^Tree%d+$") then
+                                            table.insert(roots, ec)
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                elseif nm ~= "Town" and nm ~= "WaterWalkFloor" and nm ~= "NPC_WaterWalkFloor" then
+                    table.insert(roots, ch)
+                end
+            end
+        end
+        for _, cname in ipairs({ "Training_Decorations", "Night_Decorations", "Modern_Props" }) do
+            local f = map:FindFirstChild(cname)
+            if f then table.insert(roots, f) end
+        end
+        return roots
+    end
+
     local function applyClearTreePart(d)
+        recordBaseHideProps(d)
         if d:IsA("BasePart") then
             if treeSnap.tr[d] == nil then
-                treeSnap.tr[d] = d.Transparency
-                treeSnap.col[d] = d.CanCollide
-                treeSnap.sh[d] = d.CastShadow
-                treeSnap.qry[d] = d.CanQuery
+                treeSnap.tr[d] = perfBaseSnap.tr[d]
+                treeSnap.col[d] = perfBaseSnap.col[d]
+                treeSnap.sh[d] = perfBaseSnap.sh[d]
+                treeSnap.qry[d] = perfBaseSnap.qry[d]
             end
             d.Transparency = 1
             d.CanCollide = false
@@ -7273,9 +7574,12 @@ local function initExtendedModules()
             d.CanQuery = keepQry
             GH.clearedTreeParts[d] = keepQry or nil
             if not keepQry and GH.indexLOSPart then GH.indexLOSPart(d) end
-        elseif (d:IsA("Decal") or d:IsA("Texture")) and d.Transparency < 1 then
-            if treeSnap.dec[d] == nil then treeSnap.dec[d] = d.Transparency end
-            d.Transparency = 1
+        elseif (d:IsA("Decal") or d:IsA("Texture")) then
+            local origDec = perfBaseSnap.dec[d]
+            if origDec ~= nil and origDec < 1 then
+                if treeSnap.dec[d] == nil then treeSnap.dec[d] = origDec end
+                d.Transparency = 1
+            end
         elseif (d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")) and d.Enabled then
             treeSnap.en[d] = true
             d.Enabled = false
@@ -7288,20 +7592,27 @@ local function initExtendedModules()
         end) or nil
         for inst, tr in pairs(treeSnap.tr) do
             if inst.Parent then
-                inst.Transparency = tr
-                inst.CanCollide = treeSnap.col[inst]
-                inst.CastShadow = treeSnap.sh[inst]
-                inst.CanQuery = treeSnap.qry[inst]
+                if isHeldByHideMode(inst, "tree") then
+                    inst.CanQuery = treeSnap.qry[inst]
+                    if ((buildingsSnap and buildingsSnap.col[inst]) or (clutterSnap and clutterSnap.col[inst])) then
+                        GH.hiddenClutterParts[inst] = true
+                    end
+                else
+                    inst.Transparency = tr
+                    inst.CanCollide = treeSnap.col[inst]
+                    inst.CastShadow = treeSnap.sh[inst]
+                    inst.CanQuery = treeSnap.qry[inst]
+                end
             end
             GH.clearedTreeParts[inst] = nil
             if tickYield and tickYield() then return end
         end
         for inst, tr in pairs(treeSnap.dec) do
-            if inst.Parent then inst.Transparency = tr end
+            if inst.Parent and not isHeldByHideMode(inst, "tree") then inst.Transparency = tr end
             if tickYield and tickYield() then return end
         end
         for inst in pairs(treeSnap.en) do
-            if inst.Parent then inst.Enabled = true end
+            if inst.Parent and not isHeldByHideMode(inst, "tree") then inst.Enabled = true end
             if tickYield and tickYield() then return end
         end
         table.clear(treeSnap.tr); table.clear(treeSnap.col); table.clear(treeSnap.sh)
@@ -7318,31 +7629,37 @@ local function initExtendedModules()
 
         if val then
             if finishTreeRestore then finishTreeRestore(); finishTreeRestore = nil end
-            local map = workspace:FindFirstChild("Map")
-            if map then
-                local roots = {}
-                for _, cname in ipairs({ "Decorations", "Training_Decorations", "Night_Decorations" }) do
-                    local f = map:FindFirstChild(cname)
-                    if f then table.insert(roots, f) end
-                end
-                table.insert(treeConns, map.DescendantAdded:Connect(function(d)
-                    if extState.clearTrees and isTreeOrBushInst(d, map) then
+            local function bindTreeMap(m)
+                if not (m and extState.clearTrees and treeGen == myGen) then return end
+                table.insert(treeConns, m.DescendantAdded:Connect(function(d)
+                    if extState.clearTrees and treeGen == myGen and isTreeOrBushInst(d, m) then
                         applyClearTreePart(d)
                     end
                 end))
-                runSlicedDFS(roots, false, function(inst, inTree)
-                    local nm = inst.Name
-                    if PROTECTED_MAP_NAMES[nm] then return false, false end
-                    local nowInTree = inTree or (TREE_CONTAINER_NAMES[nm] == true)
-                        or (nm:match("^Theme_Tree") ~= nil) or (nm:match("^Tree%d+$") ~= nil)
-                    if nowInTree then
-                        applyClearTreePart(inst)
-                    end
-                    return true, nowInTree
-                end, function()
-                    return treeGen ~= myGen or not extState.clearTrees
+            end
+            local mapNow = workspace:FindFirstChild("Map")
+            if mapNow then
+                bindTreeMap(mapNow)
+            else
+                task.spawn(function()
+                    local m = waitForPerfMap(function() return treeGen ~= myGen or not extState.clearTrees end)
+                    bindTreeMap(m)
                 end)
             end
+            runSlicedDFS(function(m)
+                return collectTreeRoots(m)
+            end, false, function(inst, inTree)
+                local nm = inst.Name
+                if PROTECTED_MAP_NAMES[nm] then return false, false end
+                local nowInTree = inTree or (TREE_CONTAINER_NAMES[nm] == true)
+                    or (nm:match("^Theme_Tree") ~= nil) or (nm:match("^Tree%d+$") ~= nil)
+                if nowInTree then
+                    applyClearTreePart(inst)
+                end
+                return true, nowInTree
+            end, function()
+                return treeGen ~= myGen or not extState.clearTrees
+            end)
         elseif next(treeSnap.tr) ~= nil or next(treeSnap.dec) ~= nil or next(treeSnap.en) ~= nil then
             finishTreeRestore = function()
                 finishTreeRestore = nil
@@ -7511,31 +7828,42 @@ local function initExtendedModules()
     }
 
     local function applyHideVisualInst(d, snap)
+        recordBaseHideProps(d)
         if d:IsA("BasePart") then
-            local tr = d.Transparency
-            if tr < 1 then snap.tr[d] = tr; d.Transparency = 1 end
-            if d.CastShadow then snap.sh[d] = true; d.CastShadow = false end
-            if d.CanCollide then
+            local origTr = perfBaseSnap.tr[d]
+            if origTr ~= nil and origTr < 1 then snap.tr[d] = origTr; d.Transparency = 1 end
+            if perfBaseSnap.sh[d] then snap.sh[d] = true; d.CastShadow = false end
+            if perfBaseSnap.col[d] then
                 snap.col[d] = true
                 d.CanCollide = false
                 GH.hiddenClutterParts[d] = true
             end
         elseif d:IsA("Light") or d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Sparkles") then
             if d.Enabled then snap.en[d] = true; d.Enabled = false end
-        elseif (d:IsA("Decal") or d:IsA("Texture")) and d.Transparency < 1 then
-            snap.tr[d] = d.Transparency; d.Transparency = 1
+        elseif (d:IsA("Decal") or d:IsA("Texture")) then
+            local origDec = perfBaseSnap.dec[d]
+            if origDec ~= nil and origDec < 1 then
+                snap.tr[d] = origDec
+                d.Transparency = 1
+            end
         end
     end
 
-    local function restorePerfHideSnap(snap, genCheckFn, handoverSnapFn, shouldHandoverFn)
+    local function restorePerfHideSnap(snap, genCheckFn, ownerMode, shouldHandoverFn, handoverSnapFn)
         if not snap then return end
         local tickYield = genCheckFn and createPerfSlicer(genCheckFn) or nil
         local other = handoverSnapFn and handoverSnapFn() or nil
+        local map = workspace:FindFirstChild("Map")
+        local function keepHeld(inst)
+            if isHeldByHideMode(inst, ownerMode) then return true end
+            if extState.clearTrees and map and isTreeOrBushInst(inst, map) then return true end
+            return false
+        end
         for inst, tr in pairs(snap.tr) do
             if inst.Parent then
-                if other and (not shouldHandoverFn or shouldHandoverFn(inst)) then
+                if other and shouldHandoverFn and shouldHandoverFn(inst) then
                     other.tr[inst] = tr
-                else
+                elseif not keepHeld(inst) then
                     inst.Transparency = tr
                 end
             end
@@ -7543,9 +7871,9 @@ local function initExtendedModules()
         end
         for inst in pairs(snap.sh) do
             if inst.Parent then
-                if other and (not shouldHandoverFn or shouldHandoverFn(inst)) then
+                if other and shouldHandoverFn and shouldHandoverFn(inst) then
                     other.sh[inst] = true
-                else
+                elseif not keepHeld(inst) then
                     inst.CastShadow = true
                 end
             end
@@ -7553,8 +7881,10 @@ local function initExtendedModules()
         end
         for inst in pairs(snap.col) do
             if inst.Parent then
-                if other and (not shouldHandoverFn or shouldHandoverFn(inst)) then
+                if other and shouldHandoverFn and shouldHandoverFn(inst) then
                     other.col[inst] = true
+                elseif keepHeld(inst) then
+                    GH.hiddenClutterParts[inst] = nil
                 else
                     inst.CanCollide = true
                     if GH.hiddenClutterParts then GH.hiddenClutterParts[inst] = nil end
@@ -7566,9 +7896,9 @@ local function initExtendedModules()
         end
         for inst in pairs(snap.en) do
             if inst.Parent then
-                if other and (not shouldHandoverFn or shouldHandoverFn(inst)) then
+                if other and shouldHandoverFn and shouldHandoverFn(inst) then
                     other.en[inst] = true
-                else
+                elseif not keepHeld(inst) then
                     inst.Enabled = true
                 end
             end
@@ -7727,14 +8057,31 @@ local function initExtendedModules()
         extState.hideClutter = val
         clutterGen += 1
         local myGen = clutterGen
+        for _, c in ipairs(clutterConns) do pcall(function() c:Disconnect() end) end
+        table.clear(clutterConns)
         if val then
             if finishClutterRestore then finishClutterRestore(); finishClutterRestore = nil end
-            local map = workspace:FindFirstChild("Map")
-            if not map then updatePerfStatus(); return end
             local snap = { tr = {}, sh = {}, col = {}, en = {} }
             clutterSnap = snap
-            runSlicedDFS(function()
-                return collectClutterRoots(map)
+            local function bindClutterMap(m)
+                if not (m and extState.hideClutter and clutterGen == myGen and clutterSnap == snap) then return end
+                table.insert(clutterConns, m.DescendantAdded:Connect(function(d)
+                    if extState.hideClutter and clutterGen == myGen and clutterSnap == snap and isClutterInst(d) then
+                        applyHideVisualInst(d, snap)
+                    end
+                end))
+            end
+            local mapNow = workspace:FindFirstChild("Map")
+            if mapNow then
+                bindClutterMap(mapNow)
+            else
+                task.spawn(function()
+                    local m = waitForPerfMap(function() return clutterGen ~= myGen or not extState.hideClutter end)
+                    bindClutterMap(m)
+                end)
+            end
+            runSlicedDFS(function(m)
+                return collectClutterRoots(m)
             end, false, function(d)
                 applyHideVisualInst(d, snap)
                 return true
@@ -7746,7 +8093,7 @@ local function initExtendedModules()
             clutterSnap = nil
             finishClutterRestore = function()
                 finishClutterRestore = nil
-                restorePerfHideSnap(snap, nil, function() return extState.hideBuildings and buildingsSnap or nil end, nil)
+                restorePerfHideSnap(snap, nil, "clut", nil, function() return extState.hideBuildings and buildingsSnap or nil end)
             end
             if isTornDown then
                 finishClutterRestore()
@@ -7754,7 +8101,7 @@ local function initExtendedModules()
                 spawnPerfWorker(function()
                     task.wait()
                     if clutterGen ~= myGen or isTornDown then return end
-                    restorePerfHideSnap(snap, function() return clutterGen ~= myGen end, function() return extState.hideBuildings and buildingsSnap or nil end, nil)
+                    restorePerfHideSnap(snap, function() return clutterGen ~= myGen end, "clut", nil, function() return extState.hideBuildings and buildingsSnap or nil end)
                     if clutterGen == myGen then finishClutterRestore = nil end
                 end)
             end
@@ -7766,20 +8113,58 @@ local function initExtendedModules()
         extState.hideBuildings = val
         buildingsGen += 1
         local myGen = buildingsGen
+        for _, c in ipairs(buildingsConns) do pcall(function() c:Disconnect() end) end
+        table.clear(buildingsConns)
         if val then
             if finishBuildingsRestore then finishBuildingsRestore(); finishBuildingsRestore = nil end
-            local map = workspace:FindFirstChild("Map")
-            if not map then updatePerfStatus(); return end
             local snap = { tr = {}, sh = {}, col = {}, en = {} }
             buildingsSnap = snap
-            local keepFloors = collectSupportedFloorSet(map)
-            runSlicedDFS(function()
-                return collectBuildingRoots(map)
+            local keepFloors = nil
+            local function ensureKeepFloors(m)
+                if not keepFloors then keepFloors = collectSupportedFloorSet(m) end
+                return keepFloors
+            end
+            local function shouldKeepBldPart(d)
+                return (d.Name == "Sand Pile(Dirt)" and d:IsA("BasePart"))
+                    or (d:IsA("BasePart") and d.CanCollide and d.Position.Y <= 249.5 and d.Size.Y <= 2.5 and d.Size.X >= 10 and d.Size.Z >= 10)
+            end
+            local function isInsideBuildingArea(d, m)
+                local cur = d
+                while cur and cur ~= m do
+                    if KEEP_TOWN_CONTAINERS[cur.Name] or (keepFloors and keepFloors[cur]) then return false end
+                    if cur.Name == "Modern_Props" or cur.Name == "Town" or cur.Name == "BlockPart" or cur.Name == "Ceiling" then
+                        return true
+                    end
+                    cur = cur.Parent
+                end
+                return false
+            end
+            local function bindBldMap(m)
+                if not (m and extState.hideBuildings and buildingsGen == myGen and buildingsSnap == snap) then return end
+                table.insert(buildingsConns, m.DescendantAdded:Connect(function(d)
+                    if extState.hideBuildings and buildingsGen == myGen and buildingsSnap == snap
+                        and not KEEP_TOWN_CONTAINERS[d.Name] and not shouldKeepBldPart(d) and isInsideBuildingArea(d, m) then
+                        applyHideVisualInst(d, snap)
+                    end
+                end))
+            end
+            local mapNow = workspace:FindFirstChild("Map")
+            if mapNow then
+                bindBldMap(mapNow)
+            else
+                task.spawn(function()
+                    local m = waitForPerfMap(function() return buildingsGen ~= myGen or not extState.hideBuildings end)
+                    bindBldMap(m)
+                end)
+            end
+            runSlicedDFS(function(m)
+                ensureKeepFloors(m)
+                return collectBuildingRoots(m)
             end, false, function(d)
-                if KEEP_TOWN_CONTAINERS[d.Name] or keepFloors[d] then
+                if KEEP_TOWN_CONTAINERS[d.Name] or (keepFloors and keepFloors[d]) then
                     return false
                 end
-                if d:IsA("BasePart") and d.CanCollide and d.Position.Y <= 249.5 and d.Size.Y <= 2.5 and d.Size.X >= 10 and d.Size.Z >= 10 then
+                if shouldKeepBldPart(d) then
                     return true
                 end
                 applyHideVisualInst(d, snap)
@@ -7792,7 +8177,7 @@ local function initExtendedModules()
             buildingsSnap = nil
             finishBuildingsRestore = function()
                 finishBuildingsRestore = nil
-                restorePerfHideSnap(snap, nil, function() return extState.hideClutter and clutterSnap or nil end, isClutterInst)
+                restorePerfHideSnap(snap, nil, "bld", isClutterInst, function() return extState.hideClutter and clutterSnap or nil end)
             end
             if isTornDown then
                 finishBuildingsRestore()
@@ -7800,12 +8185,41 @@ local function initExtendedModules()
                 spawnPerfWorker(function()
                     task.wait()
                     if buildingsGen ~= myGen or isTornDown then return end
-                    restorePerfHideSnap(snap, function() return buildingsGen ~= myGen end, function() return extState.hideClutter and clutterSnap or nil end, isClutterInst)
+                    restorePerfHideSnap(snap, function() return buildingsGen ~= myGen end, "bld", isClutterInst, function() return extState.hideClutter and clutterSnap or nil end)
                     if buildingsGen == myGen then finishBuildingsRestore = nil end
                 end)
             end
         end
         updatePerfStatus()
+    end
+
+    -- Auto-load saved meta & profile AFTER every feature handler (Escape, Perf, Lighting, Hop) is registered!
+    if hasFS and isfile(META_PATH) then
+        local okM, rawM = pcall(readfile, META_PATH)
+        if okM and type(rawM) == "string" then
+            local decM, meta = pcall(HttpService.JSONDecode, HttpService, rawM)
+            if decM and type(meta) == "table" then
+                if type(meta.activeProfile) == "string" then
+                    extState.activeProfile = sanitizeName(meta.activeProfile)
+                    if cfgApi.btns.ProfileBtn then cfgApi.btns.ProfileBtn.Text = extState.activeProfile end
+                end
+                if type(meta.hopSourceIdx) == "number" and extState.hopSourceOptions[meta.hopSourceIdx] then
+                    extState.hopSourceIdx = meta.hopSourceIdx
+                    if cfgApi.btns.HopSourceBtn then cfgApi.btns.HopSourceBtn.Text = extState.hopSourceOptions[extState.hopSourceIdx].label end
+                end
+                if type(meta.autoExecOnHop) == "boolean" then
+                    extState.autoExecOnHop = meta.autoExecOnHop
+                    if cfgApi.toggles.autoExecOnHop then cfgApi.toggles.autoExecOnHop.set(meta.autoExecOnHop) end
+                end
+                if meta.autoLoadConfig == true then
+                    extState.autoLoadConfig = true
+                    if cfgApi.btns.autoLoadToggle then cfgApi.btns.autoLoadToggle.set(true) end
+                    if isfile(profilePath(extState.activeProfile)) then
+                        extState.fn.loadProfile(extState.activeProfile)
+                    end
+                end
+            end
+        end
     end
 end
 initExtendedModules()
@@ -7838,6 +8252,8 @@ teardownAll = function()
     spectateTarget = false
     guardHolding = false
     extState.safeEscapeEnabled = false
+    extState.hopOn10TLowHP = false
+    extState.hop10THolding = false
     extState.proxGuardEnabled = false
     extState.combatCycleEnabled = false
     extState.clearTrees = false
