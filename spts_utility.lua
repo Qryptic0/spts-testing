@@ -264,6 +264,23 @@ local function fmtNum(n)
     return tostring(math.floor(n))
 end
 
+local function fmtRateVal(n)
+    if not n or n <= 0 then return "0" end
+    if n < 1 then
+        return (string.format("%.2f", n):gsub("0+$", ""):gsub("%.$", ""))
+    elseif n < 100 then
+        return (string.format("%.1f", n):gsub("%.0$", ""))
+    elseif n < 1000 then
+        return tostring(math.floor(n + 0.5))
+    end
+    return fmtNum(n)
+end
+
+local function fmtStatLine(paddedLabel, curVal, perSecRate)
+    local r = perSecRate or 0
+    return string.format("%s%s   (+%s/s | %s/hr)", paddedLabel, fmtNum(curVal), fmtRateVal(r), fmtRateVal(r * 3600))
+end
+
 local function parseNum(str)
     if not str then return nil end
     str = str:gsub("[%s,]+", "")
@@ -4087,16 +4104,6 @@ GH.shardTrack = {
 GH.shardRateLine = "Shards: --/min | --/hr"
 GH.shardCompactRate = nil
 
-local function fmtShardRate(n)
-    if not n or n <= 0 then return "0" end
-    if n < 100 then
-        return (string.format("%.1f", n):gsub("%.0$", ""))
-    elseif n < 1000 then
-        return tostring(math.floor(n + 0.5))
-    end
-    return fmtNum(n)
-end
-
 -- Tracks positive Shard deltas over active grind seconds for BT+Mob Farm and Auto Hit/Area grinding.
 function GH.updateShardTracker(data, nowTs)
     local tr = GH.shardTrack
@@ -4134,8 +4141,8 @@ function GH.updateShardTracker(data, nowTs)
         tr.perMin = (tr.activeSec > 0) and ((tr.gained / effSec) * 60) or 0
         tr.perHr  = tr.perMin * 60
         local prefix = isGrinding and (paused and "Shards (Paused)" or "Shards") or "Last Grind"
-        local minTxt = fmtShardRate(tr.perMin)
-        local hrTxt  = fmtShardRate(tr.perHr)
+        local minTxt = fmtRateVal(tr.perMin)
+        local hrTxt  = fmtRateVal(tr.perHr)
         local elapSec = math.floor(tr.activeSec)
         local elapTxt = elapSec <= 0 and "0s" or fmtTime(elapSec)
         GH.shardRateLine = string.format(
@@ -4414,12 +4421,12 @@ task.spawn(function()
             ZoneStatusLbl.Text = zoneStatus .. "\n" .. mqStatus .. "\n" .. sideLine
             SideFooter.Text = mqNo and ("MQ #" .. tostring(mqNo) .. (desiredZone and (" | " .. desiredZone) or "")) or "SPTS Utility"
 
-            btRow.Text     = string.format("Body Toughness:  %s   (+%s/s)", fmtNum(bt), fmtNum(btRate))
-            fsRow.Text     = string.format("Fist Strength:   %s   (+%s/s)", fmtNum(fs), fmtNum(fsRate))
-            psRow.Text     = string.format("Psychic Power:   %s   (+%s/s)", fmtNum(ps), fmtNum(psRate))
-            msRow.Text     = string.format("Movement Speed:  %s   (+%s/s)", fmtNum(ms), fmtNum(msRate))
-            jfRow.Text     = string.format("Jump Force:      %s   (+%s/s)", fmtNum(jf), fmtNum(jfRate))
-            tokRow.Text    = string.format("Tokens:          %s   (+%s/s)", fmtNum(tok), fmtNum(tokRate))
+            btRow.Text     = fmtStatLine("Body Toughness:  ", bt,  btRate)
+            fsRow.Text     = fmtStatLine("Fist Strength:   ", fs,  fsRate)
+            psRow.Text     = fmtStatLine("Psychic Power:   ", ps,  psRate)
+            msRow.Text     = fmtStatLine("Movement Speed:  ", ms,  msRate)
+            jfRow.Text     = fmtStatLine("Jump Force:      ", jf,  jfRate)
+            tokRow.Text    = fmtStatLine("Tokens:          ", tok, tokRate)
             weightRow.Text = string.format("Equipped Weight: Tier %d / %d", data.EquippedWeight or 0, targetTier)
 
             if hum and hum.MaxHealth > 0 then
