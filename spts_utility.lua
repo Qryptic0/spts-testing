@@ -5631,13 +5631,14 @@ task.spawn(function()
             local cur = allStats[statKey]
             local goalVal = parseNum(GoalBox.Text)
             local goalLine = "Target: Not set"
-            local goalPct, goalEtaStr, goalActive, goalRem = nil, nil, false, nil
+            local goalPct, goalEtaStr, goalActive, goalRem, goalEtaSec = nil, nil, false, nil, nil
             if goalVal and goalVal > 0 then
                 local rem = math.max(0, goalVal - cur.val)
                 local pct = math.min(100, (cur.val / goalVal) * 100)
                 local eta = rem == 0 and 0 or (cur.rate > 0 and (rem / cur.rate) or math.huge)
                 goalPct = pct
                 goalRem = rem
+                goalEtaSec = eta
                 goalEtaStr = fmtTime(eta)
                 if tick() >= (extState.goalMsgUntil or 0) then
                     CalcOutput.Text = string.format(
@@ -5749,7 +5750,7 @@ task.spawn(function()
                 goalCur = cur and cur.val or nil,
                 goalTarget = (goalVal and goalVal > 0) and goalVal or nil,
                 goalEta = goalEtaStr,
-                goalEtaSec = eta,
+                goalEtaSec = goalEtaSec,
                 weightTier = data.EquippedWeight or 0,
                 chainTxt = chainTxt,
                 dumbTxt = dumbTxt,
