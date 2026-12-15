@@ -6702,7 +6702,7 @@ local function initExtendedModules()
             if ok and type(files) == "table" then
                 for _, path in ipairs(files) do
                     local nm = tostring(path):match("([^/\\]+)%.json$")
-                    if nm and nm ~= "_meta" then
+                    if nm and nm:sub(1, 1) ~= "_" then
                         found[nm] = true
                     end
                 end
