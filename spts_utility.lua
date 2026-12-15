@@ -207,6 +207,8 @@ local extState = {
     failsafeEnabled = true,
     cpuSaverEnabled = false,
     remotePaused = false,
+    stopOnGoal = false,
+    goalUserSet = false,
     liveTelemetry = {},
     discord = {
         webhookUrl = "",
@@ -219,6 +221,11 @@ local extState = {
         liveEdit = false,
         intervalIdx = 2,
         liveMsgId = nil,
+        compactMode = false,
+        hideIdleStats = true,
+        showIntervalGains = true,
+        goalAlerts = true,
+        showPreview = true,
     },
     discordIntervals = {
         { label = "1 min",  sec = 60 },
@@ -424,7 +431,7 @@ local function getBestZone(shortKey, data)
     return best, nextZone
 end
 
--- === ROLLING 30S STAT TRACKER ===
+-- === ROLLING 60S STAT TRACKER ===
 local statSamples = { BT = {}, FS = {}, PS = {}, MS = {}, JF = {}, TOK = {}, SHD = {}, MQ = {} }
 local lastShardSample = nil
 local shardCumGain = 0
@@ -432,17 +439,36 @@ local function recordStat(key, val)
     local tbl = statSamples[key]
     local now = tick()
     table.insert(tbl, { t = now, v = val })
-    while tbl[1] and (now - tbl[1].t) > 30 do
+    while tbl[1] and (now - tbl[1].t) > 60 do
         table.remove(tbl, 1)
     end
 end
 
-local function getRate(key)
+local function getRate(key, minSpan, smooth)
     local tbl = statSamples[key]
-    if #tbl < 2 then return 0 end
-    local dt = tbl[#tbl].t - tbl[1].t
-    if dt < 1 then return 0 end
-    return math.max(0, (tbl[#tbl].v - tbl[1].v) / dt)
+    local n = #tbl
+    if n < 2 then return 0, 0 end
+    local dt = tbl[n].t - tbl[1].t
+    if dt < (minSpan or 1) then return 0, dt end
+    local rawGain = math.max(0, tbl[n].v - tbl[1].v)
+    if not smooth or n < 5 or rawGain <= 0 then
+        return rawGain / dt, dt
+    end
+    local pos = {}
+    for i = 2, n do
+        local dv = tbl[i].v - tbl[i - 1].v
+        if dv > 0 then pos[#pos + 1] = dv end
+    end
+    if #pos < 2 then
+        return (dt >= 15) and (rawGain / dt) or 0, dt
+    end
+    table.sort(pos)
+    local cap = pos[math.ceil(#pos * 0.5)] * 6
+    local cleanGain = 0
+    for i = 1, #pos do
+        cleanGain += math.min(pos[i], cap)
+    end
+    return cleanGain / dt, dt
 end
 
 -- === UI CLEANUP & SETUP ===
@@ -1681,6 +1707,36 @@ addCorner(GoalBox, 7)
 addStroke(GoalBox, THEME.BorderSoft, 1)
 addPad(GoalBox, 0, 10, 0, 10)
 
+createToggle(calcGroup, "Stop Farm on Goal", "Stops zones, farms, quests & combat and teleports to SafeZone when reached.", extState.stopOnGoal, function(v)
+    if not v then
+        extState.stopOnGoal = false
+        if extState.fn.saveDiscordSession then extState.fn.saveDiscordSession() end
+        return
+    end
+    local opt = statOptions[selectedStatIdx]
+    local statKey = opt and opt.key or "MS"
+    local gv = parseNum(GoalBox.Text)
+    local lt = extState.liveTelemetry or {}
+    local curMap = { MS = lt.ms, JF = lt.jf, BT = lt.bt, FS = lt.fs, PS = lt.ps, TOK = lt.tok, SHD = lt.shards }
+    local curVal = tonumber(curMap[statKey])
+    if not gv or gv <= 0 then
+        extState.stopOnGoal = false
+        if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
+        CalcOutput.Text = "Enter a valid positive Goal Target before enabling Auto-Stop."
+        return
+    elseif curVal and curVal >= gv then
+        extState.stopOnGoal = false
+        if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
+        CalcOutput.Text = string.format("Already at/above %s %s (%s) — enter a higher target first.", statKey, fmtNum(gv), fmtNum(curVal))
+        return
+    end
+    extState.stopOnGoal = true
+    extState.goalUserSet = true
+    GH.lastGoalAlert = nil
+    GH.goalPendingTag = statKey .. ":" .. tostring(gv)
+    if extState.fn.saveDiscordSession then extState.fn.saveDiscordSession() end
+end, "stopOnGoal")
+
 local calcOutWrap = Instance.new("Frame")
 calcOutWrap.Size = UDim2.new(1, 0, 0, 0)
 calcOutWrap.AutomaticSize = Enum.AutomaticSize.Y
@@ -1702,6 +1758,24 @@ CalcOutput.TextSize = 12
 CalcOutput.Text = "Progress: --\nRemaining: --\nETA: ---"
 CalcOutput.Parent = calcOutWrap
 
+GoalBox.FocusLost:Connect(function()
+    local txt = (GoalBox.Text or ""):gsub("%s+", "")
+    extState.goalUserSet = (txt ~= "" and not (selectedStatIdx == 1 and txt == "250K"))
+    if extState.stopOnGoal then
+        local gv = parseNum(txt)
+        local opt = statOptions[selectedStatIdx]
+        local statKey = opt and opt.key or "MS"
+        local lt = extState.liveTelemetry or {}
+        local curMap = { MS = lt.ms, JF = lt.jf, BT = lt.bt, FS = lt.fs, PS = lt.ps, TOK = lt.tok, SHD = lt.shards }
+        local curVal = tonumber(curMap[statKey])
+        if not gv or gv <= 0 or (curVal and curVal >= gv) then
+            extState.stopOnGoal = false
+            if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
+        end
+    end
+    if extState.fn.saveDiscordSession then extState.fn.saveDiscordSession() end
+end)
+
 StatCycleBtn.Activated:Connect(function()
     openDropdown(
         StatCycleBtn,
@@ -1710,26 +1784,105 @@ StatCycleBtn.Activated:Connect(function()
         function(i, opt)
             selectedStatIdx = i
             StatCycleBtn.Text = opt.key
+            extState.goalUserSet = true
+            if extState.fn.saveDiscordSession then extState.fn.saveDiscordSession() end
         end,
         178
     )
 end)
 
-extState.fn.setGoal = function(statKey, valStr)
-    if statKey then
-        local up = string.upper(tostring(statKey))
+extState.fn.stopAllForGoal = function()
+    extState.stopOnGoal = false
+    if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
+    if extState.fn.setZone then extState.fn.setZone(nil) end
+    for _, k in ipairs({
+        "autoMainQuest", "smartBTFarm", "autoHitNPC", "combatCycleEnabled",
+        "autoMS", "autoJF", "autoMed", "hopOn10TLowHP"
+    }) do
+        local t = cfgApi.toggles[k]
+        if t and t.setAndApply then t.setAndApply(false) end
+    end
+    if stopActiveZoneTools then
+        stopActiveZoneTools("BT")
+        stopActiveZoneTools("FS")
+        stopActiveZoneTools("PS")
+    end
+    if stopSoulAttackNPC then pcall(stopSoulAttackNPC) end
+    local safeOpt = extState.safeDestOptions[extState.safeEscapeDestIdx] or extState.safeDestOptions[1]
+    local safeCF = (safeOpt and resolveMapLocCFrame and resolveMapLocCFrame(safeOpt)) or CFrame.new(445, 251, 882)
+    if tpTo then
+        tpTo(safeCF)
+    else
+        local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        if hrp then hrp.CFrame = safeCF end
+    end
+    local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    if hrp then
+        pcall(function()
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+        end)
+    end
+    if extState.fn.saveDiscordSession then extState.fn.saveDiscordSession() end
+end
+
+extState.fn.setGoal = function(statKey, valStr, stopWhenDone)
+    local canonicalKey = statOptions[selectedStatIdx] and statOptions[selectedStatIdx].key or "MS"
+    if statKey and statKey ~= "" then
+        local aliases = {
+            MS = "MS", SPEED = "MS",
+            JF = "JF", JUMP = "JF",
+            BT = "BT", BODY = "BT",
+            FS = "FS", FIST = "FS",
+            PS = "PS", PP = "PS", PSYCHIC = "PS",
+            TOK = "TOK", TOKEN = "TOK", TOKENS = "TOK",
+            SHD = "SHD", SHARD = "SHD", SHARDS = "SHD",
+        }
+        canonicalKey = aliases[string.upper(tostring(statKey))]
+        if not canonicalKey then
+            return false, "Invalid goal stat. Valid: `MS, JF, BT, FS, PS, TOK, SHD`.", nil, GoalBox.Text
+        end
         for i, opt in ipairs(statOptions) do
-            if opt.key == up then
+            if opt.key == canonicalKey then
                 selectedStatIdx = i
                 StatCycleBtn.Text = opt.key
                 break
             end
         end
+        extState.goalUserSet = true
     end
     if valStr and valStr ~= "" then
+        local parsed = parseNum(valStr)
+        if not parsed or parsed <= 0 then
+            return false, "Invalid target value `" .. tostring(valStr) .. "` (e.g. `250K`, `5M`, `10T`).", canonicalKey, GoalBox.Text
+        end
         GoalBox.Text = tostring(valStr)
+        extState.goalUserSet = true
     end
-    return statOptions[selectedStatIdx].key, GoalBox.Text
+    local gv = parseNum(GoalBox.Text)
+    if stopWhenDone == true then
+        local lt = extState.liveTelemetry or {}
+        local curMap = { MS = lt.ms, JF = lt.jf, BT = lt.bt, FS = lt.fs, PS = lt.ps, TOK = lt.tok, SHD = lt.shards }
+        local curVal = tonumber(curMap[canonicalKey])
+        if not gv or gv <= 0 then
+            extState.stopOnGoal = false
+            if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
+            return false, "Target `" .. tostring(GoalBox.Text) .. "` is invalid.", canonicalKey, GoalBox.Text
+        elseif curVal and curVal >= gv then
+            extState.stopOnGoal = false
+            if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
+            return false, string.format("**%s** is already `%s` (target `%s`) — set a higher target first.", canonicalKey, fmtNum(curVal), fmtNum(gv)), canonicalKey, GoalBox.Text
+        end
+        extState.stopOnGoal = true
+        if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(true) end
+        GH.lastGoalAlert = nil
+        GH.goalPendingTag = canonicalKey .. ":" .. tostring(gv)
+    elseif stopWhenDone == false then
+        extState.stopOnGoal = false
+        if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
+    end
+    if extState.fn.saveDiscordSession then extState.fn.saveDiscordSession() end
+    return true, "OK", canonicalKey, GoalBox.Text
 end
 
 -- === TAB 6: UTILITY ===
@@ -2308,114 +2461,272 @@ local function initSettingsTab()
     end)
 
     -- Collapsible local-only Discord Webhook & Bot Remote controls (never exported in profiles)
-    local discGroup = createGroup(pageSettings, 5, "Discord Webhook & Remote", false)
-    local function makeDiscInputRow(title, desc, placeholder, rightBtnW, onFocusLostFn)
-        local r = discGroup.makeRowBase(title, desc, (rightBtnW or 0) + 190, 50)
-        local box = Instance.new("TextBox")
-        box.Size = UDim2.new(0, 174, 0, 28)
-        box.Position = UDim2.new(1, -((rightBtnW or 0) + 188), 0.5, -14)
-        box.BackgroundColor3 = THEME.InputBg
-        box.Text = ""
-        box.PlaceholderText = placeholder
-        box.TextXAlignment = Enum.TextXAlignment.Left
-        box.TextColor3 = THEME.TextPrimary
-        box.PlaceholderColor3 = THEME.TextMuted
-        box.Font = Enum.Font.BuilderSansMedium
-        box.TextSize = 11
-        box.TextTruncate = Enum.TextTruncate.AtEnd
-        box.ClearTextOnFocus = false
-        box.Parent = r
-        addCorner(box, 7)
-        addStroke(box, THEME.BorderSoft, 1)
-        addPad(box, 0, 8, 0, 8)
-        box.FocusLost:Connect(function()
-            onFocusLostFn(box.Text or "")
+    local function buildDiscordSettingsUI()
+        local discGroup = createGroup(pageSettings, 5, "Discord Webhook & Remote", false)
+
+        -- Inset Status & Action Header Card
+        local hdrWrap = Instance.new("Frame")
+        hdrWrap.Size = UDim2.new(1, 0, 0, 0)
+        hdrWrap.AutomaticSize = Enum.AutomaticSize.Y
+        hdrWrap.BackgroundTransparency = 1
+        hdrWrap.Visible = false
+        hdrWrap.LayoutOrder = discGroup.nextOrder(true)
+        hdrWrap.Parent = discGroup.frame
+        addPad(hdrWrap, 10, 14, 6, 14)
+
+        local hdrCard = Instance.new("Frame")
+        hdrCard.Size = UDim2.new(1, 0, 0, 52)
+        hdrCard.BackgroundColor3 = THEME.InputBg
+        hdrCard.BorderSizePixel = 0
+        hdrCard.Parent = hdrWrap
+        addCorner(hdrCard, 8)
+        addStroke(hdrCard, THEME.BorderSoft, 1)
+
+        local statusDot = Instance.new("Frame")
+        statusDot.Size = UDim2.new(0, 8, 0, 8)
+        statusDot.Position = UDim2.new(0, 12, 0, 14)
+        statusDot.BackgroundColor3 = THEME.TextMuted
+        statusDot.BorderSizePixel = 0
+        statusDot.Parent = hdrCard
+        addCorner(statusDot, 4)
+        cfgApi.btns.DiscStatusDot = statusDot
+
+        local hdrTitle = Instance.new("TextLabel")
+        hdrTitle.Size = UDim2.new(1, -196, 0, 16)
+        hdrTitle.Position = UDim2.new(0, 26, 0, 10)
+        hdrTitle.BackgroundTransparency = 1
+        hdrTitle.TextXAlignment = Enum.TextXAlignment.Left
+        hdrTitle.TextColor3 = THEME.TextPrimary
+        hdrTitle.Font = Enum.Font.BuilderSansSemiBold
+        hdrTitle.TextSize = 12
+        hdrTitle.Text = "Discord Ready"
+        hdrTitle.TextTruncate = Enum.TextTruncate.AtEnd
+        hdrTitle.Parent = hdrCard
+        cfgApi.btns.DiscHdrTitle = hdrTitle
+
+        local hdrSub = Instance.new("TextLabel")
+        hdrSub.Size = UDim2.new(1, -196, 0, 14)
+        hdrSub.Position = UDim2.new(0, 26, 0, 28)
+        hdrSub.BackgroundTransparency = 1
+        hdrSub.TextXAlignment = Enum.TextXAlignment.Left
+        hdrSub.TextColor3 = THEME.TextMuted
+        hdrSub.Font = Enum.Font.BuilderSansMedium
+        hdrSub.TextSize = 10
+        hdrSub.Text = "Up 0s  •  Last: Never  •  0 hops"
+        hdrSub.TextTruncate = Enum.TextTruncate.AtEnd
+        hdrSub.Parent = hdrCard
+        cfgApi.btns.DiscHdrSub = hdrSub
+
+        local SendNowBtn = createPillBtn(hdrCard, UDim2.new(0, 48, 0, 26), UDim2.new(1, -162, 0.5, -13), "Send", THEME.SuccessTintBg)
+        SendNowBtn.TextColor3 = THEME.SuccessText
+        local snSt = SendNowBtn:FindFirstChildOfClass("UIStroke")
+        if snSt then snSt.Color = THEME.SuccessTintBorder; snSt.Transparency = 0 end
+        SendNowBtn.Activated:Connect(function()
+            if extState.fn.sendDiscordStatus then task.spawn(extState.fn.sendDiscordStatus, nil) end
         end)
-        return r, box
-    end
 
-    local whRow, whBox = makeDiscInputRow("Webhook URL", "Local-only Discord webhook for live stats & alerts.", "https://discord.com/api/webhooks/...", 62, function(txt)
-        extState.discord.webhookUrl = (txt:gsub("^%s+", ""):gsub("%s+$", ""))
-        if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
-    end)
-    cfgApi.btns.DiscWebhookBox = whBox
-    local TestWhBtn = createPillBtn(whRow, UDim2.new(0, 54, 0, 28), UDim2.new(1, -66, 0.5, -14), "Test", THEME.AccentZone)
-    TestWhBtn.Activated:Connect(function()
-        if extState.fn.testDiscord then task.spawn(extState.fn.testDiscord) end
-    end)
+        local TestWhBtn = createPillBtn(hdrCard, UDim2.new(0, 46, 0, 26), UDim2.new(1, -108, 0.5, -13), "Test", THEME.AccentZone)
+        local twSt = TestWhBtn:FindFirstChildOfClass("UIStroke")
+        if twSt then twSt.Color = THEME.AccentZoneBorder; twSt.Transparency = 0 end
+        TestWhBtn.Activated:Connect(function()
+            if extState.fn.testDiscord then task.spawn(extState.fn.testDiscord) end
+        end)
 
-    createToggle(discGroup, "Stat Reports (Webhook)", "Posts/updates live stats, rates & ETA while AFK.", extState.discord.reportEnabled, function(v)
-        extState.discord.reportEnabled = v
-        if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
-        if v and extState.fn.sendDiscordStatus then task.spawn(extState.fn.sendDiscordStatus, "Report Started") end
-    end, "discReportEnabled")
+        local ResetSessBtn = createPillBtn(hdrCard, UDim2.new(0, 48, 0, 26), UDim2.new(1, -56, 0.5, -13), "Reset", THEME.PillBg)
+        ResetSessBtn.Activated:Connect(function()
+            if extState.fn.resetDiscordSession then extState.fn.resetDiscordSession() end
+        end)
 
-    local intRow = discGroup.makeRowBase("Report Interval", "How often stats update on Discord.", 144, 48)
-    local DiscIntBtn = createDropdownPill(intRow, UDim2.new(0, 124, 0, 28), UDim2.new(1, -138, 0.5, -14), extState.discordIntervals[extState.discord.intervalIdx].label)
-    cfgApi.btns.DiscIntBtn = DiscIntBtn
-    DiscIntBtn.Activated:Connect(function()
-        openDropdown(DiscIntBtn, extState.discordIntervals, function(i) return i == extState.discord.intervalIdx end, function(i, opt)
-            extState.discord.intervalIdx = i
-            DiscIntBtn.Text = opt.label
+        local function makeDiscInputRow(title, desc, placeholder, boxW, onFocusLostFn)
+            local w = boxW or 184
+            local r = discGroup.makeRowBase(title, desc, w + 20, 50)
+            local box = Instance.new("TextBox")
+            box.Size = UDim2.new(0, w, 0, 28)
+            box.Position = UDim2.new(1, -(w + 14), 0.5, -14)
+            box.BackgroundColor3 = THEME.InputBg
+            box.Text = ""
+            box.PlaceholderText = placeholder
+            box.TextXAlignment = Enum.TextXAlignment.Left
+            box.TextColor3 = THEME.TextPrimary
+            box.PlaceholderColor3 = THEME.TextMuted
+            box.Font = Enum.Font.BuilderSansMedium
+            box.TextSize = 11
+            box.TextTruncate = Enum.TextTruncate.AtEnd
+            box.ClearTextOnFocus = false
+            box.Parent = r
+            addCorner(box, 7)
+            addStroke(box, THEME.BorderSoft, 1)
+            addPad(box, 0, 8, 0, 8)
+            box.FocusLost:Connect(function()
+                onFocusLostFn(box.Text or "")
+                if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+            end)
+            return r, box
+        end
+
+        local _, whBox = makeDiscInputRow("Webhook URL", "Local-only Discord webhook for live stats & alerts.", "https://discord.com/api/webhooks/...", 204, function(txt)
+            extState.discord.webhookUrl = (txt:gsub("^%s+", ""):gsub("%s+$", ""))
             if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
-        end, 134)
-    end)
+        end)
+        cfgApi.btns.DiscWebhookBox = whBox
 
-    createToggle(discGroup, "Edit Single Live Card", "OFF = posts new report each interval. ON = edits one older card in place.", extState.discord.liveEdit, function(v)
-        extState.discord.liveEdit = v
-        if not v then extState.discord.liveMsgId = nil; extState.discord.liveViaBot = false end
-        if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
-    end, "discLiveEdit")
+        createToggle(discGroup, "Stat Reports (Webhook)", "Posts/updates live stats, gains & milestones while AFK.", extState.discord.reportEnabled, function(v)
+            extState.discord.reportEnabled = v
+            if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
+            if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+            if v and extState.fn.sendDiscordStatus then task.spawn(extState.fn.sendDiscordStatus, "SPTS Hub • Report Started") end
+        end, "discReportEnabled")
 
-    createToggle(discGroup, "Failsafe Alerts", "Alerts Discord on deaths, void recovery, 10T hops & kicks.", extState.discord.alertsEnabled, function(v)
-        extState.discord.alertsEnabled = v
-        if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
-    end, "discAlertsEnabled")
+        local intRow = discGroup.makeRowBase("Report Interval", "How often stats update on Discord.", 144, 48)
+        local DiscIntBtn = createDropdownPill(intRow, UDim2.new(0, 124, 0, 28), UDim2.new(1, -138, 0.5, -14), extState.discordIntervals[extState.discord.intervalIdx].label)
+        cfgApi.btns.DiscIntBtn = DiscIntBtn
+        DiscIntBtn.Activated:Connect(function()
+            openDropdown(DiscIntBtn, extState.discordIntervals, function(i) return i == extState.discord.intervalIdx end, function(i, opt)
+                extState.discord.intervalIdx = i
+                DiscIntBtn.Text = opt.label
+                if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
+            end, 134)
+        end)
 
-    createToggle(discGroup, "Remote Bot Control", "Polls a Discord channel (!zone, !farm, !hop, !pause) via Bot Token.", extState.discord.remoteEnabled, function(v)
-        extState.discord.remoteEnabled = v
-        if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
-    end, "discRemoteEnabled")
+        createToggle(discGroup, "Edit Single Live Card", "OFF = posts new card each interval. ON = edits one card in place.", extState.discord.liveEdit, function(v)
+            extState.discord.liveEdit = v
+            if not v then extState.discord.liveMsgId = nil; extState.discord.liveViaBot = false end
+            if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
+        end, "discLiveEdit")
 
-    local _, botBox = makeDiscInputRow("Bot Token (Optional)", "Required only to read !commands from Discord chat (local-only).", "Bot Token...", 0, function(txt)
-        extState.discord.botToken = (txt:gsub("^%s+", ""):gsub("%s+$", ""))
-        if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
-    end)
-    cfgApi.btns.DiscBotBox = botBox
+        createToggle(discGroup, "Failsafe Alerts", "Alerts Discord on deaths, void recovery, 10T hops & kicks.", extState.discord.alertsEnabled, function(v)
+            extState.discord.alertsEnabled = v
+            if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
+        end, "discAlertsEnabled")
 
-    local _, chBox = makeDiscInputRow("Channel ID", "Discord channel ID for bot commands (!zone, !status, !hop).", "e.g. 123456789012345678", 0, function(txt)
-        extState.discord.channelId = (txt:gsub("[^%d]", ""))
-        if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
-    end)
-    cfgApi.btns.DiscChanBox = chBox
+        -- Report Content & Style toggles (local-only in _discord.json)
+        createToggle(discGroup, "Hide Idle Stats (Context)", "Hides untouched +0 stats & unrelated zones for cleaner cards.", extState.discord.hideIdleStats, function(v)
+            extState.discord.hideIdleStats = v
+            if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
+            if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+        end, "discHideIdleStats")
 
-    local _, uidBox = makeDiscInputRow("Allowed User ID", "Optional Discord User ID lock (blank = anyone in channel).", "Your Discord User ID...", 0, function(txt)
-        extState.discord.allowedUserId = (txt:gsub("[^%d]", ""))
-        if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
-    end)
-    cfgApi.btns.DiscUserBox = uidBox
+        createToggle(discGroup, "Compact Card Layout", "Tighter 2-section Discord embed optimized for mobile screens.", extState.discord.compactMode, function(v)
+            extState.discord.compactMode = v
+            if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
+            if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+        end, "discCompactMode")
 
-    local discWrap = Instance.new("Frame")
-    discWrap.Size = UDim2.new(1, 0, 0, 0)
-    discWrap.AutomaticSize = Enum.AutomaticSize.Y
-    discWrap.BackgroundTransparency = 1
-    discWrap.LayoutOrder = discGroup.nextOrder()
-    discWrap.Parent = discGroup.frame
-    addPad(discWrap, 8, 14, 10, 14)
+        createToggle(discGroup, "Show Last-Report Deltas", "Shows exact +gain since the previous report beside session gain.", extState.discord.showIntervalGains, function(v)
+            extState.discord.showIntervalGains = v
+            if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
+            if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+        end, "discShowIntervalGains")
 
-    local DiscStatusLbl = Instance.new("TextLabel")
-    DiscStatusLbl.Size = UDim2.new(1, 0, 0, 0)
-    DiscStatusLbl.AutomaticSize = Enum.AutomaticSize.Y
-    DiscStatusLbl.BackgroundTransparency = 1
-    DiscStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
-    DiscStatusLbl.TextYAlignment = Enum.TextYAlignment.Top
-    DiscStatusLbl.TextWrapped = true
-    DiscStatusLbl.TextColor3 = THEME.TextSecondary
-    DiscStatusLbl.Font = Enum.Font.BuilderSansMedium
-    DiscStatusLbl.TextSize = 11
-    DiscStatusLbl.Text = "Discord: Local-only (_discord.json) | Type !commands in Discord for full command list"
-    DiscStatusLbl.Parent = discWrap
-    cfgApi.btns.DiscStatusLbl = DiscStatusLbl
+        createToggle(discGroup, "Goal Reached Alerts", "Sends Discord alert when an active calculator Goal reaches 100%.", extState.discord.goalAlerts, function(v)
+            extState.discord.goalAlerts = v
+            if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
+        end, "discGoalAlerts")
+
+        createToggle(discGroup, "Live Report Preview", "Shows an Obsidian Discord embed preview card below.", extState.discord.showPreview, function(v)
+            extState.discord.showPreview = v
+            if cfgApi.btns.DiscPreviewCard then cfgApi.btns.DiscPreviewCard.Visible = v end
+            if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
+            if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+        end, "discShowPreview")
+
+        createToggle(discGroup, "Remote Bot Control", "Polls a Discord channel (!zone, !farm, !hop, !goalstop) via Bot Token.", extState.discord.remoteEnabled, function(v)
+            extState.discord.remoteEnabled = v
+            if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
+            if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+        end, "discRemoteEnabled")
+
+        local _, botBox = makeDiscInputRow("Bot Token (Optional)", "Required only to read !commands from Discord chat (local-only).", "Bot Token...", 184, function(txt)
+            extState.discord.botToken = (txt:gsub("^%s+", ""):gsub("%s+$", ""))
+            if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
+        end)
+        cfgApi.btns.DiscBotBox = botBox
+
+        local _, chBox = makeDiscInputRow("Channel ID", "Discord channel ID for bot commands (!zone, !status, !hop).", "e.g. 123456789012345678", 184, function(txt)
+            extState.discord.channelId = (txt:gsub("[^%d]", ""))
+            if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
+        end)
+        cfgApi.btns.DiscChanBox = chBox
+
+        local _, uidBox = makeDiscInputRow("Allowed User ID", "Optional Discord User ID lock (blank = anyone in channel).", "Your Discord User ID...", 184, function(txt)
+            extState.discord.allowedUserId = (txt:gsub("[^%d]", ""))
+            if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
+        end)
+        cfgApi.btns.DiscUserBox = uidBox
+
+        local discWrap = Instance.new("Frame")
+        discWrap.Size = UDim2.new(1, 0, 0, 0)
+        discWrap.AutomaticSize = Enum.AutomaticSize.Y
+        discWrap.BackgroundTransparency = 1
+        discWrap.Visible = false
+        discWrap.LayoutOrder = discGroup.nextOrder()
+        discWrap.Parent = discGroup.frame
+        addPad(discWrap, 8, 14, 12, 14)
+
+        local discLayout = Instance.new("UIListLayout")
+        discLayout.SortOrder = Enum.SortOrder.LayoutOrder
+        discLayout.Padding = UDim.new(0, 8)
+        discLayout.Parent = discWrap
+
+        -- Inset Mini Discord Embed Preview Card
+        local prevCard = Instance.new("Frame")
+        prevCard.Size = UDim2.new(1, 0, 0, 0)
+        prevCard.AutomaticSize = Enum.AutomaticSize.Y
+        prevCard.BackgroundColor3 = THEME.InputBg
+        prevCard.BorderSizePixel = 0
+        prevCard.Visible = extState.discord.showPreview ~= false
+        prevCard.LayoutOrder = 1
+        prevCard.Parent = discWrap
+        addCorner(prevCard, 8)
+        addStroke(prevCard, THEME.BorderSoft, 1)
+        cfgApi.btns.DiscPreviewCard = prevCard
+
+        local prevBar = Instance.new("Frame")
+        prevBar.Size = UDim2.new(0, 3, 1, -16)
+        prevBar.Position = UDim2.new(0, 8, 0, 8)
+        prevBar.BackgroundColor3 = THEME.AccentBlue
+        prevBar.BorderSizePixel = 0
+        prevBar.Parent = prevCard
+        addCorner(prevBar, 2)
+        cfgApi.btns.DiscPreviewBar = prevBar
+
+        local prevPad = Instance.new("Frame")
+        prevPad.Size = UDim2.new(1, 0, 0, 0)
+        prevPad.AutomaticSize = Enum.AutomaticSize.Y
+        prevPad.BackgroundTransparency = 1
+        prevPad.Parent = prevCard
+        addPad(prevPad, 8, 10, 8, 18)
+
+        local prevLbl = Instance.new("TextLabel")
+        prevLbl.Size = UDim2.new(1, 0, 0, 0)
+        prevLbl.AutomaticSize = Enum.AutomaticSize.Y
+        prevLbl.BackgroundTransparency = 1
+        prevLbl.TextXAlignment = Enum.TextXAlignment.Left
+        prevLbl.TextYAlignment = Enum.TextYAlignment.Top
+        prevLbl.TextWrapped = true
+        prevLbl.TextColor3 = THEME.TextSecondary
+        prevLbl.Font = Enum.Font.BuilderSansMedium
+        prevLbl.TextSize = 11
+        prevLbl.Text = "Discord Preview: Waiting for live telemetry..."
+        prevLbl.Parent = prevPad
+        cfgApi.btns.DiscPreviewLbl = prevLbl
+
+        local DiscStatusLbl = Instance.new("TextLabel")
+        DiscStatusLbl.Size = UDim2.new(1, 0, 0, 0)
+        DiscStatusLbl.AutomaticSize = Enum.AutomaticSize.Y
+        DiscStatusLbl.BackgroundTransparency = 1
+        DiscStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
+        DiscStatusLbl.TextYAlignment = Enum.TextYAlignment.Top
+        DiscStatusLbl.TextWrapped = true
+        DiscStatusLbl.TextColor3 = THEME.TextSecondary
+        DiscStatusLbl.Font = Enum.Font.BuilderSansMedium
+        DiscStatusLbl.TextSize = 11
+        DiscStatusLbl.LayoutOrder = 2
+        DiscStatusLbl.Text = "Discord: Local-only (_discord.json) | Type !commands or !goalstop in Discord"
+        DiscStatusLbl.Parent = discWrap
+        cfgApi.btns.DiscStatusLbl = DiscStatusLbl
+    end
+    buildDiscordSettingsUI()
 end
 initSettingsTab()
 
@@ -5308,36 +5619,62 @@ task.spawn(function()
             local cur = allStats[statKey]
             local goalVal = parseNum(GoalBox.Text)
             local goalLine = "Target: Not set"
-            local goalPct, goalEtaStr = nil, nil
+            local goalPct, goalEtaStr, goalActive, goalRem = nil, nil, false, nil
             if goalVal and goalVal > 0 then
                 local rem = math.max(0, goalVal - cur.val)
                 local pct = math.min(100, (cur.val / goalVal) * 100)
                 local eta = rem == 0 and 0 or (cur.rate > 0 and (rem / cur.rate) or math.huge)
                 goalPct = pct
+                goalRem = rem
                 goalEtaStr = fmtTime(eta)
                 CalcOutput.Text = string.format(
-                    "Progress: %.2f%%  (%s / %s)\nRemaining: %s\nEstimated ETA: %s",
-                    pct, fmtNum(cur.val), fmtNum(goalVal), fmtNum(rem), goalEtaStr
+                    "Progress: %.2f%%  (%s / %s)\nRemaining: %s\nEstimated ETA: %s%s",
+                    pct, fmtNum(cur.val), fmtNum(goalVal), fmtNum(rem), goalEtaStr,
+                    extState.stopOnGoal and "\nAuto-Stop: ARMED (parks in SafeZone)" or ""
                 )
                 goalLine = string.format("%s: %.1f%% (%s/%s) | ETA: %s", statKey, pct, fmtNum(cur.val), fmtNum(goalVal), goalEtaStr)
                 local goalTag = statKey .. ":" .. tostring(goalVal)
-                if rem == 0 and GH.lastGoalAlert ~= goalTag then
-                    GH.lastGoalAlert = goalTag
-                    if extState.fn.sendDiscordAlert and extState.discord.alertsEnabled then
-                        task.spawn(extState.fn.sendDiscordAlert, "Goal Reached!", string.format("Reached %s target (%s)!", statKey, fmtNum(goalVal)), 0x22C55E)
+                local isDefaultGoal = (not extState.goalUserSet) and (statKey == "MS") and (GoalBox.Text == "250K")
+                if rem > 0 then
+                    GH.goalPendingTag = goalTag
+                    GH.goalReachedAt = nil
+                    if GH.lastGoalAlert == goalTag then GH.lastGoalAlert = nil end
+                    goalActive = not isDefaultGoal
+                else
+                    if GH.goalPendingTag == goalTag and GH.lastGoalAlert ~= goalTag then
+                        GH.lastGoalAlert = goalTag
+                        GH.goalReachedAt = tick()
+                        local wasStopArmed = (extState.stopOnGoal == true)
+                        if wasStopArmed and extState.fn.stopAllForGoal then
+                            task.spawn(extState.fn.stopAllForGoal, statKey, goalVal)
+                        end
+                        if extState.fn.sendDiscordAlert and extState.discord.alertsEnabled and (extState.discord.goalAlerts ~= false or wasStopArmed) then
+                            local alertTitle = wasStopArmed and "Goal Reached & Farm Stopped!" or "Goal Reached!"
+                            local alertBody = wasStopArmed
+                                and string.format("Reached **%s** target (`%s`)!\nStopped active zones, farms, quests & combat and teleported to SafeZone.", statKey, fmtNum(goalVal))
+                                or string.format("Reached **%s** target (`%s`)!", statKey, fmtNum(goalVal))
+                            task.spawn(extState.fn.sendDiscordAlert, alertTitle, alertBody, 0x22C55E)
+                        end
                     end
-                elseif rem > 0 and GH.lastGoalAlert == goalTag then
-                    GH.lastGoalAlert = nil
+                    goalActive = (not isDefaultGoal) and (GH.goalReachedAt ~= nil) and ((tick() - GH.goalReachedAt) < 600)
                 end
             else
                 CalcOutput.Text = "Enter a valid target (e.g. 250K, 5M, 100M)"
             end
 
             if not GH.sessStart and bt then
-                GH.sessStart = {
-                    bt = bt, fs = fs, ps = ps, ms = ms, jf = jf,
-                    tok = tok, tokEarned = data.TokenEarned or 0, shards = curShards,
-                }
+                local restored = extState.fn.consumeRestoredSession and extState.fn.consumeRestoredSession(curShards) or nil
+                if restored then
+                    GH.sessStart = restored.baseline
+                    if type(restored.shdCum) == "number" and restored.shdCum > shardCumGain then
+                        shardCumGain = restored.shdCum
+                    end
+                else
+                    GH.sessStart = {
+                        bt = bt, fs = fs, ps = ps, ms = ms, jf = jf,
+                        tok = tok, tokEarned = data.TokenEarned or 0, shards = curShards,
+                    }
+                end
             end
             local invData = data.Inventory or {}
             local mqPctVal, mqExtraList = nil, nil
@@ -5358,21 +5695,24 @@ task.spawn(function()
                 end
             end
 
+            local _, btDt = getRate("BT", 10, true)
             extState.liveTelemetry = {
-                bt = bt, btRate = btRate, btSess = GH.sessStart and math.max(0, bt - GH.sessStart.bt) or 0,
-                fs = fs, fsRate = fsRate, fsSess = GH.sessStart and math.max(0, fs - GH.sessStart.fs) or 0,
-                ps = ps, psRate = psRate, psSess = GH.sessStart and math.max(0, ps - GH.sessStart.ps) or 0,
-                ms = ms, msRate = msRate, msSess = GH.sessStart and math.max(0, ms - GH.sessStart.ms) or 0,
-                jf = jf, jfRate = jfRate, jfSess = GH.sessStart and math.max(0, jf - GH.sessStart.jf) or 0,
-                tok = tok, tokRate = tokRate,
+                bt = bt, btRate = (getRate("BT", 10, true)), btSess = GH.sessStart and math.max(0, bt - GH.sessStart.bt) or 0,
+                fs = fs, fsRate = (getRate("FS", 10, true)), fsSess = GH.sessStart and math.max(0, fs - GH.sessStart.fs) or 0,
+                ps = ps, psRate = (getRate("PS", 10, true)), psSess = GH.sessStart and math.max(0, ps - GH.sessStart.ps) or 0,
+                ms = ms, msRate = (getRate("MS", 10, true)), msSess = GH.sessStart and math.max(0, ms - GH.sessStart.ms) or 0,
+                jf = jf, jfRate = (getRate("JF", 10, true)), jfSess = GH.sessStart and math.max(0, jf - GH.sessStart.jf) or 0,
+                tok = tok, tokRate = (getRate("TOK", 10, true)), tokEarned = data.TokenEarned or 0,
                 tokSess = (GH.sessStart and data.TokenEarned and GH.sessStart.tokEarned > 0)
                     and math.max(0, data.TokenEarned - GH.sessStart.tokEarned)
                     or (GH.sessStart and math.max(0, tok - GH.sessStart.tok) or 0),
-                shards = curShards,
-                shdRateHr = (GH.shardTrack and GH.shardTrack.activeSec >= 3 and GH.shardTrack.perHr > 0) and GH.shardTrack.perHr or (shdRate * 3600),
+                shards = curShards, shdCum = shardCumGain,
+                shdRateHr = (GH.shardTrack and GH.shardTrack.activeSec >= 12 and GH.shardTrack.perHr > 0)
+                    and GH.shardTrack.perHr or ((getRate("SHD", 12, true)) * 3600),
                 shdSess = (shardCumGain and shardCumGain > 0)
                     and shardCumGain
                     or (GH.sessStart and math.max(0, curShards - GH.sessStart.shards) or 0),
+                rateWarm = (btDt >= 10),
                 hpCur = hum and hum.Health or 0,
                 hpMax = hum and hum.MaxHealth or 0,
                 hpPct = (hum and hum.MaxHealth > 0) and math.floor((hum.Health / hum.MaxHealth) * 100) or 0,
@@ -5381,12 +5721,15 @@ task.spawn(function()
                 mqStatus = mqStatus,
                 mqExtra = mqExtraList,
                 zoneStatus = zoneStatus,
+                desiredZone = desiredZone,
                 btNext = btProg and btProg.shortNext or "--",
                 fsNext = fsProg and fsProg.shortNext or "--",
                 psNext = psProg and psProg.shortNext or "--",
+                goalActive = goalActive,
                 goalLine = goalLine,
                 goalStat = statKey,
                 goalPct = goalPct,
+                goalRem = goalRem,
                 goalCur = cur and cur.val or nil,
                 goalTarget = (goalVal and goalVal > 0) and goalVal or nil,
                 goalEta = goalEtaStr,
@@ -5400,6 +5743,12 @@ task.spawn(function()
                 fsPrice = data.Next_FSMultiplier_Price, fsNextMult = data.Next_FSMultiplier_Multi,
                 psPrice = data.Next_PPMultiplier_Price, psNextMult = data.Next_PPMultiplier_Multi,
             }
+            if ticks % 30 == 0 and extState.fn.saveDiscordSession then
+                extState.fn.saveDiscordSession()
+            end
+            if pageSettings.Visible and extState.fn.refreshDiscordUI then
+                extState.fn.refreshDiscordUI()
+            end
             if mqNo and GH.lastDiscMq and mqNo > GH.lastDiscMq then
                 if extState.fn.sendDiscordAlert and extState.discord.alertsEnabled then
                     task.spawn(extState.fn.sendDiscordAlert, "Main Quest Completed!", string.format("Advanced to **Main Quest #%d**.", mqNo), 0x3B82F6)
@@ -6844,6 +7193,7 @@ local function initExtendedModules()
         end
         if type(data.goalText) == "string" and cfgApi.btns.GoalBox then
             cfgApi.btns.GoalBox.Text = data.goalText
+            extState.goalUserSet = (data.goalText ~= "250K" or selectedStatIdx ~= 1)
         end
         if type(data.selectedMapLocIdx) == "number" and mapLocationOptions[data.selectedMapLocIdx] then
             selectedMapLocIdx = data.selectedMapLocIdx
@@ -7052,6 +7402,7 @@ local function initExtendedModules()
     end
 
     local function queueScriptOnTeleport()
+        if extState.fn.saveDiscordSession then extState.fn.saveDiscordSession() end
         if not extState.autoExecOnHop or qotQueuedThisSession then return end
         local qot = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
         if type(qot) ~= "function" then return end
@@ -8893,15 +9244,32 @@ local function initExtendedModules()
         local HttpService, reqFn, hasFS, CFG_DIR, ensureCfgDir =
             ctx.HttpService, ctx.reqFn, ctx.hasFS, ctx.CFG_DIR, ctx.ensureCfgDir
         local DISCORD_PATH = CFG_DIR .. "/_discord.json"
+        local SESSION_PATH = CFG_DIR .. "/_discord_session.json"
         local botRT = {
             sessionStartTs = tick(),
+            sessionEpoch = os.time(),
+            hops = 0,
             rateLimitUntil = 0,
             lastAlertTs = 0,
             lastReportTs = 0,
+            lastSentEpoch = 0,
+            lastReportSnap = nil,
+            restoredSession = nil,
             lastCmdMsgId = nil,
             fastPollUntil = 0,
             firstReportDone = false,
+            lastHttpOk = nil,
         }
+
+        local function fmtDuration(sec)
+            local s = math.max(0, math.floor(tonumber(sec) or 0))
+            if s < 60 then return tostring(s) .. "s" end
+            if s < 3600 then return string.format("%dm", math.floor(s / 60)) end
+            local h = math.floor(s / 3600)
+            local m = math.floor((s % 3600) / 60)
+            if h < 24 then return m > 0 and string.format("%dh %dm", h, m) or string.format("%dh", h) end
+            return string.format("%dd %dh", math.floor(h / 24), h % 24)
+        end
 
         local function setDiscStatus(msg, col)
             local lbl = cfgApi.btns.DiscStatusLbl
@@ -8909,6 +9277,108 @@ local function initExtendedModules()
                 lbl.TextColor3 = col or THEME.TextSecondary
                 lbl.Text = msg
             end
+        end
+
+        local function snapTelemetry(lt)
+            if type(lt) ~= "table" or lt.bt == nil then return nil end
+            return {
+                ts = os.time(),
+                bt = lt.bt or 0, fs = lt.fs or 0, ps = lt.ps or 0,
+                ms = lt.ms or 0, jf = lt.jf or 0,
+                tok = lt.tok or 0, tokEarned = lt.tokEarned or 0,
+                shards = lt.shards or 0, shdCum = lt.shdCum or 0,
+            }
+        end
+
+        local function saveSessionState()
+            if not hasFS or not GH.sessStart then return end
+            ensureCfgDir()
+            local lt = extState.liveTelemetry or {}
+            local d = extState.discord
+            pcall(writefile, SESSION_PATH, HttpService:JSONEncode({
+                userId = LocalPlayer.UserId,
+                startedAtEpoch = botRT.sessionEpoch,
+                lastSeenEpoch = os.time(),
+                lastJobId = game.JobId,
+                hops = botRT.hops,
+                baseline = GH.sessStart,
+                shdCum = lt.shdCum or shardCumGain or 0,
+                lastShards = lt.shards or 0,
+                lastReport = botRT.lastReportSnap,
+                liveMsgId = d.liveEdit and d.liveMsgId or nil,
+                liveViaBot = d.liveEdit and (d.liveViaBot == true) or false,
+                stopOnGoal = extState.stopOnGoal == true,
+                goalStat = extState.stopOnGoal and (lt.goalStat or (statOptions[selectedStatIdx] and statOptions[selectedStatIdx].key)) or nil,
+                goalText = extState.stopOnGoal and (cfgApi.btns.GoalBox and cfgApi.btns.GoalBox.Text or nil) or nil,
+            }))
+        end
+        extState.fn.saveDiscordSession = saveSessionState
+
+        local function loadSessionState()
+            if not (hasFS and isfile(SESSION_PATH)) then return end
+            local okR, raw = pcall(readfile, SESSION_PATH)
+            if not okR or type(raw) ~= "string" then return end
+            local okD, dec = pcall(HttpService.JSONDecode, HttpService, raw)
+            if not okD or type(dec) ~= "table" then return end
+            if dec.userId ~= LocalPlayer.UserId or type(dec.lastSeenEpoch) ~= "number" then return end
+            if (os.time() - dec.lastSeenEpoch) > 900 then return end
+            if type(dec.startedAtEpoch) == "number" then botRT.sessionEpoch = dec.startedAtEpoch end
+            botRT.hops = (tonumber(dec.hops) or 0) + ((dec.lastJobId and dec.lastJobId ~= game.JobId) and 1 or 0)
+            if type(dec.lastReport) == "table" then botRT.lastReportSnap = dec.lastReport end
+            if type(dec.baseline) == "table" then
+                botRT.restoredSession = {
+                    baseline = dec.baseline,
+                    shdCum = tonumber(dec.shdCum) or 0,
+                    lastShards = tonumber(dec.lastShards) or 0,
+                }
+            end
+            if extState.discord.liveEdit and type(dec.liveMsgId) == "string" and dec.liveMsgId ~= "" then
+                extState.discord.liveMsgId = dec.liveMsgId
+                extState.discord.liveViaBot = (dec.liveViaBot == true)
+            end
+            if dec.stopOnGoal == true and type(dec.goalStat) == "string" and type(dec.goalText) == "string" then
+                extState._restoredGoal = { stat = dec.goalStat, text = dec.goalText }
+            end
+        end
+
+        extState.fn.applyRestoredSessionGoal = function()
+            local rg = extState._restoredGoal
+            extState._restoredGoal = nil
+            if rg and extState.fn.setGoal then
+                extState.fn.setGoal(rg.stat, rg.text, true)
+            end
+        end
+
+        extState.fn.consumeRestoredSession = function(curShards)
+            local r = botRT.restoredSession
+            if not r then return nil end
+            botRT.restoredSession = nil
+            local hopGain = math.max(0, (curShards or 0) - (r.lastShards or 0))
+            r.shdCum = (r.shdCum or 0) + hopGain
+            return r
+        end
+
+        extState.fn.resetDiscordSession = function()
+            local lt = extState.liveTelemetry or {}
+            botRT.sessionEpoch = os.time()
+            botRT.hops = 0
+            botRT.lastReportSnap = snapTelemetry(lt)
+            shardCumGain = 0
+            if lt.bt ~= nil then
+                GH.sessStart = {
+                    bt = lt.bt or 0, fs = lt.fs or 0, ps = lt.ps or 0,
+                    ms = lt.ms or 0, jf = lt.jf or 0,
+                    tok = lt.tok or 0, tokEarned = lt.tokEarned or 0, shards = lt.shards or 0,
+                }
+            else
+                GH.sessStart = nil
+                if hasFS and isfile(SESSION_PATH) and type(delfile) == "function" then
+                    pcall(delfile, SESSION_PATH)
+                end
+            end
+            saveSessionState()
+            setDiscStatus("Discord: Session uptime, hops & deltas reset.", THEME.AccentBright)
+            if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
         end
 
         local function saveDiscordConfig()
@@ -8925,16 +9395,33 @@ local function initExtendedModules()
                 alertsEnabled = d.alertsEnabled,
                 liveEdit = d.liveEdit,
                 intervalIdx = d.intervalIdx,
+                compactMode = d.compactMode,
+                hideIdleStats = d.hideIdleStats,
+                showIntervalGains = d.showIntervalGains,
+                goalAlerts = d.goalAlerts,
+                showPreview = d.showPreview,
             }))
         end
         extState.fn.saveDiscordConfig = saveDiscordConfig
 
         local function loadDiscordConfig()
-            if not (hasFS and isfile(DISCORD_PATH)) then return end
+            if not (hasFS and isfile(DISCORD_PATH)) then
+                loadSessionState()
+                if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+                return
+            end
             local okR, raw = pcall(readfile, DISCORD_PATH)
-            if not okR or type(raw) ~= "string" then return end
+            if not okR or type(raw) ~= "string" then
+                loadSessionState()
+                if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+                return
+            end
             local okD, dec = pcall(HttpService.JSONDecode, HttpService, raw)
-            if not okD or type(dec) ~= "table" then return end
+            if not okD or type(dec) ~= "table" then
+                loadSessionState()
+                if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+                return
+            end
             local d = extState.discord
             if type(dec.webhookUrl) == "string" then d.webhookUrl = dec.webhookUrl end
             if type(dec.botToken) == "string" then d.botToken = dec.botToken end
@@ -8944,6 +9431,11 @@ local function initExtendedModules()
             if type(dec.remoteEnabled) == "boolean" then d.remoteEnabled = dec.remoteEnabled end
             if type(dec.alertsEnabled) == "boolean" then d.alertsEnabled = dec.alertsEnabled end
             if type(dec.liveEdit) == "boolean" then d.liveEdit = dec.liveEdit end
+            if type(dec.compactMode) == "boolean" then d.compactMode = dec.compactMode end
+            if type(dec.hideIdleStats) == "boolean" then d.hideIdleStats = dec.hideIdleStats end
+            if type(dec.showIntervalGains) == "boolean" then d.showIntervalGains = dec.showIntervalGains end
+            if type(dec.goalAlerts) == "boolean" then d.goalAlerts = dec.goalAlerts end
+            if type(dec.showPreview) == "boolean" then d.showPreview = dec.showPreview end
             if type(dec.intervalIdx) == "number" and extState.discordIntervals[dec.intervalIdx] then
                 d.intervalIdx = dec.intervalIdx
             end
@@ -8956,6 +9448,14 @@ local function initExtendedModules()
             if cfgApi.toggles.discLiveEdit then cfgApi.toggles.discLiveEdit.set(d.liveEdit) end
             if cfgApi.toggles.discAlertsEnabled then cfgApi.toggles.discAlertsEnabled.set(d.alertsEnabled) end
             if cfgApi.toggles.discRemoteEnabled then cfgApi.toggles.discRemoteEnabled.set(d.remoteEnabled) end
+            if cfgApi.toggles.discHideIdleStats then cfgApi.toggles.discHideIdleStats.set(d.hideIdleStats) end
+            if cfgApi.toggles.discCompactMode then cfgApi.toggles.discCompactMode.set(d.compactMode) end
+            if cfgApi.toggles.discShowIntervalGains then cfgApi.toggles.discShowIntervalGains.set(d.showIntervalGains) end
+            if cfgApi.toggles.discGoalAlerts then cfgApi.toggles.discGoalAlerts.set(d.goalAlerts) end
+            if cfgApi.toggles.discShowPreview then cfgApi.toggles.discShowPreview.set(d.showPreview) end
+            if cfgApi.btns.DiscPreviewCard then cfgApi.btns.DiscPreviewCard.Visible = (d.showPreview ~= false) end
+            loadSessionState()
+            if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
         end
 
         local function normWebhookUrl(raw)
@@ -9009,18 +9509,26 @@ local function initExtendedModules()
             local wh = normWebhookUrl(d.webhookUrl)
             local hasBot = (d.botToken ~= "" and d.channelId ~= "")
 
+            local function finishSend(ok, msg, col)
+                botRT.lastHttpOk = ok
+                if ok then botRT.lastSentEpoch = os.time() end
+                setDiscStatus(msg, col)
+                if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+                return ok
+            end
+
             local function sendViaBot()
                 local baseUrl = string.format("https://discord.com/api/v10/channels/%s/messages", d.channelId)
                 local authHdr = { ["Authorization"] = "Bot " .. d.botToken }
                 if useLiveEdit and d.liveMsgId and d.liveViaBot then
                     local okP, codeP = discordHttp("PATCH", baseUrl .. "/" .. tostring(d.liveMsgId), authHdr, payload)
                     if okP then
-                        setDiscStatus("Discord: Edited single card in place (200 OK)", THEME.SuccessText)
+                        finishSend(true, "Discord: Edited single card in place (200 OK)", THEME.SuccessText)
                         return true, codeP
                     elseif codeP == 404 then
                         d.liveMsgId = nil
                     else
-                        setDiscStatus("Discord: Bot PATCH HTTP " .. tostring(codeP), THEME.WarningBorder)
+                        finishSend(false, "Discord: Bot PATCH HTTP " .. tostring(codeP), THEME.WarningBorder)
                         return false, codeP
                     end
                 end
@@ -9032,7 +9540,8 @@ local function initExtendedModules()
                     d.liveMsgId = dec.id
                     d.liveViaBot = true
                 end
-                setDiscStatus(ok and "Discord: Bot report posted (" .. tostring(code) .. ")" or ("Discord: Bot HTTP " .. tostring(code)), ok and THEME.SuccessText or THEME.DangerText)
+                finishSend(ok, ok and ("Discord: Bot report posted (" .. tostring(code) .. ")") or ("Discord: Bot HTTP " .. tostring(code)),
+                    ok and THEME.SuccessText or THEME.DangerText)
                 return ok, code
             end
 
@@ -9042,12 +9551,12 @@ local function initExtendedModules()
                 if useLiveEdit and d.liveMsgId and not d.liveViaBot then
                     local okP, codeP = discordHttp("PATCH", wh .. "/messages/" .. tostring(d.liveMsgId), nil, payload)
                     if okP then
-                        setDiscStatus("Discord: Edited single card in place (200 OK)", THEME.SuccessText)
+                        finishSend(true, "Discord: Edited single card in place (200 OK)", THEME.SuccessText)
                         return true, codeP
                     elseif codeP == 404 then
                         d.liveMsgId = nil
                     else
-                        setDiscStatus("Discord: Webhook PATCH HTTP " .. tostring(codeP), THEME.WarningBorder)
+                        finishSend(false, "Discord: Webhook PATCH HTTP " .. tostring(codeP), THEME.WarningBorder)
                         return false, codeP
                     end
                 end
@@ -9058,10 +9567,10 @@ local function initExtendedModules()
                         d.liveMsgId = dec.id
                         d.liveViaBot = false
                     end
-                    setDiscStatus("Discord: New report posted (" .. tostring(code) .. ")", THEME.SuccessText)
+                    finishSend(true, "Discord: New report posted (" .. tostring(code) .. ")", THEME.SuccessText)
                     return true, code
                 end
-                setDiscStatus("Discord: Webhook HTTP " .. tostring(code), THEME.DangerText)
+                finishSend(false, "Discord: Webhook HTTP " .. tostring(code), THEME.DangerText)
                 return false, code
             elseif hasBot then
                 return sendViaBot()
@@ -9079,10 +9588,17 @@ local function initExtendedModules()
             end)
         end
 
-        local function buildStatsPayload(title, colorInt, noteLine)
+        local function clampField(str, maxLen)
+            local s = tostring(str or "")
+            local limit = maxLen or 990
+            if #s <= limit then return s end
+            return string.sub(s, 1, limit - 4) .. "\n..."
+        end
+
+        local function buildReportModel(title, colorInt, noteLine)
             local lt = extState.liveTelemetry or {}
             local d = extState.discord
-            local upSec = math.max(0, math.floor(tick() - botRT.sessionStartTs))
+            local upSec = math.max(1, os.time() - (botRT.sessionEpoch or os.time()))
 
             local function mkBar(pct, width)
                 local w = width or 10
@@ -9091,25 +9607,61 @@ local function initExtendedModules()
                 return string.format("`[%s%s] %.0f%%`", string.rep("█", filled), string.rep("░", w - filled), p)
             end
 
-            local function fmtStatRow(lbl, val, sessGain, hrRate)
-                local extra = {}
-                if (sessGain or 0) > 0 then table.insert(extra, "+" .. fmtNum(sessGain) .. " sess") end
-                if (hrRate or 0) > 0 then table.insert(extra, "+" .. fmtRateVal(hrRate) .. "/hr") end
-                return (#extra > 0)
-                    and string.format("**%s:** `%s` (%s)", lbl, fmtNum(val or 0), table.concat(extra, " | "))
-                    or string.format("**%s:** `%s`", lbl, fmtNum(val or 0))
+            local function fmtMult(m)
+                if type(m) ~= "number" then return "--" end
+                return (m < 1e5) and (tostring(math.floor(m)) .. "x") or (fmtNum(m) .. "x")
             end
 
-            local modes = {}
-            if activeZoneStat then table.insert(modes, "Zone " .. activeZoneStat) end
-            if smartBTFarm then table.insert(modes, "BT+Mob (" .. (smartBTZones[smartBTZoneIdx] and smartBTZones[smartBTZoneIdx].label or "?") .. ")") end
-            if extState.hopOn10TLowHP then table.insert(modes, "10T Hop (" .. tostring(smartEscapePct) .. "%)") end
-            if extState.autoPopHopEnabled then table.insert(modes, "AutoHop (>" .. tostring(extState.autoPopMax or 1) .. ")") end
-            if autoMainQuest then table.insert(modes, "MainQuest") end
-            if autoHitNPC then table.insert(modes, "AutoHit") end
-            if extState.combatCycleEnabled then table.insert(modes, "Cycle") end
-            if extState.remotePaused then table.insert(modes, "PAUSED") end
-            if #modes == 0 then table.insert(modes, "Idle") end
+            local function cleanZoneTag(zStr)
+                local s = tostring(zStr or "--")
+                s = s:gsub(" %(---%)$", ""):gsub(" %(>30d%)$", "")
+                return s
+            end
+
+            -- Dynamic context classification so the report adapts to what the player is actually doing
+            local modeList, focusStats, primaryZoneStats = {}, {}, {}
+            local primaryLabel = "Idle"
+            if smartBTFarm then
+                local btz = smartBTZones[smartBTZoneIdx] and smartBTZones[smartBTZoneIdx].label or "BT"
+                table.insert(modeList, "BT+Mob (" .. btz .. ")")
+                primaryLabel = "BT Farm (" .. btz .. ")"
+                focusStats.BT = true; focusStats.SHD = true; primaryZoneStats.BT = true
+            end
+            if activeZoneStat then
+                table.insert(modeList, "Zone " .. activeZoneStat)
+                if primaryLabel == "Idle" then primaryLabel = "Zone " .. activeZoneStat end
+                focusStats[activeZoneStat] = true; primaryZoneStats[activeZoneStat] = true
+            end
+            if autoMainQuest then
+                table.insert(modeList, "MainQuest")
+                if primaryLabel == "Idle" then primaryLabel = "Main Quest" end
+                focusStats.BT = true; focusStats.FS = true; focusStats.PS = true
+                focusStats.MS = true; focusStats.JF = true; focusStats.TOK = true
+                primaryZoneStats.BT = true; primaryZoneStats.FS = true; primaryZoneStats.PS = true
+            end
+            if autoHitNPC or extState.combatCycleEnabled then
+                table.insert(modeList, autoHitNPC and "AutoHit" or "Cycle")
+                if primaryLabel == "Idle" then primaryLabel = "Combat / Shards" end
+                focusStats.SHD = true; focusStats.FS = true; focusStats.TOK = true
+            end
+            if autoMS then focusStats.MS = true end
+            if autoJF then focusStats.JF = true end
+            if autoMed and not activeZoneStat then focusStats.PS = true; primaryZoneStats.PS = true end
+            if (lt.goalActive or extState.stopOnGoal) and lt.goalStat then
+                focusStats[lt.goalStat] = true
+            end
+            if extState.hopOn10TLowHP then
+                table.insert(modeList, "10T Hop (" .. tostring(smartEscapePct) .. "%)")
+                focusStats.BT = true; primaryZoneStats.BT = true
+            end
+            if extState.autoPopHopEnabled then
+                table.insert(modeList, "AutoHop (>" .. tostring(extState.autoPopMax or 1) .. ")")
+            end
+            if extState.remotePaused then
+                table.insert(modeList, "PAUSED")
+                primaryLabel = "Paused"
+            end
+            if #modeList == 0 then table.insert(modeList, "Idle") end
 
             local hpPct = lt.hpPct or 0
             local statusBadge, dynColor = "🔵", 0x3B82F6
@@ -9122,75 +9674,105 @@ local function initExtendedModules()
             end
             local chosenColor = (colorInt and colorInt ~= 0x3B82F6) and colorInt or dynColor
 
+            local hopTxt = (botRT.hops and botRT.hops > 0)
+                and string.format("  •  %d %s", botRT.hops, botRT.hops == 1 and "hop" or "hops")
+                or ""
             local headerDesc = string.format(
-                "%s **%s**  •  ⏱️ Up `%s`  •  <t:%d:R>\n-# %s",
-                statusBadge, table.concat(modes, " • "), fmtTime(upSec), os.time(),
-                noteLine or tostring(lt.zoneStatus or "Ready")
+                "%s **%s**  •  ⏱️ %s%s  •  <t:%d:R>\n-# %s  •  Profile: %s",
+                statusBadge, table.concat(modeList, " • "), fmtDuration(upSec), hopTxt, os.time(),
+                noteLine or tostring(lt.zoneStatus or "Ready"), tostring(extState.activeProfile)
             )
 
-            local function fmtMult(m)
-                if type(m) ~= "number" then return "--" end
-                return (m < 1e5) and (tostring(math.floor(m)) .. "x") or (fmtNum(m) .. "x")
+            -- Last-report interval deltas & active-stat rows
+            local prev = botRT.lastReportSnap
+            local intLabel = prev and fmtDuration(math.max(1, os.time() - (prev.ts or os.time()))) or nil
+            local statSpecs = {
+                { key = "BT",  val = lt.bt or 0,     sess = lt.btSess or 0,  rateHr = (lt.btRate or 0) * 3600,
+                  intDelta = prev and math.max(0, (lt.bt or 0) - (prev.bt or 0)) or 0 },
+                { key = "FS",  val = lt.fs or 0,     sess = lt.fsSess or 0,  rateHr = (lt.fsRate or 0) * 3600,
+                  intDelta = prev and math.max(0, (lt.fs or 0) - (prev.fs or 0)) or 0 },
+                { key = "PS",  val = lt.ps or 0,     sess = lt.psSess or 0,  rateHr = (lt.psRate or 0) * 3600,
+                  intDelta = prev and math.max(0, (lt.ps or 0) - (prev.ps or 0)) or 0 },
+                { key = "MS",  val = lt.ms or 0,     sess = lt.msSess or 0,  rateHr = (lt.msRate or 0) * 3600,
+                  intDelta = prev and math.max(0, (lt.ms or 0) - (prev.ms or 0)) or 0 },
+                { key = "JF",  val = lt.jf or 0,     sess = lt.jfSess or 0,  rateHr = (lt.jfRate or 0) * 3600,
+                  intDelta = prev and math.max(0, (lt.jf or 0) - (prev.jf or 0)) or 0 },
+                { key = "TOK", val = lt.tok or 0,    sess = lt.tokSess or 0, rateHr = (lt.tokRate or 0) * 3600,
+                  intDelta = prev and ((lt.tokEarned and lt.tokEarned > 0 and prev.tokEarned and prev.tokEarned > 0)
+                      and math.max(0, lt.tokEarned - prev.tokEarned) or math.max(0, (lt.tok or 0) - (prev.tok or 0))) or 0 },
+                { key = "SHD", val = lt.shards or 0, sess = lt.shdSess or 0, rateHr = lt.shdRateHr or 0,
+                  intDelta = prev and math.max(0, (lt.shdCum or 0) - (prev.shdCum or 0)) or 0 },
+            }
+
+            local statLines, plainStats = {}, {}
+            for _, st in ipairs(statSpecs) do
+                local moved = (st.intDelta > 0) or (st.sess > 0) or (st.rateHr > 0) or focusStats[st.key]
+                if (d.hideIdleStats == false) or moved then
+                    local parts = {}
+                    if d.showIntervalGains ~= false and intLabel and st.intDelta > 0 then
+                        table.insert(parts, string.format("+%s (%s)", fmtNum(st.intDelta), intLabel))
+                    end
+                    if st.sess > 0 then
+                        table.insert(parts, string.format("+%s sess", fmtNum(st.sess)))
+                    end
+                    if st.rateHr > 0 then
+                        table.insert(parts, string.format("+%s/hr", fmtRateVal(st.rateHr)))
+                    end
+                    local suf = (#parts > 0) and (" • " .. table.concat(parts, " • ")) or ""
+                    table.insert(statLines, string.format("**%s** `%s`%s", st.key, fmtNum(st.val), suf))
+                    table.insert(plainStats, string.format("%-3s %s%s", st.key, fmtNum(st.val), suf))
+                end
+            end
+            if #statLines == 0 then
+                for _, idx in ipairs({ 1, 2, 3, 6, 7 }) do
+                    local st = statSpecs[idx]
+                    table.insert(statLines, string.format("**%s** `%s`", st.key, fmtNum(st.val)))
+                    table.insert(plainStats, string.format("%-3s %s", st.key, fmtNum(st.val)))
+                end
             end
 
-            local msJfLine = string.format("**MS / JF:** `%s` / `%s`", fmtNum(lt.ms or 0), fmtNum(lt.jf or 0))
-            if (lt.msRate or 0) > 0 or (lt.jfRate or 0) > 0 then
-                msJfLine ..= string.format(" (+%s / +%s/hr)", fmtRateVal((lt.msRate or 0) * 3600), fmtRateVal((lt.jfRate or 0) * 3600))
+            -- Focus & Milestones (no stale default goals or unrelated idle zone noise)
+            local progLines, plainProg = {}, {}
+            if smartBTFarm or activeZoneStat == "BT" or extState.hopOn10TLowHP or hpPct < 99 then
+                local hpSub = extState.hopOn10TLowHP
+                    and string.format("10T Hop @ %d%%", smartEscapePct)
+                    or ((lt.hpMax and lt.hpMax > 105) and string.format("%s/%s", fmtNum(lt.hpCur or 0), fmtNum(lt.hpMax)) or nil)
+                local hpTag = hpSub and (" (`" .. hpSub .. "`)") or ""
+                table.insert(progLines, string.format("**HP:** %s%s", mkBar(hpPct, 8), hpTag))
+                table.insert(plainProg, string.format("HP %d%%%s", hpPct, hpSub and (" (" .. hpSub .. ")") or ""))
             end
 
-            local statsTxt = table.concat({
-                fmtStatRow("BT", lt.bt, lt.btSess, (lt.btRate or 0) * 3600),
-                fmtStatRow("FS", lt.fs, lt.fsSess, (lt.fsRate or 0) * 3600),
-                fmtStatRow("PS", lt.ps, lt.psSess, (lt.psRate or 0) * 3600),
-                msJfLine,
-            }, "\n")
+            if (lt.goalActive or extState.stopOnGoal) and lt.goalPct and lt.goalTarget then
+                local stopTag = extState.stopOnGoal and " [Auto-Stop]" or ""
+                local etaTxt = (lt.goalRem == 0) and "Done!" or tostring(lt.goalEta or "---")
+                table.insert(progLines, string.format("**Goal (%s%s):** %s `%s/%s` • **%s**",
+                    tostring(lt.goalStat or "?"), stopTag, mkBar(lt.goalPct, 8),
+                    fmtNum(lt.goalCur or 0), fmtNum(lt.goalTarget), etaTxt))
+                table.insert(plainProg, string.format("Goal %s: %.0f%% -> %s (%s)%s",
+                    tostring(lt.goalStat or "?"), lt.goalPct, fmtNum(lt.goalTarget), etaTxt, stopTag))
+            end
 
-            local hpStr = (lt.hpMax and lt.hpMax > 105)
-                and string.format("**HP:** %s (`%s/%s`)", mkBar(hpPct, 8), fmtNum(lt.hpCur or 0), fmtNum(lt.hpMax))
-                or string.format("**HP:** %s", mkBar(hpPct, 8))
-            local multStr = (lt.btMult and lt.fsMult and lt.psMult)
-                and string.format("**Multis:** BT `%s` • FS `%s` • PS `%s`", fmtMult(lt.btMult), fmtMult(lt.fsMult), fmtMult(lt.psMult))
-                or string.format("**Wt:** `T%d`", lt.weightTier or 0)
-            local gearStr = string.format("**Gear:** Leg `T%d` • Chain `%s` • DB `%s`",
-                lt.weightTier or 0, tostring(lt.chainTxt or "--"), tostring(lt.dumbTxt or "--"))
-
-            local econTxt = table.concat({
-                fmtStatRow("Tokens", lt.tok, lt.tokSess, (lt.tokRate or 0) * 3600),
-                fmtStatRow("Shards", lt.shards, lt.shdSess, lt.shdRateHr or 0),
-                hpStr,
-                multStr,
-                gearStr,
-            }, "\n")
-
-            -- Progression: Main Quest bar, Goal bar, All Next Zones, Token Multiplier Advisor
-            local progLines = {}
-            if lt.mqPct then
+            if lt.mqPct and (autoMainQuest or (d.hideIdleStats == false) or lt.mqPct < 100) then
                 local mqClean = tostring(lt.mqStatus or ("MQ #" .. tostring(lt.mqNo or "?")))
                     :gsub(" %(%+%d+ more%)", "")
                     :gsub(" | ", " • ")
-                local mqHead = string.format("**%s** %s", mqClean, mkBar(lt.mqPct, 10))
-                if lt.mqExtra then mqHead = mqHead .. "\n_Also need: " .. lt.mqExtra .. "_" end
+                local mqHead = string.format("**%s** %s", mqClean, mkBar(lt.mqPct, 8))
+                if lt.mqExtra then mqHead = mqHead .. "\n-# Also: " .. lt.mqExtra end
                 table.insert(progLines, mqHead)
-            else
-                table.insert(progLines, "**Main Quest:** " .. tostring(lt.mqStatus or "--"))
+                table.insert(plainProg, string.format("%s %.0f%%", mqClean, lt.mqPct))
             end
-            if lt.goalPct and lt.goalTarget then
-                table.insert(progLines, string.format("**Goal (%s):** %s `%s/%s` • ETA **%s**",
-                    tostring(lt.goalStat or "?"), mkBar(lt.goalPct, 10),
-                    fmtNum(lt.goalCur or 0), fmtNum(lt.goalTarget), tostring(lt.goalEta or "---")))
-            else
-                table.insert(progLines, "**Goal:** " .. tostring(lt.goalLine or "Not set"))
-            end
-            local function cleanZoneTag(zStr)
-                local s = tostring(zStr or "--")
-                s = s:gsub(" %(---%)$", ""):gsub(" %(>30d%)$", "")
-                return s
-            end
-            table.insert(progLines, string.format("**Next Zones:** BT `%s` • FS `%s` • PS `%s`",
-                cleanZoneTag(lt.btNext), cleanZoneTag(lt.fsNext), cleanZoneTag(lt.psNext)))
 
-            local readyMults = {}
-            local cheapest = nil
+            local zoneItems = {}
+            local showAllZones = (d.hideIdleStats == false) or (next(primaryZoneStats) == nil)
+            if showAllZones or primaryZoneStats.BT then table.insert(zoneItems, "BT `" .. cleanZoneTag(lt.btNext) .. "`") end
+            if showAllZones or primaryZoneStats.FS then table.insert(zoneItems, "FS `" .. cleanZoneTag(lt.fsNext) .. "`") end
+            if showAllZones or primaryZoneStats.PS then table.insert(zoneItems, "PS `" .. cleanZoneTag(lt.psNext) .. "`") end
+            if #zoneItems > 0 then
+                table.insert(progLines, "**Next Zones:** " .. table.concat(zoneItems, " • "))
+                table.insert(plainProg, "Zones: " .. table.concat(zoneItems, " | "):gsub("`", ""))
+            end
+
+            local readyMults, cheapest = {}, nil
             for _, mSpec in ipairs({
                 { k = "BT", p = lt.btPrice, nx = lt.btNextMult },
                 { k = "FS", p = lt.fsPrice, nx = lt.fsNextMult },
@@ -9199,13 +9781,14 @@ local function initExtendedModules()
                 if type(mSpec.p) == "number" and mSpec.p > 0 then
                     if (lt.tok or 0) >= mSpec.p then
                         table.insert(readyMults, string.format("`%s %s` (%s)", mSpec.k, fmtMult(mSpec.nx or 0), fmtNum(mSpec.p)))
-                    elseif not cheapest or mSpec.p < cheapest.p then
+                    elseif (not cheapest or mSpec.p < cheapest.p) and (showAllZones or focusStats[mSpec.k]) then
                         cheapest = mSpec
                     end
                 end
             end
             if #readyMults > 0 then
                 table.insert(progLines, "🛒 **Upgrade Ready:** " .. table.concat(readyMults, " • ") .. " Tokens")
+                table.insert(plainProg, "Ready: " .. table.concat(readyMults, ", "):gsub("`", ""))
             elseif cheapest then
                 local tokPct = math.min(100, ((lt.tok or 0) / cheapest.p) * 100)
                 local tokRem = math.max(0, cheapest.p - (lt.tok or 0))
@@ -9214,7 +9797,7 @@ local function initExtendedModules()
                     cheapest.k, fmtMult(cheapest.nx or 0), mkBar(tokPct, 8), fmtNum(lt.tok or 0), fmtNum(cheapest.p), tokEta))
             end
 
-            -- Server, threats & defense snapshot
+            -- Server & active defenses
             local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
             local otherPlrs, invisCnt, nearName, nearDist = 0, 0, nil, math.huge
             for _, plr in ipairs(Players:GetPlayers()) do
@@ -9231,49 +9814,138 @@ local function initExtendedModules()
                     end
                 end
             end
+            local jobShort = string.sub(game.JobId or "?", 1, 8)
+            local maxPlrs = Players.MaxPlayers or 30
             local srvLine
             if otherPlrs == 0 then
-                srvLine = string.format("**Server:** `%s` (**1/%d** — Solo Safe!)", string.sub(game.JobId or "?", 1, 8), Players.MaxPlayers or 30)
+                srvLine = string.format("**Server:** `%s` (`1/%d` — Solo Safe)", jobShort, maxPlrs)
             else
                 local nearStr = nearName and string.format(" • Closest: `%s` (%dm)", nearName, nearDist) or ""
                 local invStr = (invisCnt > 0) and string.format(" • %d INVIS", invisCnt) or ""
-                srvLine = string.format("**Server:** `%s` (**%d/%d**%s%s)",
-                    string.sub(game.JobId or "?", 1, 8), otherPlrs + 1, Players.MaxPlayers or 30, nearStr, invStr)
+                srvLine = string.format("**Server:** `%s` (`%d/%d`%s%s)", jobShort, otherPlrs + 1, maxPlrs, nearStr, invStr)
             end
-            local guardLine = string.format("**Defense:** Escape `%s (%d%%)` • Prox `%s` • Failsafe `%s` • AutoHop `%s (>%d)`",
-                extState.safeEscapeEnabled and "ON" or "OFF", smartEscapePct,
-                extState.proxGuardEnabled and "ON" or "OFF",
-                extState.failsafeEnabled and "ON" or "OFF",
-                extState.autoPopHopEnabled and "ON" or "OFF", extState.autoPopMax or 1)
-            local ivOpt = extState.discordIntervals[d.intervalIdx] or extState.discordIntervals[2]
-            local cfgLine = string.format("**Hub:** Profile `%s` • AutoExec `%s` • Interval `%s (%s)`",
-                tostring(extState.activeProfile),
-                extState.autoExecOnHop and "ON" or "OFF",
-                ivOpt and ivOpt.label or "5m",
-                d.liveEdit and "Single Card" or "New Posts")
 
-            return {
+            local defParts = {}
+            if extState.hopOn10TLowHP then table.insert(defParts, "10T Hop " .. tostring(smartEscapePct) .. "%") end
+            if extState.autoPopHopEnabled then table.insert(defParts, "AutoHop >" .. tostring(extState.autoPopMax or 1)) end
+            if extState.safeEscapeEnabled then table.insert(defParts, "Escape " .. tostring(smartEscapePct) .. "%") end
+            if extState.proxGuardEnabled then table.insert(defParts, "ProxGuard") end
+            if extState.failsafeEnabled then table.insert(defParts, "Failsafe") end
+            if extState.stopOnGoal then table.insert(defParts, "GoalStop") end
+            local defLine = "**Defense:** " .. (#defParts > 0 and table.concat(defParts, " • ") or "None active")
+
+            local fieldsTbl
+            if d.compactMode then
+                local compactProg = (#progLines > 0) and ("\n" .. table.concat(progLines, "\n")) or ""
+                fieldsTbl = {
+                    { name = "📈 Active & Progress", value = clampField(table.concat(statLines, "\n") .. compactProg), inline = false },
+                    { name = "🛡️ Defense & Server", value = clampField(srvLine .. "\n" .. defLine), inline = false },
+                }
+            else
+                fieldsTbl = {
+                    { name = intLabel and ("📈 Active & Gains (last " .. intLabel .. ")") or "📈 Active & Session Gains",
+                      value = clampField(table.concat(statLines, "\n")), inline = false },
+                    { name = "🎯 Focus & Milestones",
+                      value = clampField(#progLines > 0 and table.concat(progLines, "\n") or "No active milestones."), inline = false },
+                    { name = "🛡️ Defense & Server",
+                      value = clampField(srvLine .. "\n" .. defLine .. string.format("\n**Gear:** Wt `T%d` • `%s` • `%s`",
+                        lt.weightTier or 0, tostring(lt.chainTxt or "--"), tostring(lt.dumbTxt or "--"))),
+                      inline = false },
+                }
+            end
+
+            local embedTitle = title or ("SPTS Hub • " .. primaryLabel)
+            local payload = {
                 username = "SPTS Hub",
                 embeds = {{
-                    title = title or "SPTS Hub • Live Status",
-                    description = headerDesc,
+                    title = embedTitle,
+                    description = clampField(headerDesc, 3800),
                     color = chosenColor,
                     timestamp = DateTime.now():ToIsoDate(),
-                    fields = {
-                        { name = "📊 Stats & Session", value = statsTxt, inline = true },
-                        { name = "💎 Economy & Build", value = econTxt, inline = true },
-                        { name = "🎯 Progression, Goal & Zones", value = table.concat(progLines, "\n"), inline = false },
-                        { name = "🛡️ Defense & Server", value = srvLine .. "\n" .. guardLine .. "\n" .. cfgLine, inline = false },
-                    },
-                    footer = { text = string.format("%s • SPTS Hub • Type !commands for controls", LocalPlayer.Name) },
+                    fields = fieldsTbl,
+                    footer = { text = string.format("%s • SPTS Hub • !commands | !goalstop", LocalPlayer.Name) },
                 }},
             }
+
+            local previewLines = {
+                string.format("[%s] %s | Up %s%s", embedTitle, table.concat(modeList, ", "), fmtDuration(upSec),
+                    (botRT.hops and botRT.hops > 0) and (" | " .. tostring(botRT.hops) .. " hops") or ""),
+                table.concat(plainStats, "\n"),
+            }
+            if #plainProg > 0 then
+                table.insert(previewLines, "— Focus —")
+                table.insert(previewLines, table.concat(plainProg, "\n"))
+            end
+            table.insert(previewLines, string.format("Srv %d/%d (%s) | %s",
+                otherPlrs + 1, maxPlrs, jobShort, #defParts > 0 and table.concat(defParts, ", ") or "No defense"))
+
+            return payload, chosenColor, table.concat(previewLines, "\n")
+        end
+
+        local function buildStatsPayload(title, colorInt, noteLine)
+            local payload = buildReportModel(title, colorInt, noteLine)
+            return payload
+        end
+
+        extState.fn.refreshDiscordUI = function()
+            local d = extState.discord
+            local wh = normWebhookUrl(d.webhookUrl)
+            local hasBot = (d.botToken ~= "" and d.channelId ~= "")
+            local dot = cfgApi.btns.DiscStatusDot
+            local hTitle = cfgApi.btns.DiscHdrTitle
+            local hSub = cfgApi.btns.DiscHdrSub
+            local pBar = cfgApi.btns.DiscPreviewBar
+            local pLbl = cfgApi.btns.DiscPreviewLbl
+            local pCard = cfgApi.btns.DiscPreviewCard
+
+            local connStr = "Not Configured"
+            local dotCol = THEME.TextMuted
+            if botRT.lastHttpOk == false then
+                connStr = "Connection Error (Check URL / Token)"
+                dotCol = THEME.DangerText
+            elseif wh and hasBot then
+                connStr = "Connected (Webhook + Bot)"
+                dotCol = THEME.SuccessText
+            elseif wh then
+                connStr = d.reportEnabled and "Webhook Auto-Reporting" or "Webhook Ready"
+                dotCol = THEME.SuccessText
+            elseif hasBot then
+                connStr = d.remoteEnabled and "Bot Remote Active" or "Bot Ready"
+                dotCol = d.remoteEnabled and THEME.SuccessText or THEME.WarningBorder
+            end
+            if dot then dot.BackgroundColor3 = dotCol end
+            if hTitle then hTitle.Text = connStr end
+            if hSub then
+                local upSec = math.max(0, os.time() - (botRT.sessionEpoch or os.time()))
+                local lastStr = (botRT.lastSentEpoch and botRT.lastSentEpoch > 0)
+                    and (fmtDuration(math.max(0, os.time() - botRT.lastSentEpoch)) .. " ago")
+                    or "Never"
+                hSub.Text = string.format("Up %s  •  Last: %s  •  %d %s",
+                    fmtDuration(upSec), lastStr, botRT.hops or 0, (botRT.hops == 1) and "hop" or "hops")
+            end
+            if pCard then pCard.Visible = (d.showPreview ~= false) end
+            if d.showPreview ~= false and pLbl then
+                local _, dynCol, prevTxt = buildReportModel(nil, nil)
+                if pBar then
+                    local r = math.floor(dynCol / 65536) % 256
+                    local g = math.floor(dynCol / 256) % 256
+                    local b = dynCol % 256
+                    pBar.BackgroundColor3 = Color3.fromRGB(r, g, b)
+                end
+                pLbl.Text = prevTxt
+            end
         end
 
         extState.fn.sendDiscordStatus = function(title)
             botRT.firstReportDone = true
             botRT.lastReportTs = tick()
-            return sendDiscordPayload(buildStatsPayload(title or "SPTS Hub • Live AFK Report", 0x3B82F6), extState.discord.liveEdit)
+            local ok, code = sendDiscordPayload(buildStatsPayload(title, 0x3B82F6), extState.discord.liveEdit)
+            if ok then
+                botRT.lastReportSnap = snapTelemetry(extState.liveTelemetry)
+                saveSessionState()
+                if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+            end
+            return ok, code
         end
 
         extState.fn.sendDiscordAlert = function(title, desc, colorInt)
@@ -9429,7 +10101,7 @@ local function initExtendedModules()
                             .. "`!btzone <name>` Pick BT+Mob farm zone (water..lava2)\n"
                             .. "`!train <ms|jf|med|weight|chain|dumbbell> [on|off]`\n"
                             .. "`!tp <location|bt|fs|ps>` Teleport to map spot or best zone\n"
-                            .. "`!goal <MS|JF|BT|FS|PS|TOK|SHD> <val>` Set calculator goal",
+                            .. "`!goal <stat> <val> [stop]` & `!goalstop [on|off]` Auto-stop on target",
                         inline = false,
                     },
                     {
@@ -9456,7 +10128,8 @@ local function initExtendedModules()
                         key = "hub",
                         name = "Hub, Performance & Config",
                         value = "`!status` / `!stats` Full live stats embed\n"
-                            .. "`!report <on|off|1m..30m|now|new|single>` Periodic reports\n"
+                            .. "`!report <on|off|1m..30m|now|new|single|reset>` Reports\n"
+                            .. "`!goalstop [on|off]` Stop farms & park on goal\n"
                             .. "`!respawndelay <0..300>` Auto-respawn delay (sec)\n"
                             .. "`!invis [on|off]` | `!perf [on|off]` | `!3d <on|off>` (CPU saver)\n"
                             .. "`!pause` Safe-spot pause | `!resume` Resume loops\n"
@@ -9478,7 +10151,7 @@ local function initExtendedModules()
 
             elseif cmd == "!status" or cmd == "!stats" then
                 reactDiscordAck(replyMsgId)
-                sendDiscordPayload(buildStatsPayload("SPTS Hub • Status Snapshot", 0x3B82F6), false, replyMsgId, true)
+                sendDiscordPayload(buildStatsPayload(nil, 0x3B82F6, "Requested via !status"), false, replyMsgId, true)
                 return "SPTS Hub • Status Snapshot", "Posted", 0x3B82F6
 
             elseif cmd == "!zones" or cmd == "!eta" then
@@ -9698,25 +10371,73 @@ local function initExtendedModules()
             elseif cmd == "!goal" then
                 local lt = extState.liveTelemetry or {}
                 if not a1 then
-                    return replyRemote("Goal Tracker", "**Current:** " .. tostring(lt.goalLine or "--") .. "\nUsage: `!goal <MS|JF|BT|FS|PS|TOK|SHD> <value>`", 0x3B82F6, replyMsgId)
-                end
-                local validStats = { MS = true, JF = true, BT = true, FS = true, PS = true, TOK = true, SHD = true }
-                local statU = string.upper(a1)
-                if not validStats[statU] then
-                    return replyRemote("Invalid Goal Stat", "Valid stats: `MS, JF, BT, FS, PS, TOK, SHD`.", 0xF59E0B, replyMsgId)
+                    return replyRemote("Goal Tracker",
+                        string.format("**Current:** %s\n**Auto-Stop:** **%s**\nUsage: `!goal <stat> <value> [stop]` or `!goal stop|off`.",
+                            tostring(lt.goalLine or "--"), extState.stopOnGoal and "ON" or "OFF"),
+                        0x3B82F6, replyMsgId)
+                elseif a1 == "stop" or a1 == "arm" or a1 == "autostop" or a1 == "off" or a1 == "cancel" or a1 == "clear" then
+                    local arm = (a1 == "stop" or a1 == "arm" or a1 == "autostop")
+                    local okG, errG, sk, gt = extState.fn.setGoal(nil, nil, arm)
+                    if not okG then
+                        return replyRemote("Cannot Arm Goal Auto-Stop", errG or "Invalid target.", 0xF59E0B, replyMsgId)
+                    end
+                    saveSessionState()
+                    reactDiscordAck(replyMsgId)
+                    return replyRemote("Goal Auto-Stop " .. (arm and "Armed" or "Disarmed"),
+                        arm and string.format("Will stop all farms, zones & combat and park in SafeZone when **%s** reaches `%s`.", sk, gt)
+                            or "Goal Auto-Stop turned **OFF**.",
+                        arm and 0x22C55E or 0xF59E0B, replyMsgId)
                 end
                 local rawVal = rawArgs[3]
-                if rawVal and not parseNum(rawVal) then
-                    return replyRemote("Invalid Goal Value", "Could not parse `" .. rawVal .. "` (examples: `250K`, `5M`, `100B`, `10T`).", 0xF59E0B, replyMsgId)
+                local arg4 = args[4]
+                local stopFlag = nil
+                if arg4 == "stop" or arg4 == "autostop" or arg4 == "halt" or arg4 == "pause" or arg4 == "thenstop" then
+                    stopFlag = true
+                elseif arg4 == "nostop" or arg4 == "keep" then
+                    stopFlag = false
                 end
-                local sk, gt = extState.fn.setGoal(statU, rawVal)
+                local okG, errG, sk, gt = extState.fn.setGoal(a1, rawVal, stopFlag)
+                if not okG then
+                    return replyRemote("Goal Update Failed", errG or "Invalid goal syntax.", 0xF59E0B, replyMsgId)
+                end
+                saveSessionState()
                 reactDiscordAck(replyMsgId)
-                return replyRemote("Goal Updated", string.format("Tracking **%s -> %s** (rate & ETA update within 1s).", sk, gt), 0x22C55E, replyMsgId)
+                return replyRemote("Goal Updated",
+                    string.format("Tracking **%s -> `%s`**\n**Auto-Stop:** **%s**", sk, gt, extState.stopOnGoal and "ON (parks in SafeZone)" or "OFF"),
+                    0x22C55E, replyMsgId)
+
+            elseif cmd == "!goalstop" or cmd == "!stopat" or cmd == "!autostop" then
+                if a1 and rawArgs[3] and parseNum(rawArgs[3]) then
+                    local okG, errG, sk, gt = extState.fn.setGoal(a1, rawArgs[3], true)
+                    if not okG then
+                        return replyRemote("Cannot Arm Goal Auto-Stop", errG or "Invalid goal target.", 0xF59E0B, replyMsgId)
+                    end
+                    saveSessionState()
+                    reactDiscordAck(replyMsgId)
+                    return replyRemote("Goal Auto-Stop Armed",
+                        string.format("Will stop all farms & teleport to SafeZone when **%s** hits `%s`.", sk, gt),
+                        0x22C55E, replyMsgId)
+                end
+                local arm = parseToggleArg(a1, extState.stopOnGoal)
+                local okG, errG, sk, gt = extState.fn.setGoal(nil, nil, arm)
+                if not okG then
+                    return replyRemote("Cannot Arm Goal Auto-Stop", errG or "Set an unreached goal first (`!goal <stat> <val> stop`).", 0xF59E0B, replyMsgId)
+                end
+                saveSessionState()
+                reactDiscordAck(replyMsgId)
+                return replyRemote("Goal Auto-Stop " .. (arm and "ON" or "OFF"),
+                    arm and string.format("Armed for **%s -> `%s`** (parks in SafeZone when reached).", sk, gt)
+                        or "Goal Auto-Stop turned **OFF**.",
+                    arm and 0x22C55E or 0xF59E0B, replyMsgId)
 
             elseif cmd == "!report" then
                 local d = extState.discord
                 local ivMap = { ["1m"] = 1, ["1"] = 1, ["5m"] = 2, ["5"] = 2, ["15m"] = 3, ["15"] = 3, ["30m"] = 4, ["30"] = 4 }
-                if a1 == "now" then
+                if a1 == "reset" or a1 == "clear" then
+                    if extState.fn.resetDiscordSession then extState.fn.resetDiscordSession() end
+                    reactDiscordAck(replyMsgId)
+                    return replyRemote("Session Reset", "Reset session uptime, hop counter, and interval baselines to `0`.", 0x3B82F6, replyMsgId)
+                elseif a1 == "now" then
                     extState.fn.sendDiscordStatus("SPTS Hub • Requested Report")
                     reactDiscordAck(replyMsgId)
                     return replyRemote("Report Sent", "Live stats report posted/updated.", 0x22C55E, replyMsgId)
@@ -9869,7 +10590,7 @@ local function initExtendedModules()
                     local readyFirst = (not botRT.firstReportDone) and ((now - botRT.sessionStartTs) >= 4.0)
                     local readyInterval = botRT.firstReportDone and ((now - botRT.lastReportTs) >= ivSec)
                     if readyFirst or readyInterval then
-                        local okR = extState.fn.sendDiscordStatus("SPTS Hub • Periodic AFK Report")
+                        local okR = extState.fn.sendDiscordStatus(nil)
                         if not okR then
                             -- Retry shortly after transient 429/network error instead of skipping a full interval
                             botRT.lastReportTs = tick() - math.max(0, ivSec - 12)
@@ -9950,6 +10671,7 @@ local function initExtendedModules()
             end
         end
     end
+    if extState.fn.applyRestoredSessionGoal then extState.fn.applyRestoredSessionGoal() end
 end
 initExtendedModules()
 
@@ -9994,6 +10716,7 @@ teardownAll = function()
     extState.eyeDarkMode = false
     extState.cpuSaverEnabled = false
     extState.remotePaused = false
+    extState.stopOnGoal = false
     pcall(function() game:GetService("RunService"):Set3dRenderingEnabled(true) end)
     local ch = LocalPlayer.Character
     local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
