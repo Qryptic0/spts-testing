@@ -10119,7 +10119,7 @@ local function initExtendedModules()
                             .. "`!btzone <name>` Pick BT+Mob farm zone (water..lava2)\n"
                             .. "`!train <ms|jf|med|weight|chain|dumbbell> [on|off]`\n"
                             .. "`!tp <location|bt|fs|ps>` Teleport to map spot or best zone\n"
-                            .. "`!goal <stat> <val> [stop]` & `!goalstop [on|off]` Auto-stop on target",
+                            .. "`!goal <stat> <val> [stop]` | `!goaleta` | `!goalstop [on|off]`",
                         inline = false,
                     },
                     {
@@ -10423,6 +10423,24 @@ local function initExtendedModules()
                 return replyRemote("Goal Updated",
                     string.format("Tracking **%s -> `%s`**\n**Auto-Stop:** **%s**", sk, gt, extState.stopOnGoal and "ON (parks in SafeZone)" or "OFF"),
                     0x22C55E, replyMsgId)
+
+            elseif cmd == "!goaleta" then
+                local lt = extState.liveTelemetry or {}
+                reactDiscordAck(replyMsgId)
+                if lt.goalTarget and lt.goalPct then
+                    local msg = string.format(
+                        "**Stat:** `%s`\n**Progress:** `%.2f%%` (`%s` / `%s`)\n**Remaining:** `%s`\n**Estimated ETA:** **%s**\n**Auto-Stop:** **%s**",
+                        tostring(lt.goalStat or "?"),
+                        lt.goalPct,
+                        fmtNum(lt.goalCur or 0),
+                        fmtNum(lt.goalTarget),
+                        fmtNum(lt.goalRem or 0),
+                        tostring(lt.goalEta or "---"),
+                        extState.stopOnGoal and "ON (parks in SafeZone)" or "OFF"
+                    )
+                    return replyRemote("Goal ETA", msg, (lt.goalRem == 0) and 0x22C55E or 0x3B82F6, replyMsgId)
+                end
+                return replyRemote("Goal ETA", "**Current:** " .. tostring(lt.goalLine or "Not set") .. "\nUse `!goal <stat> <val>` to set a target.", 0x3B82F6, replyMsgId)
 
             elseif cmd == "!goalstop" or cmd == "!stopat" or cmd == "!autostop" then
                 if a1 and rawArgs[3] and parseNum(rawArgs[3]) then
