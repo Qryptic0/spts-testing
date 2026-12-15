@@ -931,6 +931,9 @@ local function selectTab(tabObj)
         tween(t.label, { TextColor3 = isSel and THEME.TextPrimary or THEME.TextSecondary }, 0.14)
         t.stroke.Transparency = isSel and THEME.BorderSoftAlpha or 1
     end
+    if extState.fn.refreshDiscordUI and tabObj and tabObj.label and tabObj.label.Text == "Settings" then
+        extState.fn.refreshDiscordUI()
+    end
 end
 
 local function createTab(name, order, catObj)
@@ -5703,9 +5706,11 @@ task.spawn(function()
                 ms = ms, msRate = (getRate("MS", 10, true)), msSess = GH.sessStart and math.max(0, ms - GH.sessStart.ms) or 0,
                 jf = jf, jfRate = (getRate("JF", 10, true)), jfSess = GH.sessStart and math.max(0, jf - GH.sessStart.jf) or 0,
                 tok = tok, tokRate = (getRate("TOK", 10, true)), tokEarned = data.TokenEarned or 0,
-                tokSess = (GH.sessStart and data.TokenEarned and GH.sessStart.tokEarned > 0)
-                    and math.max(0, data.TokenEarned - GH.sessStart.tokEarned)
-                    or (GH.sessStart and math.max(0, tok - GH.sessStart.tok) or 0),
+                tokSess = GH.sessStart and math.max(
+                    0,
+                    (data.TokenEarned and GH.sessStart.tokEarned) and (data.TokenEarned - GH.sessStart.tokEarned) or 0,
+                    tok - GH.sessStart.tok
+                ) or 0,
                 shards = curShards, shdCum = shardCumGain,
                 shdRateHr = (GH.shardTrack and GH.shardTrack.activeSec >= 12 and GH.shardTrack.perHr > 0)
                     and GH.shardTrack.perHr or ((getRate("SHD", 12, true)) * 3600),
@@ -9698,8 +9703,9 @@ local function initExtendedModules()
                 { key = "JF",  val = lt.jf or 0,     sess = lt.jfSess or 0,  rateHr = (lt.jfRate or 0) * 3600,
                   intDelta = prev and math.max(0, (lt.jf or 0) - (prev.jf or 0)) or 0 },
                 { key = "TOK", val = lt.tok or 0,    sess = lt.tokSess or 0, rateHr = (lt.tokRate or 0) * 3600,
-                  intDelta = prev and ((lt.tokEarned and lt.tokEarned > 0 and prev.tokEarned and prev.tokEarned > 0)
-                      and math.max(0, lt.tokEarned - prev.tokEarned) or math.max(0, (lt.tok or 0) - (prev.tok or 0))) or 0 },
+                  intDelta = prev and math.max(0,
+                      (lt.tokEarned and prev.tokEarned) and (lt.tokEarned - prev.tokEarned) or 0,
+                      (lt.tok or 0) - (prev.tok or 0)) or 0 },
                 { key = "SHD", val = lt.shards or 0, sess = lt.shdSess or 0, rateHr = lt.shdRateHr or 0,
                   intDelta = prev and math.max(0, (lt.shdCum or 0) - (prev.shdCum or 0)) or 0 },
             }
@@ -9756,6 +9762,7 @@ local function initExtendedModules()
                 local mqClean = tostring(lt.mqStatus or ("MQ #" .. tostring(lt.mqNo or "?")))
                     :gsub(" %(%+%d+ more%)", "")
                     :gsub(" | ", " • ")
+                    :gsub(" • ETA: %-%-%-$", "")
                 local mqHead = string.format("**%s** %s", mqClean, mkBar(lt.mqPct, 8))
                 if lt.mqExtra then mqHead = mqHead .. "\n-# Also: " .. lt.mqExtra end
                 table.insert(progLines, mqHead)
