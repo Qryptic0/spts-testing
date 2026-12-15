@@ -3203,18 +3203,13 @@ end
 function GH.getSpawnCenter(spawnKey)
     GH.spawnCenters = GH.spawnCenters or {}
     local cached = GH.spawnCenters[spawnKey]
-    if cached and typeof(cached) == "Vector3" then return cached end
+    if typeof(cached) == "Vector3" then return cached end
     local ms = workspace:FindFirstChild("MonsterSpawns")
     local sFolder = ms and ms:FindFirstChild(tostring(spawnKey))
     if not sFolder then return nil end
-    local cp = sFolder:FindFirstChild("CenterPart")
-    if cp and cp:IsA("BasePart") then
-        GH.spawnCenters[spawnKey] = cp.Position
-        return cp.Position
-    end
     local sum, cnt = Vector3.zero, 0
     for _, c in ipairs(sFolder:GetChildren()) do
-        if c:IsA("BasePart") then
+        if c:IsA("BasePart") and c.Name ~= "CenterPart" then
             sum += c.Position
             cnt += 1
         end
@@ -3223,6 +3218,11 @@ function GH.getSpawnCenter(spawnKey)
         local avg = sum / cnt
         GH.spawnCenters[spawnKey] = avg
         return avg
+    end
+    local cp = sFolder:FindFirstChild("CenterPart")
+    if cp and cp:IsA("BasePart") then
+        GH.spawnCenters[spawnKey] = cp.Position
+        return cp.Position
     end
     return nil
 end
@@ -3384,7 +3384,9 @@ local function isNonBlockingMapPart(inst, map)
     if inst == workspace.Terrain then return false end
     local cur = inst
     while cur and cur ~= map and cur ~= workspace do
-        if NON_BLOCKING_MAP_CONTAINERS[cur.Name] then return true end
+        if NON_BLOCKING_MAP_CONTAINERS[cur.Name] or cur.Name == "WaterWalkFloor" or cur.Name == "NPC_WaterWalkFloor" then
+            return true
+        end
         cur = cur.Parent
     end
     if (GH.clearedTreeParts and GH.clearedTreeParts[inst])
@@ -3424,6 +3426,165 @@ local function rayIntersectsPartOBB(fromPos, delta, part, pad)
         and checkAxis(lp0.Y, ld.Y, hy)
         and checkAxis(lp0.Z, ld.Z, hz)
         and tMax >= 0 and tMin <= 1
+end
+
+local LOS_GRID_CELL = 64
+
+function GH.indexLOSPart(d)
+    local map = workspace:FindFirstChild("Map")
+    if not (map and d and d.Parent and d:IsA("BasePart")) then return end
+    if d.CanQuery then return end
+    local sz = d.Size
+    local maxExt = math.max(sz.X, sz.Y, sz.Z) * 0.5
+    if (d.Position.Y + maxExt) < 240 or maxExt >= 450 then return end
+    if maxExt < 1.2 and math.min(sz.X, sz.Y, sz.Z) < 1.0 then return end
+    if isNonBlockingMapPart(d, map) then return end
+
+    local grid = GH.losGrid
+    if not grid then grid = {}; GH.losGrid = grid end
+    local indexed = GH.losGridParts
+    if not indexed then indexed = setmetatable({}, { __mode = "k" }); GH.losGridParts = indexed end
+    if indexed[d] then return end
+    indexed[d] = true
+
+    local cf, pos = d.CFrame, d.Position
+    local rx = (math.abs(cf.RightVector.X) * sz.X + math.abs(cf.UpVector.X) * sz.Y + math.abs(cf.LookVector.X) * sz.Z) * 0.5
+    local rz = (math.abs(cf.RightVector.Z) * sz.X + math.abs(cf.UpVector.Z) * sz.Y + math.abs(cf.LookVector.Z) * sz.Z) * 0.5
+    local x0 = math.floor((pos.X - rx) / LOS_GRID_CELL)
+    local x1 = math.floor((pos.X + rx) / LOS_GRID_CELL)
+    local z0 = math.floor((pos.Z - rz) / LOS_GRID_CELL)
+    local z1 = math.floor((pos.Z + rz) / LOS_GRID_CELL)
+    if (x1 - x0 + 1) * (z1 - z0 + 1) > 256 then return end
+    for gx = x0, x1 do
+        local col = grid[gx]
+        if not col then col = {}; grid[gx] = col end
+        for gz = z0, z1 do
+            local bucket = col[gz]
+            if not bucket then bucket = {}; col[gz] = bucket end
+            bucket[#bucket + 1] = d
+        end
+    end
+end
+
+function GH.ensureLOSGrid()
+    local map = workspace:FindFirstChild("Map")
+    if not map then return nil end
+    if GH.losGridMap == map and (GH.losGridReady or GH.losGridBuilding) then
+        return GH.losGrid
+    end
+    GH.losGridMap = map
+    GH.losGrid = {}
+    GH.losGridParts = setmetatable({}, { __mode = "k" })
+    GH.losGridReady = false
+    GH.losGridBuilding = true
+    local myMap = map
+    task.spawn(function()
+        local sliceStart = os.clock()
+        local desc = myMap:GetDescendants()
+        for i = 1, #desc do
+            if not ScreenGui.Parent or GH.losGridMap ~= myMap then return end
+            local d = desc[i]
+            if d:IsA("BasePart") and not d.CanQuery then
+                GH.indexLOSPart(d)
+            end
+            if i % 96 == 0 and (os.clock() - sliceStart) >= 0.004 then
+                task.wait()
+                sliceStart = os.clock()
+            end
+        end
+        if GH.losGridMap == myMap then
+            GH.losGridReady = true
+            GH.losGridBuilding = false
+        end
+    end)
+    return GH.losGrid
+end
+
+task.spawn(function()
+    task.wait(0.2)
+    GH.ensureLOSGrid()
+end)
+
+local function queryLOSGridSegment(fromPos, toPos, pad, map, targetModel)
+    local grid = GH.ensureLOSGrid()
+    if not grid then return nil end
+    local delta = toPos - fromPos
+    local dist = delta.Magnitude
+    if dist < 1.2 then return nil end
+    local steps = math.max(1, math.ceil(dist / (LOS_GRID_CELL * 0.45)))
+    local seenCells = {}
+    local checkedParts = {}
+    for s = 0, steps do
+        local pt = fromPos + delta * (s / steps)
+        local gx0 = math.floor((pt.X - pad - 1) / LOS_GRID_CELL)
+        local gx1 = math.floor((pt.X + pad + 1) / LOS_GRID_CELL)
+        local gz0 = math.floor((pt.Z - pad - 1) / LOS_GRID_CELL)
+        local gz1 = math.floor((pt.Z + pad + 1) / LOS_GRID_CELL)
+        for gx = gx0, gx1 do
+            local col = grid[gx]
+            if col then
+                for gz = gz0, gz1 do
+                    local ck = gx * 65536 + gz
+                    if not seenCells[ck] then
+                        seenCells[ck] = true
+                        local bucket = col[gz]
+                        if bucket then
+                            for i = 1, #bucket do
+                                local p = bucket[i]
+                                if not checkedParts[p] then
+                                    checkedParts[p] = true
+                                    if p.Parent and not (targetModel and p:IsDescendantOf(targetModel))
+                                        and not isNonBlockingMapPart(p, map)
+                                        and rayIntersectsPartOBB(fromPos, delta, p, pad) then
+                                        return p
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function queryLOSGridPoint(pos, radius, map)
+    local grid = GH.ensureLOSGrid()
+    if not grid then return nil end
+    local x0 = math.floor((pos.X - radius) / LOS_GRID_CELL)
+    local x1 = math.floor((pos.X + radius) / LOS_GRID_CELL)
+    local z0 = math.floor((pos.Z - radius) / LOS_GRID_CELL)
+    local z1 = math.floor((pos.Z + radius) / LOS_GRID_CELL)
+    local checked = {}
+    for gx = x0, x1 do
+        local col = grid[gx]
+        if col then
+            for gz = z0, z1 do
+                local bucket = col[gz]
+                if bucket then
+                    for i = 1, #bucket do
+                        local p = bucket[i]
+                        if not checked[p] and p.Parent then
+                            checked[p] = true
+                            if not isNonBlockingMapPart(p, map) then
+                                local lp = p.CFrame:PointToObjectSpace(pos)
+                                local hx, hy, hz = p.Size.X * 0.5, p.Size.Y * 0.5, p.Size.Z * 0.5
+                                local cx = math.clamp(lp.X, -hx, hx)
+                                local cy = math.clamp(lp.Y, -hy, hy)
+                                local cz = math.clamp(lp.Z, -hz, hz)
+                                local d2 = (lp.X - cx) ^ 2 + (lp.Y - cy) ^ 2 + (lp.Z - cz) ^ 2
+                                if d2 <= radius * radius then
+                                    return p
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
 end
 
 local function getMapOverlapParams(map)
@@ -3477,7 +3638,7 @@ local function raycastSolidSegment(fromPos, toPos, params, map, targetModel)
     for _ = 1, 4 do
         local rem = toPos - curFrom
         local remDist = rem.Magnitude
-        if remDist < 1.2 then return nil end
+        if remDist < 1.0 then return nil end
         local hit = workspace:Raycast(curFrom, rem, params)
         if not hit then return nil end
         local inst = hit.Instance
@@ -3490,25 +3651,10 @@ local function raycastSolidSegment(fromPos, toPos, params, map, targetModel)
     return nil
 end
 
-local function findHiddenQryBlocker(fromPos, toPos, pad, map)
-    if not map then return nil end
-    local hasHidden = (GH.hiddenClutterParts and next(GH.hiddenClutterParts) ~= nil)
-        or (GH.clearedTreeParts and next(GH.clearedTreeParts) ~= nil)
-    if not hasHidden then return nil end
-    local delta = toPos - fromPos
-    local dist = delta.Magnitude
-    if dist < 1.5 then return nil end
-    local up = (math.abs(delta.Unit.Y) > 0.98) and Vector3.zAxis or Vector3.yAxis
-    local boxCF = CFrame.lookAt((fromPos + toPos) * 0.5, toPos, up)
-    local ov = getMapOverlapParams(map)
-    local parts = workspace:GetPartBoundsInBox(boxCF, Vector3.new(pad * 2 + 1.2, pad * 2 + 1.2, dist), ov)
-    for _, p in ipairs(parts) do
-        if not p.CanQuery and ((GH.hiddenClutterParts and GH.hiddenClutterParts[p]) or (GH.clearedTreeParts and GH.clearedTreeParts[p]))
-            and not isNonBlockingMapPart(p, map) and rayIntersectsPartOBB(fromPos, delta, p, pad) then
-            return p
-        end
-    end
-    return nil
+local function findSegmentBlocker(fromPos, toPos, params, map, targetModel, gridPad)
+    local hit = raycastSolidSegment(fromPos, toPos, params, map, targetModel)
+    if hit then return hit end
+    return queryLOSGridSegment(fromPos, toPos, gridPad or 0.6, map, targetModel)
 end
 
 function GH.hasClearLOS(fromPos, toPos, targetModel, ignoreWidth)
@@ -3518,24 +3664,26 @@ function GH.hasClearLOS(fromPos, toPos, targetModel, ignoreWidth)
     local params = GH.buildLOSParams(targetModel)
     local map = workspace:FindFirstChild("Map")
 
-    local centerHit = raycastSolidSegment(fromPos, toPos, params, map, targetModel)
+    local centerHit = findSegmentBlocker(fromPos, toPos, params, map, targetModel, 0.55)
     if centerHit then return false, centerHit end
 
-    if not ignoreWidth and dist >= 4 then
+    if not ignoreWidth and dist >= 3.5 then
         local dir = delta.Unit
-        local sideLen = math.max(1, dist - 2.0)
+        local sideLen = math.max(1, dist - 0.8)
         local flat = Vector3.new(delta.X, 0, delta.Z)
         if flat.Magnitude > 0.05 then
             local right = Vector3.new(flat.Z, 0, -flat.X).Unit
             local sideDelta = dir * sideLen
             for _, sign in ipairs({ 1, -1 }) do
-                local sFrom = fromPos + right * (1.25 * sign)
-                local sideHit = raycastSolidSegment(sFrom, sFrom + sideDelta, params, map, targetModel)
+                local sFrom = fromPos + right * (2.2 * sign)
+                local sideHit = findSegmentBlocker(sFrom, sFrom + sideDelta, params, map, targetModel, 0.65)
                 if sideHit then return false, sideHit end
             end
         end
-        local hiddenBlocker = findHiddenQryBlocker(fromPos, fromPos + dir * sideLen, 1.0, map)
-        if hiddenBlocker then return false, hiddenBlocker end
+        -- Check lower beam clearance (~5x5 projectile bottom edge) for curbs/ridges
+        local lowFrom = fromPos - Vector3.new(0, 1.35, 0)
+        local lowHit = findSegmentBlocker(lowFrom, lowFrom + dir * sideLen, params, map, targetModel, 0.85)
+        if lowHit then return false, lowHit end
     end
     return true, nil
 end
@@ -3552,10 +3700,13 @@ function GH.resolveClearAimPos(fromPos, cand, needLOS, losCache)
     local clear, blocker = GH.hasClearLOS(fromPos, rootPos, cand.model)
     local aimPos = rootPos
     if not clear then
-        local headAim = rootPos + Vector3.new(0, 2.2, 0)
-        local headClear = GH.hasClearLOS(fromPos, headAim, cand.model)
-        if headClear then
-            clear, blocker, aimPos = true, nil, headAim
+        for _, dy in ipairs({ 2.0, 2.5 }) do
+            local highAim = rootPos + Vector3.new(0, dy, 0)
+            local highClear = GH.hasClearLOS(fromPos, highAim, cand.model)
+            if highClear then
+                clear, blocker, aimPos = true, nil, highAim
+                break
+            end
         end
     end
     if losCache then
@@ -3564,50 +3715,131 @@ function GH.resolveClearAimPos(fromPos, cand, needLOS, losCache)
     return clear, blocker, aimPos
 end
 
-function GH.findClearAttackVantage(targetRoot)
-    local tPos = targetRoot.Position
-    local tModel = targetRoot.Parent
+function GH.isSpotOpen(cand)
     local map = workspace:FindFirstChild("Map")
     local ov = getMapOverlapParams(map)
-    local offsets = {
-        Vector3.new(0, 7, 9),
-        Vector3.new(0, 7, -9),
-        Vector3.new(9, 7, 0),
-        Vector3.new(-9, 7, 0),
-        Vector3.new(7, 8, 7),
-        Vector3.new(-7, 8, 7),
-        Vector3.new(7, 8, -7),
-        Vector3.new(-7, 8, -7),
-        Vector3.new(0, 12, 11),
-        Vector3.new(0, 12, -11),
-        Vector3.new(11, 12, 0),
-        Vector3.new(-11, 12, 0),
-        Vector3.new(0, 15, 5),
-        Vector3.new(0, 11, 0),
-        Vector3.new(0, 2, 8),
-        Vector3.new(8, 2, 0),
-    }
-
-    local function isSpotFree(cand)
-        if not ov then return true end
-        for _, p in ipairs(workspace:GetPartBoundsInRadius(cand, 1.8, ov)) do
+    if ov then
+        for _, p in ipairs(workspace:GetPartBoundsInRadius(cand, 2.5, ov)) do
             if not isNonBlockingMapPart(p, map) then
                 return false
             end
         end
-        return true
+    end
+    if map and queryLOSGridPoint(cand, 2.6, map) then
+        return false
+    end
+    local params = GH.buildLOSParams(nil)
+    local tHit = workspace:Raycast(cand + Vector3.new(0, 12, 0), Vector3.new(0, -12.5, 0), params)
+    if tHit and not isNonBlockingMapPart(tHit.Instance, map) and tHit.Position.Y > (cand.Y - 0.5) then
+        return false
+    end
+    return true
+end
+
+local function findWalkableGroundY(x, z, refY)
+    local map = workspace:FindFirstChild("Map")
+    local origin = Vector3.new(x, refY + 24, z)
+    local down = Vector3.new(0, -52, 0)
+    local params = GH.buildLOSParams(nil)
+    local hit = workspace:Raycast(origin, down, params)
+    local bestY = (hit and hit.Position.Y) or nil
+    if map then
+        local pEnd = origin + down
+        local grid = GH.ensureLOSGrid()
+        if grid then
+            local gx = math.floor(x / LOS_GRID_CELL)
+            local gz = math.floor(z / LOS_GRID_CELL)
+            local col = grid[gx]
+            local bucket = col and col[gz]
+            if bucket then
+                for i = 1, #bucket do
+                    local p = bucket[i]
+                    if p.Parent and not isNonBlockingMapPart(p, map) and rayIntersectsPartOBB(origin, down, p, 0.1) then
+                        local topY = p.Position.Y + p.Size.Y * 0.5
+                        if topY <= refY + 22 and topY >= refY - 20 and (not bestY or topY > bestY) then
+                            bestY = topY
+                        end
+                    end
+                end
+            end
+        end
+        if bestY and (bestY > refY + 22 or bestY < refY - 20) then
+            bestY = nil
+        end
+    end
+    return bestY
+end
+
+function GH.findClearAttackVantage(targetRoot, extraCands)
+    local tPos = targetRoot.Position
+    local tModel = targetRoot.Parent
+    local headTarget = tPos + Vector3.new(0, 2.2, 0)
+    local baseAngles = 12
+    local radii = { 13, 23, 35, 48 }
+
+    local function countClearCands(cand)
+        if not extraCands or #extraCands <= 1 then return 1 end
+        local score = 0
+        for i = 1, math.min(5, #extraCands) do
+            local ec = extraCands[i]
+            if ec.root and ec.root.Parent and (GH.hasClearLOS(cand, ec.root.Position, ec.model, false)
+                or GH.hasClearLOS(cand, ec.root.Position + Vector3.new(0, 2.2, 0), ec.model, false)) then
+                score += 1
+            end
+        end
+        return score
     end
 
-    local headTarget = tPos + Vector3.new(0, 2.2, 0)
-    for _, aimCheck in ipairs({ tPos, headTarget }) do
-        for _, off in ipairs(offsets) do
-            local cand = tPos + off
-            if isSpotFree(cand) and GH.hasClearLOS(cand, aimCheck, tModel, false) then
-                return CFrame.new(cand, aimCheck), aimCheck
+    local bestCF, bestAim, bestScore = nil, tPos, -1
+    -- Pass 1: search grounded open spots so the character does not fall back behind walls when Auto Fly is OFF
+    for _, rad in ipairs(radii) do
+        for a = 0, baseAngles - 1 do
+            local ang = (a / baseAngles) * math.pi * 2
+            local cx = tPos.X + math.cos(ang) * rad
+            local cz = tPos.Z + math.sin(ang) * rad
+            local gy = findWalkableGroundY(cx, cz, tPos.Y)
+            if gy then
+                local cand = Vector3.new(cx, gy + 3.2, cz)
+                if GH.isSpotOpen(cand) then
+                    for _, aimCheck in ipairs({ tPos, headTarget }) do
+                        if GH.hasClearLOS(cand, aimCheck, tModel, false) then
+                            local sc = countClearCands(cand)
+                            if sc > bestScore then
+                                bestScore = sc
+                                bestCF = CFrame.new(cand, aimCheck)
+                                bestAim = aimCheck
+                                if sc >= math.min(3, extraCands and #extraCands or 1) then
+                                    return bestCF, bestAim
+                                end
+                            end
+                            break
+                        end
+                    end
+                end
+            end
+        end
+        if bestCF then return bestCF, bestAim end
+    end
+
+    -- Pass 2: elevated open spots if all grounded approaches are walled in
+    for _, h in ipairs({ 8, 15, 24 }) do
+        for _, rad in ipairs({ 14, 24, 38 }) do
+            for a = 0, 7 do
+                local ang = (a / 8) * math.pi * 2
+                local cand = Vector3.new(tPos.X + math.cos(ang) * rad, tPos.Y + h, tPos.Z + math.sin(ang) * rad)
+                if GH.isSpotOpen(cand) then
+                    for _, aimCheck in ipairs({ tPos, headTarget }) do
+                        if GH.hasClearLOS(cand, aimCheck, tModel, false) then
+                            return CFrame.new(cand, aimCheck), aimCheck
+                        end
+                    end
+                end
             end
         end
     end
-    return CFrame.new(tPos + Vector3.new(0, 14, 0), tPos), tPos
+
+    local skyFallback = tPos + Vector3.new(0, 24, 0)
+    return CFrame.new(skyFallback, tPos), tPos
 end
 
 local mqHealingWait = false
@@ -3726,7 +3958,14 @@ task.spawn(function()
             local primary = cands[1]
             if primary and myRoot then
                 if (tpToNPC or mqKillBully) and primary.dist > 7 then
-                    tpTo(CFrame.new((primary.root.CFrame * CFrame.new(0, 5.5, 4.5)).Position, primary.root.Position))
+                    local behindPos = (primary.root.CFrame * CFrame.new(0, 5.5, 4.5)).Position
+                    if (not extState.smartCombatLOS) or (GH.isSpotOpen(behindPos) and GH.hasClearLOS(behindPos, primary.root.Position, primary.model, false)) then
+                        tpTo(CFrame.new(behindPos, primary.root.Position))
+                    elseif (tick() - (GH.lastVantageTpAt or 0)) >= 0.35 then
+                        local vCF = GH.findClearAttackVantage(primary.root)
+                        GH.lastVantageTpAt = tick()
+                        tpTo(vCF)
+                    end
                 end
 
                 local now = tick()
@@ -3826,6 +4065,7 @@ task.spawn(function()
                 local FIST_STAGGER = 0.16
                 local fistReady = (now - (GH.lastFistFire or 0)) >= FIST_STAGGER
                 local firedFist = false
+                local missedForLOS = false
 
                 local function tryFireSkill(skillName, cd, maxDist, needLOS, fireFn)
                     if firedFist or not fistReady or not GH.isSkillReady(skillName) then return false end
@@ -3834,7 +4074,12 @@ task.spawn(function()
                     if not tgt and not isSplit then
                         tgt, _, aimPos = pickTarget(maxDist, needLOS, true, false)
                     end
-                    if not tgt then return false end
+                    if not tgt then
+                        if needLOS and primary.dist <= maxDist then
+                            missedForLOS = true
+                        end
+                        return false
+                    end
                     GH.markSkillUsed(skillName, cd)
                     GH.lastFistFire = now
                     firedFist = true
@@ -3939,18 +4184,29 @@ task.spawn(function()
                     return false
                 end
 
-                runSkillPass()
-
-                -- If primary LOS is blocked and no Fist attack could hit any clear target, reposition cleanly
                 local hasLOS, hitBlocker = checkCandLOS(primary)
-                if not firedFist and fistReady and extState.smartCombatLOS and not hasLOS
-                    and (extState.smartRepositionLOS or tpToNPC or mqKillBully) then
-                    local vantageCF = GH.findClearAttackVantage(primary.root)
+                local canReposition = extState.smartCombatLOS and (extState.smartRepositionLOS or tpToNPC or mqKillBully or inSmartFarm or inCycle)
+                -- In focus mode, reposition BEFORE skills fire if primary target is LOS-blocked (prevents SwordRain from skipping movement)
+                if not isSplit and not hasLOS and fistReady and canReposition and primary.dist <= range
+                    and (now - (GH.lastVantageTpAt or 0)) >= 0.35 then
+                    local vantageCF = GH.findClearAttackVantage(primary.root, cands)
+                    GH.lastVantageTpAt = now
                     tpTo(vantageCF)
                     myPos = vantageCF.Position
                     table.clear(losCache)
                     hasLOS, hitBlocker = GH.resolveClearAimPos(myPos, primary, true, losCache)
-                    if hasLOS then
+                end
+
+                runSkillPass()
+
+                if not firedFist and missedForLOS and canReposition and (now - (GH.lastVantageTpAt or 0)) >= 0.35 then
+                    local vantageCF = GH.findClearAttackVantage(primary.root, cands)
+                    GH.lastVantageTpAt = now
+                    tpTo(vantageCF)
+                    myPos = vantageCF.Position
+                    table.clear(losCache)
+                    hasLOS, hitBlocker = GH.resolveClearAimPos(myPos, primary, true, losCache)
+                    if hasLOS or isSplit then
                         runSkillPass()
                     end
                 end
@@ -7014,6 +7270,7 @@ local function initExtendedModules()
             local keepQry = not isTreeLeafMesh(d.Name)
             d.CanQuery = keepQry
             GH.clearedTreeParts[d] = keepQry or nil
+            if not keepQry and GH.indexLOSPart then GH.indexLOSPart(d) end
         elseif (d:IsA("Decal") or d:IsA("Texture")) and d.Transparency < 1 then
             if treeSnap.dec[d] == nil then treeSnap.dec[d] = d.Transparency end
             d.Transparency = 1
