@@ -5749,6 +5749,7 @@ task.spawn(function()
                 goalCur = cur and cur.val or nil,
                 goalTarget = (goalVal and goalVal > 0) and goalVal or nil,
                 goalEta = goalEtaStr,
+                goalEtaSec = eta,
                 weightTier = data.EquippedWeight or 0,
                 chainTxt = chainTxt,
                 dumbTxt = dumbTxt,
@@ -10428,15 +10429,21 @@ local function initExtendedModules()
                 local lt = extState.liveTelemetry or {}
                 reactDiscordAck(replyMsgId)
                 if lt.goalTarget and lt.goalPct then
+                    local sdLine = ""
+                    if type(lt.goalEtaSec) == "number" and lt.goalEtaSec > 0 and lt.goalEtaSec < 315360000 then
+                        local bufSec = math.ceil(lt.goalEtaSec * 1.02 + 60)
+                        sdLine = string.format("\n**PC Shutdown:** `shutdown /s /t %d` (~%s)", bufSec, fmtDuration(bufSec))
+                    end
                     local msg = string.format(
-                        "**Stat:** `%s`\n**Progress:** `%.2f%%` (`%s` / `%s`)\n**Remaining:** `%s`\n**Estimated ETA:** **%s**\n**Auto-Stop:** **%s**",
+                        "**Stat:** `%s`\n**Progress:** `%.2f%%` (`%s` / `%s`)\n**Remaining:** `%s`\n**Estimated ETA:** **%s**\n**Auto-Stop:** **%s**%s",
                         tostring(lt.goalStat or "?"),
                         lt.goalPct,
                         fmtNum(lt.goalCur or 0),
                         fmtNum(lt.goalTarget),
                         fmtNum(lt.goalRem or 0),
                         tostring(lt.goalEta or "---"),
-                        extState.stopOnGoal and "ON (parks in SafeZone)" or "OFF"
+                        extState.stopOnGoal and "ON (parks in SafeZone)" or "OFF",
+                        sdLine
                     )
                     return replyRemote("Goal ETA", msg, (lt.goalRem == 0) and 0x22C55E or 0x3B82F6, replyMsgId)
                 end
