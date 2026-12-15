@@ -202,6 +202,7 @@ local extState = {
     autoPopHopEnabled = false,
     autoPopMax = 1,
     autoPopLastTry = 0,
+    respawnDelay = 0,
     startedAt = tick(),
     failsafeEnabled = true,
     cpuSaverEnabled = false,
@@ -1288,6 +1289,66 @@ local wpMoveGroup = createGroup(pageWaypoints, 2)
 createToggle(wpMoveGroup, "Auto Cycle Waypoints", "Automatically teleport through saved points.", autoTP, function(v) autoTP = v end, "autoTP")
 createToggle(wpMoveGroup, "Auto Fly on Teleport", "Engage built-in flight when teleporting.", autoFly, function(v) autoFly = v end, "autoFly")
 createToggle(wpMoveGroup, "Auto Respawn", "Press Play automatically on IntroGui after death.", autoRespawn, function(v) autoRespawn = v end, "autoRespawn")
+;(function()
+    local function fmtRespawnLabel(sec)
+        return (sec <= 0) and "Instant (0s)" or (tostring(sec) .. "s")
+    end
+    local rRow = wpMoveGroup.makeRowBase("Respawn Delay", "Wait time on death/IntroGui before respawning (0s - 300s).", 148, 50)
+    local RespawnBtn = createDropdownPill(rRow, UDim2.new(0, 128, 0, 30), UDim2.new(1, -142, 0.5, -15), fmtRespawnLabel(extState.respawnDelay))
+    cfgApi.btns.RespawnBtn = RespawnBtn
+    local RespawnInput = Instance.new("TextBox")
+    RespawnInput.Size = UDim2.new(0, 128, 0, 30)
+    RespawnInput.Position = UDim2.new(1, -142, 0.5, -15)
+    RespawnInput.BackgroundColor3 = THEME.InputBg
+    RespawnInput.Text = tostring(extState.respawnDelay)
+    RespawnInput.PlaceholderText = "Sec (0-300)"
+    RespawnInput.TextColor3 = THEME.TextPrimary
+    RespawnInput.Font = Enum.Font.BuilderSansMedium
+    RespawnInput.TextSize = 12
+    RespawnInput.Visible = false
+    RespawnInput.ClearTextOnFocus = true
+    RespawnInput.Parent = rRow
+    addCorner(RespawnInput, 7)
+    addStroke(RespawnInput, THEME.SliderBlue, 1, 0)
+
+    extState.fn.setRespawnDelay = function(sec)
+        local num = tonumber(sec)
+        if not num then return nil end
+        extState.respawnDelay = math.clamp(math.floor(num), 0, 300)
+        RespawnBtn.Text = fmtRespawnLabel(extState.respawnDelay)
+        return extState.respawnDelay
+    end
+
+    local rMenu = {}
+    for _, s in ipairs({ 0, 5, 10, 15, 20, 30, 45, 60 }) do
+        table.insert(rMenu, { label = fmtRespawnLabel(s), val = s })
+    end
+    table.insert(rMenu, { label = "Custom sec...", custom = true })
+
+    RespawnBtn.Activated:Connect(function()
+        openDropdown(RespawnBtn, rMenu, function(_, opt)
+            return not opt.custom and opt.val == extState.respawnDelay
+        end, function(_, opt)
+            if opt.custom then
+                RespawnInput.Text = tostring(extState.respawnDelay)
+                RespawnInput.Visible = true
+                RespawnBtn.Visible = false
+                RespawnInput:CaptureFocus()
+            else
+                extState.fn.setRespawnDelay(opt.val)
+            end
+        end, 138)
+    end)
+
+    RespawnInput.FocusLost:Connect(function(enterPressed)
+        if enterPressed then
+            local cleaned = (RespawnInput.Text or ""):gsub("[^%d]", "")
+            extState.fn.setRespawnDelay(cleaned)
+        end
+        RespawnInput.Visible = false
+        RespawnBtn.Visible = true
+    end)
+end)()
 createToggle(wpMoveGroup, "Teleport Back on Death", "Return to death spot after respawning.", tpBackOnRespawn, function(v) tpBackOnRespawn = v end, "tpBackOnRespawn")
 createToggle(wpMoveGroup, "Anti-Idle Protection", "Prevent 20-minute Roblox AFK kick.", antiIdle, function(v) antiIdle = v end, "antiIdle")
 
@@ -3516,7 +3577,11 @@ local function hookCharacter(char)
             end
             GH.lastDeathTs = tick()
             if extState.fn.sendDiscordAlert and extState.discord.alertsEnabled then
-                task.spawn(extState.fn.sendDiscordAlert, "Character Died", "Player died — Auto Respawn will recover & resume.", 0xEF4444)
+                local rDelay = extState.respawnDelay or 0
+                local rMsg = (rDelay > 0)
+                    and string.format("Player died — Auto Respawn will recover in **%ds**.", rDelay)
+                    or "Player died — Auto Respawn will recover & resume."
+                task.spawn(extState.fn.sendDiscordAlert, "Character Died", rMsg, 0xEF4444)
             end
         end))
     end
@@ -3530,6 +3595,7 @@ track(LocalPlayer.CharacterAdded:Connect(function(char)
     if not ScreenGui.Parent then return end
     guardHolding = false
     GH.lastDeathTs = nil
+    GH.introSeenSince = nil
     GH.lastLegW = nil
     GH.lastBTW = nil
     GH.lastFistW = nil
@@ -3595,13 +3661,22 @@ task.spawn(function()
             local intro = pGui:FindFirstChild("IntroGui")
             local playBtn = intro and intro:FindFirstChild("PlayBtn")
             if intro and intro.Enabled and playBtn and playBtn.Visible then
-                fireButton(playBtn)
-                RemoteEvent:FireServer({ "Respawn" })
-                task.wait(1.5)
+                GH.introSeenSince = GH.introSeenSince or tick()
+                local anchorTs = GH.lastDeathTs or GH.introSeenSince
+                local waitLeft = (extState.respawnDelay or 0) - (tick() - anchorTs)
+                if waitLeft <= 0 then
+                    fireButton(playBtn)
+                    RemoteEvent:FireServer({ "Respawn" })
+                    task.wait(1.5)
+                else
+                    task.wait(math.min(0.4, waitLeft))
+                end
             else
+                GH.introSeenSince = nil
                 task.wait(0.4)
             end
         else
+            GH.introSeenSince = nil
             task.wait(0.5)
         end
     end
@@ -6652,6 +6727,7 @@ local function initExtendedModules()
             proxActionIdx = extState.proxActionIdx,
             hopMaxIdx = extState.hopMaxIdx,
             autoPopMax = extState.autoPopMax,
+            respawnDelay = extState.respawnDelay,
             hopSourceIdx = extState.hopSourceIdx,
         }
     end
@@ -6776,6 +6852,9 @@ local function initExtendedModules()
         end
         if type(data.autoPopMax) == "number" and extState.fn.setAutoPopMax then
             extState.fn.setAutoPopMax(data.autoPopMax)
+        end
+        if type(data.respawnDelay) == "number" and extState.fn.setRespawnDelay then
+            extState.fn.setRespawnDelay(data.respawnDelay)
         end
         if type(data.hopSourceIdx) == "number" and extState.hopSourceOptions[data.hopSourceIdx] then
             extState.hopSourceIdx = data.hopSourceIdx
@@ -7443,7 +7522,9 @@ local function initExtendedModules()
                 elseif autoRespawn then
                     local intro = pGui:FindFirstChild("IntroGui")
                     local introActive = intro and intro.Enabled
-                    if introActive or (GH.lastDeathTs and (tick() - GH.lastDeathTs) >= 6) then
+                    local delaySec = extState.respawnDelay or 0
+                    local anchorTs = GH.lastDeathTs or GH.introSeenSince
+                    if (introActive or (GH.lastDeathTs ~= nil)) and anchorTs and (tick() - anchorTs) >= (delaySec + 6) then
                         GH.deadStuckSince = GH.deadStuckSince or tick()
                         if (tick() - GH.deadStuckSince) >= 5.5 then
                             GH.deadStuckSince = tick()
@@ -9314,6 +9395,7 @@ local function initExtendedModules()
                         name = "Hub, Performance & Config",
                         value = "`!status` / `!stats` Full live stats embed\n"
                             .. "`!report <on|off|1m..30m|now|new|single>` Periodic reports\n"
+                            .. "`!respawndelay <0..300>` Auto-respawn delay (sec)\n"
                             .. "`!invis [on|off]` | `!perf [on|off]` | `!3d <on|off>` (CPU saver)\n"
                             .. "`!pause` Safe-spot pause | `!resume` Resume loops\n"
                             .. "`!save [name]` | `!load [name]` | `!profiles` Saved configs",
@@ -9608,6 +9690,15 @@ local function initExtendedModules()
                 end
                 reactDiscordAck(replyMsgId)
                 return replyRemote("Stat Reports", string.format("Auto Reports -> **%s** (%s | %s)", on and "ON" or "OFF", extState.discordIntervals[d.intervalIdx].label, d.liveEdit and "Single Card" or "New Messages"), on and 0x22C55E or 0xF59E0B, replyMsgId)
+
+            elseif cmd == "!respawndelay" or cmd == "!rdelay" then
+                local secVal = a1 and tonumber((a1:gsub("s$", "")))
+                if not secVal then
+                    return replyRemote("Respawn Delay", string.format("Current: **%s**\nUsage: `!respawndelay <0..300>` (e.g. `0` = Instant, `30` = 30s).", (extState.respawnDelay or 0) == 0 and "Instant (0s)" or (tostring(extState.respawnDelay) .. "s")), 0x3B82F6, replyMsgId)
+                end
+                local setSec = extState.fn.setRespawnDelay and extState.fn.setRespawnDelay(secVal) or math.clamp(math.floor(secVal), 0, 300)
+                reactDiscordAck(replyMsgId)
+                return replyRemote("Respawn Delay Updated", string.format("Auto Respawn Delay -> **%s**", setSec == 0 and "Instant (0s)" or (tostring(setSec) .. "s")), 0x22C55E, replyMsgId)
 
             elseif cmd == "!pause" then
                 extState.remotePaused = true
