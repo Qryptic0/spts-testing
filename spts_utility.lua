@@ -3173,6 +3173,7 @@ end)
 -- Auto Hit NPCs + Environmental LOS + Smart Range Skills + Combat Area Cycle
 local mqKillBully = false
 GH.clearedTreeParts = GH.clearedTreeParts or {}
+GH.hiddenClutterParts = GH.hiddenClutterParts or {}
 GH.spawnKeyLabels = {}
 for _, m in ipairs(smartFarmMobs) do
     GH.spawnKeyLabels[m.spawnKey] = m.label
@@ -3346,15 +3347,84 @@ function GH.canOneShotAllAttacks(data, areaKey, nearMelee, inSoulRange)
     return GH.getSplitPlan(data, areaKey, nearMelee, inSoulRange).allOneShot
 end
 
+local NON_BLOCKING_MAP_CONTAINERS = {
+    Training_Collisions = true,
+    Safezones = true,
+    Respawns = true,
+    AFK_JS = true,
+    AFK_MS = true,
+    Training_WarnBbGuis = true,
+    ProximityPrompts = true,
+    SurfaceGuis = true,
+}
+
+local function isNonBlockingMapPart(inst, map)
+    if not inst or not inst.Parent then return true end
+    if inst == workspace.Terrain then return false end
+    local cur = inst
+    while cur and cur ~= map and cur ~= workspace do
+        if NON_BLOCKING_MAP_CONTAINERS[cur.Name] then return true end
+        cur = cur.Parent
+    end
+    if (GH.clearedTreeParts and GH.clearedTreeParts[inst])
+        or (GH.hiddenClutterParts and GH.hiddenClutterParts[inst]) then
+        return false
+    end
+    -- Skip invisible emitter/glow boxes (e.g. LightPart/Smoke) and non-collide/non-query foliage bushes.
+    if not inst.CanCollide and (inst.Transparency >= 0.95 or not inst.CanQuery) then
+        return true
+    end
+    return false
+end
+
+local function rayIntersectsPartOBB(fromPos, delta, part, pad)
+    local cf = part.CFrame
+    local lp0 = cf:PointToObjectSpace(fromPos)
+    local ld = cf:VectorToObjectSpace(delta)
+    local hx = part.Size.X * 0.5 + pad
+    local hy = part.Size.Y * 0.5 + pad
+    local hz = part.Size.Z * 0.5 + pad
+    local tMin, tMax = 0, 1
+
+    local function checkAxis(o, d, h)
+        if math.abs(d) < 1e-6 then
+            return o >= -h and o <= h
+        end
+        local invD = 1 / d
+        local t1 = (-h - o) * invD
+        local t2 = (h - o) * invD
+        if t1 > t2 then t1, t2 = t2, t1 end
+        if t1 > tMin then tMin = t1 end
+        if t2 < tMax then tMax = t2 end
+        return tMin <= tMax
+    end
+
+    return checkAxis(lp0.X, ld.X, hx)
+        and checkAxis(lp0.Y, ld.Y, hy)
+        and checkAxis(lp0.Z, ld.Z, hz)
+        and tMax >= 0 and tMin <= 1
+end
+
+local function getMapOverlapParams(map)
+    if not map then return nil end
+    if GH.losMapOvParams and GH.losMapOvTarget == map then
+        return GH.losMapOvParams
+    end
+    local ov = OverlapParams.new()
+    ov.FilterType = Enum.RaycastFilterType.Include
+    ov.FilterDescendantsInstances = { map }
+    GH.losMapOvParams = ov
+    GH.losMapOvTarget = map
+    return ov
+end
+
 function GH.buildLOSParams(ignoreMobModel)
     local char = LocalPlayer.Character
     local mons = workspace:FindFirstChild("Monsters")
     local eff = workspace:FindFirstChild("Effects")
     local map = workspace:FindFirstChild("Map")
-    local col = map and map:FindFirstChild("Training_Collisions")
-    local sz = map and map:FindFirstChild("Safezones")
     if GH.losParams and GH.losChar == char and GH.losMons == mons and GH.losEff == eff
-        and GH.losCol == col and GH.losSz == sz and (mons or not ignoreMobModel) then
+        and GH.losMap == map and (mons or not ignoreMobModel) then
         return GH.losParams
     end
     local excl = {}
@@ -3362,8 +3432,12 @@ function GH.buildLOSParams(ignoreMobModel)
     if mons then table.insert(excl, mons) end
     if eff then table.insert(excl, eff) end
     if not mons and ignoreMobModel and ignoreMobModel.Parent then table.insert(excl, ignoreMobModel) end
-    if col then table.insert(excl, col) end
-    if sz then table.insert(excl, sz) end
+    if map then
+        for name in pairs(NON_BLOCKING_MAP_CONTAINERS) do
+            local child = map:FindFirstChild(name)
+            if child then table.insert(excl, child) end
+        end
+    end
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = excl
@@ -3372,51 +3446,147 @@ function GH.buildLOSParams(ignoreMobModel)
         GH.losChar = char
         GH.losMons = mons
         GH.losEff = eff
-        GH.losCol = col
-        GH.losSz = sz
+        GH.losMap = map
     end
     return params
 end
 
-function GH.hasClearLOS(fromPos, toPos, targetModel)
-    local delta = toPos - fromPos
-    if delta.Magnitude < 2 then return true, nil end
-    local params = GH.buildLOSParams(targetModel)
-    local hit = workspace:Raycast(fromPos, delta, params)
-    if not hit then return true, nil end
-    local inst = hit.Instance
-    if targetModel and inst:IsDescendantOf(targetModel) then return true, nil end
-    if not inst.CanCollide and not GH.clearedTreeParts[inst] then
-        return true, nil
+local function raycastSolidSegment(fromPos, toPos, params, map, targetModel)
+    local curFrom = fromPos
+    for _ = 1, 4 do
+        local rem = toPos - curFrom
+        local remDist = rem.Magnitude
+        if remDist < 1.2 then return nil end
+        local hit = workspace:Raycast(curFrom, rem, params)
+        if not hit then return nil end
+        local inst = hit.Instance
+        if not (targetModel and inst:IsDescendantOf(targetModel)) and not isNonBlockingMapPart(inst, map) then
+            return inst
+        end
+        local step = math.min(remDist, hit.Distance + 0.15)
+        curFrom = curFrom + rem.Unit * step
     end
-    return false, inst
+    return nil
+end
+
+local function findHiddenQryBlocker(fromPos, toPos, pad, map)
+    if not map then return nil end
+    local hasHidden = (GH.hiddenClutterParts and next(GH.hiddenClutterParts) ~= nil)
+        or (GH.clearedTreeParts and next(GH.clearedTreeParts) ~= nil)
+    if not hasHidden then return nil end
+    local delta = toPos - fromPos
+    local dist = delta.Magnitude
+    if dist < 1.5 then return nil end
+    local up = (math.abs(delta.Unit.Y) > 0.98) and Vector3.zAxis or Vector3.yAxis
+    local boxCF = CFrame.lookAt((fromPos + toPos) * 0.5, toPos, up)
+    local ov = getMapOverlapParams(map)
+    local parts = workspace:GetPartBoundsInBox(boxCF, Vector3.new(pad * 2 + 1.2, pad * 2 + 1.2, dist), ov)
+    for _, p in ipairs(parts) do
+        if not p.CanQuery and ((GH.hiddenClutterParts and GH.hiddenClutterParts[p]) or (GH.clearedTreeParts and GH.clearedTreeParts[p]))
+            and not isNonBlockingMapPart(p, map) and rayIntersectsPartOBB(fromPos, delta, p, pad) then
+            return p
+        end
+    end
+    return nil
+end
+
+function GH.hasClearLOS(fromPos, toPos, targetModel, ignoreWidth)
+    local delta = toPos - fromPos
+    local dist = delta.Magnitude
+    if dist < 2 then return true, nil end
+    local params = GH.buildLOSParams(targetModel)
+    local map = workspace:FindFirstChild("Map")
+
+    local centerHit = raycastSolidSegment(fromPos, toPos, params, map, targetModel)
+    if centerHit then return false, centerHit end
+
+    if not ignoreWidth and dist >= 4 then
+        local dir = delta.Unit
+        local sideLen = math.max(1, dist - 2.0)
+        local flat = Vector3.new(delta.X, 0, delta.Z)
+        if flat.Magnitude > 0.05 then
+            local right = Vector3.new(flat.Z, 0, -flat.X).Unit
+            local sideDelta = dir * sideLen
+            for _, sign in ipairs({ 1, -1 }) do
+                local sFrom = fromPos + right * (1.25 * sign)
+                local sideHit = raycastSolidSegment(sFrom, sFrom + sideDelta, params, map, targetModel)
+                if sideHit then return false, sideHit end
+            end
+        end
+        local hiddenBlocker = findHiddenQryBlocker(fromPos, fromPos + dir * sideLen, 1.0, map)
+        if hiddenBlocker then return false, hiddenBlocker end
+    end
+    return true, nil
+end
+
+function GH.resolveClearAimPos(fromPos, cand, needLOS, losCache)
+    local rootPos = cand.root.Position
+    if not needLOS then
+        return true, nil, rootPos
+    end
+    if losCache then
+        local cached = losCache[cand.model]
+        if cached then return cached[1], cached[2], cached[3] end
+    end
+    local clear, blocker = GH.hasClearLOS(fromPos, rootPos, cand.model)
+    local aimPos = rootPos
+    if not clear then
+        local headAim = rootPos + Vector3.new(0, 2.2, 0)
+        local headClear = GH.hasClearLOS(fromPos, headAim, cand.model)
+        if headClear then
+            clear, blocker, aimPos = true, nil, headAim
+        end
+    end
+    if losCache then
+        losCache[cand.model] = { clear, blocker, aimPos }
+    end
+    return clear, blocker, aimPos
 end
 
 function GH.findClearAttackVantage(targetRoot)
     local tPos = targetRoot.Position
     local tModel = targetRoot.Parent
+    local map = workspace:FindFirstChild("Map")
+    local ov = getMapOverlapParams(map)
     local offsets = {
-        Vector3.new(0, 7, 8),
-        Vector3.new(0, 8, -8),
-        Vector3.new(8, 7, 0),
-        Vector3.new(-8, 7, 0),
+        Vector3.new(0, 7, 9),
+        Vector3.new(0, 7, -9),
+        Vector3.new(9, 7, 0),
+        Vector3.new(-9, 7, 0),
+        Vector3.new(7, 8, 7),
+        Vector3.new(-7, 8, 7),
+        Vector3.new(7, 8, -7),
+        Vector3.new(-7, 8, -7),
+        Vector3.new(0, 12, 11),
+        Vector3.new(0, 12, -11),
+        Vector3.new(11, 12, 0),
+        Vector3.new(-11, 12, 0),
+        Vector3.new(0, 15, 5),
         Vector3.new(0, 11, 0),
-        Vector3.new(0, 2, 7),
-        Vector3.new(7, 2, 0),
-        Vector3.new(-7, 2, 0),
+        Vector3.new(0, 2, 8),
+        Vector3.new(8, 2, 0),
     }
-    local outParams = GH.buildLOSParams(tModel)
-    for _, off in ipairs(offsets) do
-        local cand = tPos + off
-        local outHit = workspace:Raycast(tPos, cand - tPos, outParams)
-        if not outHit then
-            local clear = GH.hasClearLOS(cand, tPos, tModel)
-            if clear then
-                return CFrame.new(cand, tPos)
+
+    local function isSpotFree(cand)
+        if not ov then return true end
+        for _, p in ipairs(workspace:GetPartBoundsInRadius(cand, 1.8, ov)) do
+            if not isNonBlockingMapPart(p, map) then
+                return false
+            end
+        end
+        return true
+    end
+
+    local headTarget = tPos + Vector3.new(0, 2.2, 0)
+    for _, aimCheck in ipairs({ tPos, headTarget }) do
+        for _, off in ipairs(offsets) do
+            local cand = tPos + off
+            if isSpotFree(cand) and GH.hasClearLOS(cand, aimCheck, tModel, false) then
+                return CFrame.new(cand, aimCheck), aimCheck
             end
         end
     end
-    return CFrame.new(tPos + Vector3.new(0, 10, 0), tPos)
+    return CFrame.new(tPos + Vector3.new(0, 14, 0), tPos), tPos
 end
 
 local mqHealingWait = false
@@ -3567,44 +3737,67 @@ task.spawn(function()
                 local usedThisTick = {}
                 local losCache = {}
                 local function checkCandLOS(cand)
-                    if not extState.smartCombatLOS then return true, nil end
-                    local cached = losCache[cand.model]
-                    if cached then return cached[1], cached[2] end
-                    local clear, blocker = GH.hasClearLOS(myPos, cand.root.Position, cand.model)
-                    losCache[cand.model] = { clear, blocker }
-                    return clear, blocker
+                    if not extState.smartCombatLOS then
+                        return true, nil, cand.root.Position
+                    end
+                    return GH.resolveClearAimPos(myPos, cand, true, losCache)
+                end
+
+                local function faceHorizontal(aimPos)
+                    local flat = Vector3.new(aimPos.X - myRoot.Position.X, 0, aimPos.Z - myRoot.Position.Z)
+                    if flat.Magnitude > 1 then
+                        myRoot.CFrame = CFrame.new(myRoot.Position, myRoot.Position + flat)
+                        myPos = myRoot.Position
+                    end
                 end
 
                 local function pickTarget(maxDist, needLOS, allowReserved, preferFullHP)
                     if not isSplit then
                         local d = (primary.root.Position - myPos).Magnitude
                         if d <= maxDist then
-                            local clear = (not needLOS) or checkCandLOS(primary)
-                            if clear then return primary, d end
+                            local clear, _, aimPos = checkCandLOS(primary)
+                            if (not needLOS) or clear then
+                                return primary, d, (needLOS and aimPos or primary.root.Position)
+                            end
                         end
-                        return nil, nil
+                        -- Fall back to any clear in-range target when primary is LOS-blocked.
+                        if needLOS then
+                            for _, c in ipairs(cands) do
+                                if c ~= primary then
+                                    local cd = (c.root.Position - myPos).Magnitude
+                                    if cd <= maxDist then
+                                        local clear, _, aimPos = checkCandLOS(c)
+                                        if clear then
+                                            return c, cd, aimPos
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                        return nil, nil, nil
                     end
-                    local fallback, fallbackDist = nil, nil
+                    local fallback, fallbackDist, fallbackAim = nil, nil, nil
                     for _, c in ipairs(cands) do
                         if not usedThisTick[c.model] and (allowReserved or not GH.splitReservations[c.model]) then
                             local d = (c.root.Position - myPos).Magnitude
                             if d <= maxDist then
-                                local clear = (not needLOS) or checkCandLOS(c)
-                                if clear then
+                                local clear, _, aimPos = checkCandLOS(c)
+                                local resolvedAim = needLOS and aimPos or c.root.Position
+                                if (not needLOS) or clear then
                                     if not preferFullHP then
-                                        return c, d
+                                        return c, d, resolvedAim
                                     end
                                     local maxHp = c.hum.MaxHealth
                                     if maxHp <= 0 or c.hp >= maxHp * 0.99 then
-                                        return c, d
+                                        return c, d, resolvedAim
                                     elseif not fallback then
-                                        fallback, fallbackDist = c, d
+                                        fallback, fallbackDist, fallbackAim = c, d, resolvedAim
                                     end
                                 end
                             end
                         end
                     end
-                    return fallback, fallbackDist
+                    return fallback, fallbackDist, fallbackAim
                 end
 
                 local cdFast = hasX2 and 0.27 or 0.52
@@ -3616,15 +3809,15 @@ task.spawn(function()
                 local function tryFireSkill(skillName, cd, maxDist, needLOS, fireFn)
                     if firedFist or not fistReady or not GH.isSkillReady(skillName) then return false end
                     local skillOneShot = isSplit and (splitPlan.skills[skillName] == true)
-                    local tgt = pickTarget(maxDist, needLOS, false, skillOneShot)
+                    local tgt, _, aimPos = pickTarget(maxDist, needLOS, false, skillOneShot)
                     if not tgt and not isSplit then
-                        tgt = pickTarget(maxDist, needLOS, true, false)
+                        tgt, _, aimPos = pickTarget(maxDist, needLOS, true, false)
                     end
                     if not tgt then return false end
                     GH.markSkillUsed(skillName, cd)
                     GH.lastFistFire = now
                     firedFist = true
-                    fireFn(tgt)
+                    fireFn(tgt, aimPos)
                     usedThisTick[tgt.model] = true
                     if skillOneShot then
                         GH.splitReservations[tgt.model] = now + 0.65
@@ -3638,17 +3831,21 @@ task.spawn(function()
                         name = "BulletPunch", cd = cdFast, dist = range, los = true,
                         splitOrder = 1, dpsOrder = 7,
                         enabled = (mqNo >= 11 and fs >= 100000),
-                        fire = function(tgt)
+                        fire = function(tgt, aimPos)
+                            local targetPos = aimPos or tgt.root.Position
+                            faceHorizontal(targetPos)
                             hand = (hand == "Right") and "Left" or "Right"
-                            RemoteEvent:FireServer({ "Skill_BulletPunch", hand, tgt.root.Position })
+                            RemoteEvent:FireServer({ "Skill_BulletPunch", hand, targetPos })
                         end,
                     },
                     {
                         name = "SpherePunch", cd = cdSlow, dist = range, los = true,
                         splitOrder = 2, dpsOrder = 6,
                         enabled = (mqNo >= 5 and fs >= 1000),
-                        fire = function(tgt)
-                            RemoteEvent:FireServer({ "Skill_SpherePunch", tgt.root.Position })
+                        fire = function(tgt, aimPos)
+                            local targetPos = aimPos or tgt.root.Position
+                            faceHorizontal(targetPos)
+                            RemoteEvent:FireServer({ "Skill_SpherePunch", targetPos })
                         end,
                     },
                     {
@@ -3731,7 +3928,7 @@ task.spawn(function()
                     tpTo(vantageCF)
                     myPos = vantageCF.Position
                     table.clear(losCache)
-                    hasLOS, hitBlocker = GH.hasClearLOS(myPos, primary.root.Position, primary.model)
+                    hasLOS, hitBlocker = GH.resolveClearAimPos(myPos, primary, true, losCache)
                     if hasLOS then
                         runSkillPass()
                     end
@@ -3935,9 +4132,11 @@ function GH.updateShardTracker(data, nowTs)
         local prefix = isGrinding and (paused and "Shards (Paused)" or "Shards") or "Last Grind"
         local minTxt = fmtShardRate(tr.perMin)
         local hrTxt  = fmtShardRate(tr.perHr)
+        local elapSec = math.floor(tr.activeSec)
+        local elapTxt = elapSec <= 0 and "0s" or fmtTime(elapSec)
         GH.shardRateLine = string.format(
             "%s: %s/min | %s/hr (+%s in %s)",
-            prefix, minTxt, hrTxt, fmtNum(tr.gained), fmtTime(math.floor(tr.activeSec))
+            prefix, minTxt, hrTxt, fmtNum(tr.gained), elapTxt
         )
         GH.shardCompactRate = string.format("+%s/m | %s/hr", minTxt, hrTxt)
     else
@@ -7034,6 +7233,7 @@ local function initExtendedModules()
         end
         for inst in pairs(snap.col) do
             if inst.Parent then inst.CanCollide = true end
+            if GH.hiddenClutterParts then GH.hiddenClutterParts[inst] = nil end
             if tickYield and tickYield() then return end
         end
         for inst in pairs(snap.en) do
@@ -7075,7 +7275,11 @@ local function initExtendedModules()
                     local tr = d.Transparency
                     if tr < 1 then snap.tr[d] = tr; d.Transparency = 1 end
                     if d.CastShadow then snap.sh[d] = true; d.CastShadow = false end
-                    if d.CanCollide then snap.col[d] = true; d.CanCollide = false end
+                    if d.CanCollide then
+                        snap.col[d] = true
+                        d.CanCollide = false
+                        GH.hiddenClutterParts[d] = true
+                    end
                 elseif d:IsA("Light") or d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") or d:IsA("Fire") then
                     if d.Enabled then snap.en[d] = true; d.Enabled = false end
                 elseif (d:IsA("Decal") or d:IsA("Texture")) and d.Transparency < 1 then
