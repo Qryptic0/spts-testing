@@ -6620,7 +6620,7 @@ local function initExtendedModules()
     end
 
     local perfRunService = game:GetService("RunService")
-    local PERF_SLICE_SEC = 0.002
+    local PERF_SLICE_SEC = 0.003
     local perfFrameId = 0
     local perfSliceFrame = -1
     local perfSliceStart = 0
@@ -7238,11 +7238,8 @@ local function initExtendedModules()
 
     local KEEP_TOWN_CONTAINERS = {
         BT_SecretTrainingArea_2 = true,
-        SecretTrainingRoofWedge = true,
         CityPortStairs = true,
         Cloth_Shop = true,
-        GamePass1 = true,
-        GamePass3 = true,
         JailSpawns = true,
         UnderBridgePart = true,
     }
@@ -7250,6 +7247,7 @@ local function initExtendedModules()
         "Gym_Building",
         "Abandon_Building",
         "WaterTank",
+        "GymText",
         "BlockPart",
     }
 
@@ -7350,17 +7348,30 @@ local function initExtendedModules()
         return targets
     end
 
-    -- Collects QuestNPC/Portal/Spawn support floors so stripping Town buildings never drops functional NPCs or players.
+    -- Collects solid support floors under QuestNPCs, Portals, Spawns, and Training zones (including 100B Acid / 10T Lava pads) so stripping buildings never drops characters.
     local function collectSupportedFloorSet(map)
         local keepFloors = {}
         local ignoreRoots = {}
-        for _, fname in ipairs({ "QuestNPC", "Portals", "Respawns", "MonsterSpawns", "SpawnLocation" }) do
+        for _, fname in ipairs({ "QuestNPC", "Portals", "Respawns", "MonsterSpawns", "SpawnLocation", "TrainingArea", "Training_Collisions" }) do
             local r = map:FindFirstChild(fname)
             if r then table.insert(ignoreRoots, r) end
         end
+        local exp = map:FindFirstChild("Decorations") and map.Decorations:FindFirstChild("Expansion_Decoration")
+        local bp = exp and exp:FindFirstChild("BlockPart")
+        if bp then table.insert(ignoreRoots, bp) end
+
         local rp = RaycastParams.new()
         rp.FilterType = Enum.RaycastFilterType.Exclude
         rp.FilterDescendantsInstances = ignoreRoots
+        rp.RespectCanCollide = true
+
+        local function markSupportBelow(origin, depth)
+            local hit = workspace:Raycast(origin, Vector3.new(0, -(depth or 45), 0), rp)
+            if hit and hit.Instance and hit.Instance ~= workspace.Terrain then
+                keepFloors[hit.Instance] = true
+            end
+        end
+
         for _, fname in ipairs({ "QuestNPC", "Portals", "Respawns", "MonsterSpawns" }) do
             local f = map:FindFirstChild(fname)
             if f then
@@ -7368,9 +7379,25 @@ local function initExtendedModules()
                     local p = ch:IsA("BasePart") and ch
                         or (ch:IsA("Model") and (ch:FindFirstChild("HumanoidRootPart") or ch.PrimaryPart or ch:FindFirstChildWhichIsA("BasePart")))
                     if p then
-                        local hit = workspace:Raycast(p.Position, Vector3.new(0, -30, 0), rp)
-                        if hit and hit.Instance then
-                            keepFloors[hit.Instance] = true
+                        markSupportBelow(p.Position, 35)
+                    end
+                end
+            end
+        end
+
+        for _, fname in ipairs({ "TrainingArea", "Training_Collisions" }) do
+            local f = map:FindFirstChild(fname)
+            if f then
+                for _, d in ipairs(f:GetDescendants()) do
+                    if d:IsA("BasePart") and not d:FindFirstAncestor("Tree") and not d.Name:find("Atmosphere") and not d.Name:find("_Wall") then
+                        local baseY = d.Position.Y + 1
+                        markSupportBelow(Vector3.new(d.Position.X, baseY, d.Position.Z), 50)
+                        local ox, oz = d.Size.X * 0.42, d.Size.Z * 0.42
+                        if ox >= 3 or oz >= 3 then
+                            markSupportBelow(Vector3.new(d.Position.X + ox, baseY, d.Position.Z + oz), 50)
+                            markSupportBelow(Vector3.new(d.Position.X - ox, baseY, d.Position.Z - oz), 50)
+                            markSupportBelow(Vector3.new(d.Position.X + ox, baseY, d.Position.Z - oz), 50)
+                            markSupportBelow(Vector3.new(d.Position.X - ox, baseY, d.Position.Z + oz), 50)
                         end
                     end
                 end
@@ -7382,52 +7409,55 @@ local function initExtendedModules()
     local function collectBuildingRoots(map)
         local targets = {}
         local deco = map:FindFirstChild("Decorations")
-        if deco then
-            local town = deco:FindFirstChild("Town")
-            if town then
-                for _, ch in ipairs(town:GetChildren()) do
-                    if not KEEP_TOWN_CONTAINERS[ch.Name] then
-                        table.insert(targets, ch)
-                    end
-                end
-            end
-            local exp = deco:FindFirstChild("Expansion_Decoration")
-            if exp then
-                for _, mName in ipairs(HIDE_EXPANSION_MODELS) do
-                    local m = exp:FindFirstChild(mName)
-                    if m then table.insert(targets, m) end
-                end
-                local isl = exp:FindFirstChild("Island")
-                if isl then
-                    for _, zone in ipairs(isl:GetChildren()) do
-                        for _, ch in ipairs(zone:GetChildren()) do
-                            if ch.Name == "Environment" then
-                                for _, envSub in ipairs(ch:GetChildren()) do
-                                    if envSub.Name ~= "Landform" and envSub.Name ~= "Trees" then
-                                        table.insert(targets, envSub)
-                                    end
-                                end
-                            elseif ch.Name ~= "Landform" and ch.Name ~= "Trees" then
-                                table.insert(targets, ch)
-                            end
-                        end
-                    end
-                end
-            end
+        local exp = deco and deco:FindFirstChild("Expansion_Decoration")
+        -- Queue invisible BlockPart hulls, Ceiling (including decorative Bridge towers/cables), and Props before Town so no invisible solid shells linger while Town strips.
+        if exp then
+            local bp = exp:FindFirstChild("BlockPart")
+            if bp then table.insert(targets, bp) end
         end
         local wlMisc = map:FindFirstChild("WhiteLists") and map.WhiteLists:FindFirstChild("Misc")
         local wlCeil = wlMisc and wlMisc:FindFirstChild("Ceiling")
         if wlCeil then
             for _, ch in ipairs(wlCeil:GetChildren()) do
-                if ch.Name ~= "Bridge" then
-                    table.insert(targets, ch)
-                end
+                table.insert(targets, ch)
             end
         end
         local mprops = map:FindFirstChild("Modern_Props")
         if mprops then
             for _, ch in ipairs(mprops:GetChildren()) do
                 table.insert(targets, ch)
+            end
+        end
+        if exp then
+            for _, mName in ipairs(HIDE_EXPANSION_MODELS) do
+                if mName ~= "BlockPart" then
+                    local m = exp:FindFirstChild(mName)
+                    if m then table.insert(targets, m) end
+                end
+            end
+            local isl = exp:FindFirstChild("Island")
+            if isl then
+                for _, zone in ipairs(isl:GetChildren()) do
+                    for _, ch in ipairs(zone:GetChildren()) do
+                        if ch.Name == "Environment" then
+                            for _, envSub in ipairs(ch:GetChildren()) do
+                                if envSub.Name ~= "Landform" and envSub.Name ~= "Trees" then
+                                    table.insert(targets, envSub)
+                                end
+                            end
+                        elseif ch.Name ~= "Landform" and ch.Name ~= "Trees" then
+                            table.insert(targets, ch)
+                        end
+                    end
+                end
+            end
+        end
+        local town = deco and deco:FindFirstChild("Town")
+        if town then
+            for _, ch in ipairs(town:GetChildren()) do
+                if not KEEP_TOWN_CONTAINERS[ch.Name] then
+                    table.insert(targets, ch)
+                end
             end
         end
         return targets
