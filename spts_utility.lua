@@ -134,6 +134,7 @@ local extState = {
     hopSourceIdx = 1,
     lowRender = false,
     hideClutter = false,
+    hideBuildings = false,
     clearTrees = false,
     hideAttackVFX = false,
     eyeDarkMode = false,
@@ -1692,7 +1693,10 @@ do
     createToggle(perfGroup, "Clear Trees & Obstacles", "Hides & uncollides all trees/bushes while keeping server LOS accurate.", extState.clearTrees, function(v)
         if extState.fn.setClearTrees then extState.fn.setClearTrees(v) else extState.clearTrees = v end
     end, "clearTrees")
-    createToggle(perfGroup, "Hide Map Clutter", "Parks decorative lanterns, street lights & roof props out of Map.", extState.hideClutter, function(v)
+    createToggle(perfGroup, "Strip Buildings & Obstacles", "Hides ~30K useless Town buildings, roofs & props cleanly (keeps floors/zones).", extState.hideBuildings, function(v)
+        if extState.fn.setHideBuildings then extState.fn.setHideBuildings(v) else extState.hideBuildings = v end
+    end, "hideBuildings")
+    createToggle(perfGroup, "Hide Map Clutter", "Hides decorative lanterns, street lights & roof props in-place.", extState.hideClutter, function(v)
         if extState.fn.setHideClutter then extState.fn.setHideClutter(v) else extState.hideClutter = v end
     end, "hideClutter")
     createToggle(perfGroup, "Hide Attack VFX", "Hides heavy skill particles/trails in Effects without breaking hits.", extState.hideAttackVFX, function(v)
@@ -5420,6 +5424,7 @@ cleanupUtility = function()
     if extState.fn.setClearTrees then extState.fn.setClearTrees(false) end
     if extState.fn.setHideAttackVFX then extState.fn.setHideAttackVFX(false) end
     if extState.fn.setHideClutter then extState.fn.setHideClutter(false) end
+    if extState.fn.setHideBuildings then extState.fn.setHideBuildings(false) end
     setUnlockZoom(false)
     setCtrlClickTP(false)
     setNoclip(false)
@@ -5673,7 +5678,7 @@ local function initExtendedModules()
         "autoMainQuest", "autoQuestClaim", "smartBTFarm",
         "autoHitNPC", "tpToNPC", "useExtraSkills", "smartCombatLOS", "smartRepositionLOS", "splitAttacks", "combatCycleEnabled",
         "revealInvis", "playerESP", "espChams", "fullbright", "eyeDarkMode", "noFogBlur",
-        "lowRender", "clearTrees", "hideAttackVFX", "hideClutter", "unlockZoom", "ctrlClickTP", "noclip",
+        "lowRender", "clearTrees", "hideBuildings", "hideAttackVFX", "hideClutter", "unlockZoom", "ctrlClickTP", "noclip",
         "safeEscapeEnabled", "proxGuardEnabled", "autoExecOnHop",
     }
 
@@ -5726,6 +5731,7 @@ local function initExtendedModules()
                 noFogBlur = noFogBlur,
                 lowRender = extState.lowRender,
                 clearTrees = extState.clearTrees,
+                hideBuildings = extState.hideBuildings,
                 hideAttackVFX = extState.hideAttackVFX,
                 hideClutter = extState.hideClutter,
                 unlockZoom = unlockZoom,
@@ -6482,6 +6488,9 @@ local function initExtendedModules()
     local clutterGen = 0
     local clutterSnap = nil
     local finishClutterRestore = nil
+    local buildingsGen = 0
+    local buildingsSnap = nil
+    local finishBuildingsRestore = nil
 
     local PROTECTED_MAP_NAMES = {
         Training_Collisions = true,
@@ -6510,6 +6519,7 @@ local function initExtendedModules()
         local flags = {}
         if extState.lowRender then table.insert(flags, "Potato") end
         if extState.clearTrees then table.insert(flags, "ClearTrees") end
+        if extState.hideBuildings then table.insert(flags, "StripBuildings") end
         if extState.hideAttackVFX then table.insert(flags, "HideVFX") end
         if extState.hideClutter then table.insert(flags, "HideClutter") end
         if #flags == 0 then
@@ -6532,7 +6542,8 @@ local function initExtendedModules()
 
     local function simplifyMapInst(d, snap)
         if not d or not d.Parent then return end
-        if GH.clearedTreeParts and GH.clearedTreeParts[d] then return end
+        if (GH.clearedTreeParts and GH.clearedTreeParts[d]) or (GH.hiddenClutterParts and GH.hiddenClutterParts[d]) then return end
+        if buildingsSnap and (buildingsSnap.tr[d] ~= nil or buildingsSnap.col[d] ~= nil) then return end
         if d:IsA("BasePart") then
             local mat = d.Material
             if mat ~= Enum.Material.SmoothPlastic then
@@ -7218,31 +7229,204 @@ local function initExtendedModules()
         cfgApi.reapplyLighting()
     end
 
-    local function restoreClutter(snap, genToCheck)
+    local KEEP_TOWN_CONTAINERS = {
+        BT_SecretTrainingArea_2 = true,
+        SecretTrainingRoofWedge = true,
+        CityPortStairs = true,
+        Cloth_Shop = true,
+        GamePass1 = true,
+        GamePass3 = true,
+        JailSpawns = true,
+        UnderBridgePart = true,
+    }
+    local HIDE_EXPANSION_MODELS = {
+        "Gym_Building",
+        "Abandon_Building",
+        "WaterTank",
+        "BlockPart",
+    }
+
+    local function applyHideVisualInst(d, snap)
+        if d:IsA("BasePart") then
+            local tr = d.Transparency
+            if tr < 1 then snap.tr[d] = tr; d.Transparency = 1 end
+            if d.CastShadow then snap.sh[d] = true; d.CastShadow = false end
+            if d.CanCollide then
+                snap.col[d] = true
+                d.CanCollide = false
+                GH.hiddenClutterParts[d] = true
+            end
+        elseif d:IsA("Light") or d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Sparkles") then
+            if d.Enabled then snap.en[d] = true; d.Enabled = false end
+        elseif (d:IsA("Decal") or d:IsA("Texture")) and d.Transparency < 1 then
+            snap.tr[d] = d.Transparency; d.Transparency = 1
+        end
+    end
+
+    local function restorePerfHideSnap(snap, genCheckFn, handoverSnapFn, shouldHandoverFn)
         if not snap then return end
-        local tickYield = (genToCheck and not isTornDown) and createPerfSlicer(function()
-            return clutterGen ~= genToCheck
-        end) or nil
+        local tickYield = genCheckFn and createPerfSlicer(genCheckFn) or nil
+        local other = handoverSnapFn and handoverSnapFn() or nil
         for inst, tr in pairs(snap.tr) do
-            if inst.Parent then inst.Transparency = tr end
+            if inst.Parent then
+                if other and (not shouldHandoverFn or shouldHandoverFn(inst)) then
+                    other.tr[inst] = tr
+                else
+                    inst.Transparency = tr
+                end
+            end
             if tickYield and tickYield() then return end
         end
         for inst in pairs(snap.sh) do
-            if inst.Parent then inst.CastShadow = true end
+            if inst.Parent then
+                if other and (not shouldHandoverFn or shouldHandoverFn(inst)) then
+                    other.sh[inst] = true
+                else
+                    inst.CastShadow = true
+                end
+            end
             if tickYield and tickYield() then return end
         end
         for inst in pairs(snap.col) do
-            if inst.Parent then inst.CanCollide = true end
-            if GH.hiddenClutterParts then GH.hiddenClutterParts[inst] = nil end
+            if inst.Parent then
+                if other and (not shouldHandoverFn or shouldHandoverFn(inst)) then
+                    other.col[inst] = true
+                else
+                    inst.CanCollide = true
+                    if GH.hiddenClutterParts then GH.hiddenClutterParts[inst] = nil end
+                end
+            elseif GH.hiddenClutterParts then
+                GH.hiddenClutterParts[inst] = nil
+            end
             if tickYield and tickYield() then return end
         end
         for inst in pairs(snap.en) do
-            if inst.Parent then inst.Enabled = true end
+            if inst.Parent then
+                if other and (not shouldHandoverFn or shouldHandoverFn(inst)) then
+                    other.en[inst] = true
+                else
+                    inst.Enabled = true
+                end
+            end
             if tickYield and tickYield() then return end
         end
     end
 
-    -- Hide clutter in-place without unparenting from workspace.Map (avoids Roblox Town cluster rebuild lag spikes!)
+    local function isClutterInst(d)
+        local cur = d
+        while cur do
+            if cur.Name == "BridgeLanterns" or cur.Name == "RoofUnits" or cur.Name:match("Street%s*Light") then
+                return true
+            end
+            if cur.Name == "Map" or cur == workspace then break end
+            cur = cur.Parent
+        end
+        return false
+    end
+
+    local function collectClutterRoots(map)
+        local mprops = map:FindFirstChild("Modern_Props")
+        local deco = map:FindFirstChild("Decorations")
+        local town = (deco and deco:FindFirstChild("Town")) or map:FindFirstChild("Town")
+        local targets = {}
+        if mprops then
+            local bl = mprops:FindFirstChild("BridgeLanterns"); if bl then table.insert(targets, bl) end
+            local ru = mprops:FindFirstChild("RoofUnits"); if ru then table.insert(targets, ru) end
+        end
+        if town then
+            for _, ch in ipairs(town:GetChildren()) do
+                if ch.Name:match("Street%s*Light") then
+                    table.insert(targets, ch)
+                end
+            end
+        end
+        return targets
+    end
+
+    -- Collects QuestNPC/Portal/Spawn support floors so stripping Town buildings never drops functional NPCs or players.
+    local function collectSupportedFloorSet(map)
+        local keepFloors = {}
+        local ignoreRoots = {}
+        for _, fname in ipairs({ "QuestNPC", "Portals", "Respawns", "MonsterSpawns", "SpawnLocation" }) do
+            local r = map:FindFirstChild(fname)
+            if r then table.insert(ignoreRoots, r) end
+        end
+        local rp = RaycastParams.new()
+        rp.FilterType = Enum.RaycastFilterType.Exclude
+        rp.FilterDescendantsInstances = ignoreRoots
+        for _, fname in ipairs({ "QuestNPC", "Portals", "Respawns", "MonsterSpawns" }) do
+            local f = map:FindFirstChild(fname)
+            if f then
+                for _, ch in ipairs(f:GetChildren()) do
+                    local p = ch:IsA("BasePart") and ch
+                        or (ch:IsA("Model") and (ch:FindFirstChild("HumanoidRootPart") or ch.PrimaryPart or ch:FindFirstChildWhichIsA("BasePart")))
+                    if p then
+                        local hit = workspace:Raycast(p.Position, Vector3.new(0, -30, 0), rp)
+                        if hit and hit.Instance then
+                            keepFloors[hit.Instance] = true
+                        end
+                    end
+                end
+            end
+        end
+        return keepFloors
+    end
+
+    local function collectBuildingRoots(map)
+        local targets = {}
+        local deco = map:FindFirstChild("Decorations")
+        if deco then
+            local town = deco:FindFirstChild("Town")
+            if town then
+                for _, ch in ipairs(town:GetChildren()) do
+                    if not KEEP_TOWN_CONTAINERS[ch.Name] then
+                        table.insert(targets, ch)
+                    end
+                end
+            end
+            local exp = deco:FindFirstChild("Expansion_Decoration")
+            if exp then
+                for _, mName in ipairs(HIDE_EXPANSION_MODELS) do
+                    local m = exp:FindFirstChild(mName)
+                    if m then table.insert(targets, m) end
+                end
+                local isl = exp:FindFirstChild("Island")
+                if isl then
+                    for _, zone in ipairs(isl:GetChildren()) do
+                        for _, ch in ipairs(zone:GetChildren()) do
+                            if ch.Name == "Environment" then
+                                for _, envSub in ipairs(ch:GetChildren()) do
+                                    if envSub.Name ~= "Landform" and envSub.Name ~= "Trees" then
+                                        table.insert(targets, envSub)
+                                    end
+                                end
+                            elseif ch.Name ~= "Landform" and ch.Name ~= "Trees" then
+                                table.insert(targets, ch)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        local wlMisc = map:FindFirstChild("WhiteLists") and map.WhiteLists:FindFirstChild("Misc")
+        local wlCeil = wlMisc and wlMisc:FindFirstChild("Ceiling")
+        if wlCeil then
+            for _, ch in ipairs(wlCeil:GetChildren()) do
+                if ch.Name ~= "Bridge" then
+                    table.insert(targets, ch)
+                end
+            end
+        end
+        local mprops = map:FindFirstChild("Modern_Props")
+        if mprops then
+            for _, ch in ipairs(mprops:GetChildren()) do
+                table.insert(targets, ch)
+            end
+        end
+        return targets
+    end
+
+    -- Hide clutter / buildings in-place without unparenting from workspace.Map (avoids Roblox Town cluster rebuild lag spikes!)
     extState.fn.setHideClutter = function(val)
         extState.hideClutter = val
         clutterGen += 1
@@ -7254,37 +7438,9 @@ local function initExtendedModules()
             local snap = { tr = {}, sh = {}, col = {}, en = {} }
             clutterSnap = snap
             runSlicedDFS(function()
-                local mprops = map:FindFirstChild("Modern_Props")
-                local deco = map:FindFirstChild("Decorations")
-                local town = (deco and deco:FindFirstChild("Town")) or map:FindFirstChild("Town")
-                local targets = {}
-                if mprops then
-                    local bl = mprops:FindFirstChild("BridgeLanterns"); if bl then table.insert(targets, bl) end
-                    local ru = mprops:FindFirstChild("RoofUnits"); if ru then table.insert(targets, ru) end
-                end
-                if town then
-                    for _, ch in ipairs(town:GetChildren()) do
-                        if ch.Name:match("Street%s*Light") then
-                            table.insert(targets, ch)
-                        end
-                    end
-                end
-                return targets
+                return collectClutterRoots(map)
             end, false, function(d)
-                if d:IsA("BasePart") then
-                    local tr = d.Transparency
-                    if tr < 1 then snap.tr[d] = tr; d.Transparency = 1 end
-                    if d.CastShadow then snap.sh[d] = true; d.CastShadow = false end
-                    if d.CanCollide then
-                        snap.col[d] = true
-                        d.CanCollide = false
-                        GH.hiddenClutterParts[d] = true
-                    end
-                elseif d:IsA("Light") or d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") or d:IsA("Fire") then
-                    if d.Enabled then snap.en[d] = true; d.Enabled = false end
-                elseif (d:IsA("Decal") or d:IsA("Texture")) and d.Transparency < 1 then
-                    snap.tr[d] = d.Transparency; d.Transparency = 1
-                end
+                applyHideVisualInst(d, snap)
                 return true
             end, function()
                 return clutterGen ~= myGen or not extState.hideClutter
@@ -7294,7 +7450,7 @@ local function initExtendedModules()
             clutterSnap = nil
             finishClutterRestore = function()
                 finishClutterRestore = nil
-                restoreClutter(snap, nil)
+                restorePerfHideSnap(snap, nil, function() return extState.hideBuildings and buildingsSnap or nil end, nil)
             end
             if isTornDown then
                 finishClutterRestore()
@@ -7302,8 +7458,54 @@ local function initExtendedModules()
                 spawnPerfWorker(function()
                     task.wait()
                     if clutterGen ~= myGen or isTornDown then return end
-                    restoreClutter(snap, myGen)
+                    restorePerfHideSnap(snap, function() return clutterGen ~= myGen end, function() return extState.hideBuildings and buildingsSnap or nil end, nil)
                     if clutterGen == myGen then finishClutterRestore = nil end
+                end)
+            end
+        end
+        updatePerfStatus()
+    end
+
+    extState.fn.setHideBuildings = function(val)
+        extState.hideBuildings = val
+        buildingsGen += 1
+        local myGen = buildingsGen
+        if val then
+            if finishBuildingsRestore then finishBuildingsRestore(); finishBuildingsRestore = nil end
+            local map = workspace:FindFirstChild("Map")
+            if not map then updatePerfStatus(); return end
+            local snap = { tr = {}, sh = {}, col = {}, en = {} }
+            buildingsSnap = snap
+            local keepFloors = collectSupportedFloorSet(map)
+            runSlicedDFS(function()
+                return collectBuildingRoots(map)
+            end, false, function(d)
+                if KEEP_TOWN_CONTAINERS[d.Name] or keepFloors[d] then
+                    return false
+                end
+                if d:IsA("BasePart") and d.CanCollide and d.Position.Y <= 249.5 and d.Size.Y <= 2.5 and d.Size.X >= 10 and d.Size.Z >= 10 then
+                    return true
+                end
+                applyHideVisualInst(d, snap)
+                return true
+            end, function()
+                return buildingsGen ~= myGen or not extState.hideBuildings
+            end)
+        elseif buildingsSnap then
+            local snap = buildingsSnap
+            buildingsSnap = nil
+            finishBuildingsRestore = function()
+                finishBuildingsRestore = nil
+                restorePerfHideSnap(snap, nil, function() return extState.hideClutter and clutterSnap or nil end, isClutterInst)
+            end
+            if isTornDown then
+                finishBuildingsRestore()
+            else
+                spawnPerfWorker(function()
+                    task.wait()
+                    if buildingsGen ~= myGen or isTornDown then return end
+                    restorePerfHideSnap(snap, function() return buildingsGen ~= myGen end, function() return extState.hideClutter and clutterSnap or nil end, isClutterInst)
+                    if buildingsGen == myGen then finishBuildingsRestore = nil end
                 end)
             end
         end
@@ -7346,6 +7548,7 @@ teardownAll = function()
     extState.hideAttackVFX = false
     extState.lowRender = false
     extState.hideClutter = false
+    extState.hideBuildings = false
     extState.eyeDarkMode = false
     local ch = LocalPlayer.Character
     local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
