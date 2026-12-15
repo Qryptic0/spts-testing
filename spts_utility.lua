@@ -1279,6 +1279,28 @@ local mobRow = farmGroup.makeRowBase("Target Mob(s)", "Select one or more NPC ar
 local SmartMobBtn = createDropdownPill(mobRow, UDim2.new(0, 144, 0, 30), UDim2.new(1, -158, 0.5, -15), "City Bully")
 cfgApi.btns.SmartMobBtn = SmartMobBtn
 
+local fStatWrap = Instance.new("Frame")
+fStatWrap.Size = UDim2.new(1, 0, 0, 0)
+fStatWrap.AutomaticSize = Enum.AutomaticSize.Y
+fStatWrap.BackgroundTransparency = 1
+fStatWrap.LayoutOrder = farmGroup.nextOrder()
+fStatWrap.Parent = farmGroup.frame
+addPad(fStatWrap, 8, 14, 10, 14)
+
+local FarmStatusLbl = Instance.new("TextLabel")
+FarmStatusLbl.Size = UDim2.new(1, 0, 0, 0)
+FarmStatusLbl.AutomaticSize = Enum.AutomaticSize.Y
+FarmStatusLbl.BackgroundTransparency = 1
+FarmStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
+FarmStatusLbl.TextYAlignment = Enum.TextYAlignment.Top
+FarmStatusLbl.TextWrapped = true
+FarmStatusLbl.TextColor3 = THEME.TextSecondary
+FarmStatusLbl.Font = Enum.Font.BuilderSansMedium
+FarmStatusLbl.TextSize = 12
+FarmStatusLbl.Text = "BT+Mob Farm: Idle  |  Shards: --/min | --/hr"
+FarmStatusLbl.Parent = fStatWrap
+cfgApi.btns.FarmStatusLbl = FarmStatusLbl
+
 -- === TAB 4: COMBAT ===
 local combatGroup = createGroup(pageCombat, 1)
 createToggle(combatGroup, "Auto Hit NPCs", "Smart range & LOS combat against targeted mobs.", autoHitNPC, function(v) autoHitNPC = v end, "autoHitNPC")
@@ -1389,7 +1411,7 @@ local statsGroup = createGroup(pageStats, 1)
 statsGroup.makeRowBase("Live Stats & Gain Rates", nil, 16, 40)
 
 local statsBody = Instance.new("Frame")
-statsBody.Size = UDim2.new(1, 0, 0, 198)
+statsBody.Size = UDim2.new(1, 0, 0, 220)
 statsBody.BackgroundTransparency = 1
 statsBody.LayoutOrder = statsGroup.nextOrder()
 statsBody.Parent = statsGroup.frame
@@ -1417,6 +1439,7 @@ local jfRow     = makeStatRow(88,  Color3.fromRGB(129, 209, 150))
 local tokRow    = makeStatRow(110, Color3.fromRGB(244, 208, 118))
 local weightRow = makeStatRow(132, Color3.fromRGB(184, 191, 208))
 local hpRow     = makeStatRow(154, Color3.fromRGB(240, 134, 138))
+local shardRow  = makeStatRow(176, Color3.fromRGB(168, 196, 255))
 
 local calcGroup = createGroup(pageStats, 2)
 local statKeys = {"MS", "JF", "BT", "FS", "PS", "TOK"}
@@ -3428,7 +3451,12 @@ task.spawn(function()
         local lbl = cfgApi.btns.CombatStatusLbl
         if lbl then
             if col then lbl.TextColor3 = col end
-            lbl.Text = txt
+            local shardLine = GH.shardRateLine
+            if shardLine and (smartBTFarm or autoHitNPC or extState.combatCycleEnabled or (GH.shardTrack and GH.shardTrack.gained > 0)) then
+                lbl.Text = txt .. "\n" .. shardLine
+            else
+                lbl.Text = txt
+            end
         end
     end
     while ScreenGui.Parent do
@@ -3846,6 +3874,95 @@ function GH.resolveQuestMobKey(label)
     return "1"
 end
 
+GH.shardTrack = {
+    gained = 0,
+    activeSec = 0,
+    lastShards = nil,
+    lastTs = tick(),
+    wasGrinding = false,
+    perMin = 0,
+    perHr = 0,
+}
+GH.shardRateLine = "Shards: --/min | --/hr"
+GH.shardCompactRate = nil
+
+local function fmtShardRate(n)
+    if not n or n <= 0 then return "0" end
+    if n < 100 then
+        return (string.format("%.1f", n):gsub("%.0$", ""))
+    elseif n < 1000 then
+        return tostring(math.floor(n + 0.5))
+    end
+    return fmtNum(n)
+end
+
+-- Tracks positive Shard deltas over active grind seconds for BT+Mob Farm and Auto Hit/Area grinding.
+function GH.updateShardTracker(data, nowTs)
+    local tr = GH.shardTrack
+    local t = nowTs or tick()
+    local curShards = (type(data) == "table" and type(data.Items) == "table") and tonumber(data.Items.Shard) or nil
+    local isGrinding = (smartBTFarm == true) or (autoHitNPC == true) or (extState.combatCycleEnabled == true)
+    local paused = (guardHolding == true)
+
+    if isGrinding and not tr.wasGrinding then
+        local dtInit = math.clamp(t - (tr.lastTs or t), 0, 2)
+        local initGain = (not paused and curShards ~= nil and tr.lastShards ~= nil and curShards > tr.lastShards) and (curShards - tr.lastShards) or 0
+        tr.gained = initGain
+        tr.activeSec = (not paused and initGain > 0) and dtInit or 0
+        tr.lastShards = curShards
+    elseif isGrinding and not paused then
+        local dt = math.clamp(t - (tr.lastTs or t), 0, 5)
+        tr.activeSec = tr.activeSec + dt
+        if curShards ~= nil then
+            if tr.lastShards ~= nil and curShards > tr.lastShards then
+                tr.gained = tr.gained + (curShards - tr.lastShards)
+            end
+            tr.lastShards = curShards
+        end
+    else
+        if curShards ~= nil then
+            tr.lastShards = curShards
+        end
+    end
+
+    tr.wasGrinding = isGrinding
+    tr.lastTs = t
+
+    if isGrinding or tr.gained > 0 then
+        local effSec = math.max(tr.activeSec, 1)
+        tr.perMin = (tr.activeSec > 0) and ((tr.gained / effSec) * 60) or 0
+        tr.perHr  = tr.perMin * 60
+        local prefix = isGrinding and (paused and "Shards (Paused)" or "Shards") or "Last Grind"
+        local minTxt = fmtShardRate(tr.perMin)
+        local hrTxt  = fmtShardRate(tr.perHr)
+        GH.shardRateLine = string.format(
+            "%s: %s/min | %s/hr (+%s in %s)",
+            prefix, minTxt, hrTxt, fmtNum(tr.gained), fmtTime(math.floor(tr.activeSec))
+        )
+        GH.shardCompactRate = string.format("+%s/m | %s/hr", minTxt, hrTxt)
+    else
+        tr.perMin = 0
+        tr.perHr  = 0
+        GH.shardRateLine = "Shards: --/min | --/hr"
+        GH.shardCompactRate = nil
+    end
+
+    local fLbl = cfgApi.btns.FarmStatusLbl
+    if fLbl then
+        if smartBTFarm then
+            local phaseTxt = paused and "Paused (Guard)" or (smartFarmState == "BULLY" and "Healing on Mobs" or "Training BT")
+            fLbl.TextColor3 = paused and THEME.WarningBorder or THEME.SuccessText
+            fLbl.Text = string.format("BT+Mob Farm: %s\n%s", phaseTxt, GH.shardRateLine)
+        elseif isGrinding or tr.gained > 0 then
+            fLbl.TextColor3 = THEME.TextSecondary
+            fLbl.Text = string.format("BT+Mob Farm: Off\n%s", GH.shardRateLine)
+        else
+            fLbl.TextColor3 = THEME.TextSecondary
+            fLbl.Text = "BT+Mob Farm: Idle  |  Shards: --/min | --/hr"
+        end
+    end
+end
+
 task.spawn(function()
     local ticks = 0
     while ScreenGui.Parent do
@@ -4106,6 +4223,14 @@ task.spawn(function()
                 hpRow.Text = string.format("Health:          %d%% (%s / %s)", math.floor((hum.Health / hum.MaxHealth) * 100), fmtNum(hum.Health), fmtNum(hum.MaxHealth))
             else
                 hpRow.Text = "Health:          dead"
+            end
+
+            GH.updateShardTracker(data, tick())
+            local curShards = (type(data.Items) == "table" and tonumber(data.Items.Shard)) or 0
+            if GH.shardCompactRate then
+                shardRow.Text = string.format("Shards:          %s   (%s)", fmtNum(curShards), GH.shardCompactRate)
+            else
+                shardRow.Text = string.format("Shards:          %s", fmtNum(curShards))
             end
 
             -- Goal ETA Calculator
