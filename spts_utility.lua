@@ -1186,7 +1186,7 @@ local TrainStatsBox = Instance.new("TextLabel")
 TrainStatsBox.Size = UDim2.new(1, 0, 0, 0)
 TrainStatsBox.AutomaticSize = Enum.AutomaticSize.Y
 TrainStatsBox.BackgroundTransparency = 1
-TrainStatsBox.Text = "MS: -- (+--/s)  |  JF: -- (+--/s)\nWeight: Tier --/--  |  Next: ---"
+TrainStatsBox.Text = "MS: -- (+--/s)  |  JF: -- (+--/s)\nLeg Weight: Tier --/--  |  Next: ---\nBT Chain: --  |  Dumbbell: --  |  Meditate: --\nNext Zones ETA: loading..."
 TrainStatsBox.TextXAlignment = Enum.TextXAlignment.Left
 TrainStatsBox.TextYAlignment = Enum.TextYAlignment.Top
 TrainStatsBox.TextWrapped = true
@@ -2121,6 +2121,205 @@ function GH.equipBestBTWeight(data)
         GH.lastBTW = bestChain
     end
     return bestChain
+end
+
+local BT_SHORT_LABELS = { "Water", "Fire", "Ice", "Tornado", "Lava", "GreenFire", "Acid", "Lava2" }
+local FS_SHORT_LABELS = { "Anywhere", "Rock", "Crystal", "Star 1", "Star 2", "Star 3" }
+local ROMAN_TIERS = { "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX" }
+
+function GH.getZoneProgress(statKey, data, statRate)
+    if not data then return nil end
+    local mqNo = (data.QuestData and data.QuestData.MainQuest and data.QuestData.MainQuest.No) or 0
+    local rate = statRate or 0
+    local curVal = (statKey == "BT" and (data.BodyToughness or 0))
+        or (statKey == "FS" and (data.FistStrength or 0))
+        or (data.PsychicPower or 0)
+
+    local candidates = {}
+    if statKey == "BT" then
+        local btTrain = ClientDataStorage and ClientDataStorage.BT_Training
+        local btChains = ClientDataStorage and ClientDataStorage.BT_Weight
+        local hasChainTool = GH.hasOwnedTool("BTWeight")
+        local unlocked = ClientDataStorage and ClientDataStorage.Unlocked_INFO
+        local chainQuest = (unlocked and unlocked.BTWeight and unlocked.BTWeight.QuestNo) or 23
+        for zIdx, entry in ipairs(zoneData.BT.zones) do
+            local tEntry = btTrain and btTrain[zIdx]
+            local reqVal = (tEntry and tEntry.Damage and (tEntry.Damage * 2)) or entry.req
+            local giveVal = (tEntry and tEntry.Give) or 0
+            local zName = BT_SHORT_LABELS[zIdx] or entry.name
+            table.insert(candidates, {
+                label = fmtNum(reqVal) .. " " .. zName,
+                req = reqVal,
+                mqReq = entry.mqReq or 0,
+                give = giveVal,
+                hasReqInLbl = true,
+            })
+        end
+        if type(btChains) == "table" then
+            for cIdx, chain in ipairs(btChains) do
+                local startBT = chain.AreaStartBT
+                local giveMulti = chain.GiveMulti or 0
+                if startBT and startBT < 1e90 and giveMulti > 0 then
+                    local cRoman = ROMAN_TIERS[cIdx] or tostring(cIdx)
+                    for zIdx, zName in ipairs(BT_SHORT_LABELS) do
+                        local reqVal = startBT * (2.65 ^ (zIdx - 1))
+                        local giveVal = giveMulti * (2 ^ (zIdx - 1))
+                        if reqVal < 1e90 then
+                            table.insert(candidates, {
+                                label = "Chain " .. cRoman .. " @ " .. zName,
+                                req = reqVal,
+                                mqReq = hasChainTool and 0 or chainQuest,
+                                give = giveVal,
+                                hasReqInLbl = false,
+                            })
+                        end
+                    end
+                end
+            end
+        end
+    elseif statKey == "FS" then
+        local fsTrain = ClientDataStorage and ClientDataStorage.FS_Training
+        local fsWeights = ClientDataStorage and ClientDataStorage.FS_Weight
+        local hasDumbTool = GH.hasOwnedTool("Fist Training2")
+        local unlocked = ClientDataStorage and ClientDataStorage.Unlocked_INFO
+        local dumbQuest = (unlocked and unlocked["Fist Training2"] and unlocked["Fist Training2"].QuestNo) or 24
+        if type(fsTrain) == "table" then
+            for idx, entry in ipairs(fsTrain) do
+                local reqTbl = entry.Req or {}
+                local fsReq = reqTbl.FistStrength or 0
+                local lbl = FS_SHORT_LABELS[idx] or ("Zone " .. tostring(idx))
+                if fsReq > 0 then lbl = fmtNum(fsReq) .. " " .. lbl end
+                table.insert(candidates, {
+                    label = lbl,
+                    req = fsReq,
+                    mqReq = reqTbl.MainQuest or 0,
+                    give = entry.Give or 0,
+                    hasReqInLbl = fsReq > 0,
+                })
+            end
+        else
+            for idx, entry in ipairs(zoneData.FS.zones) do
+                local lbl = FS_SHORT_LABELS[idx + 1] or entry.name
+                if entry.req > 0 then lbl = fmtNum(entry.req) .. " " .. lbl end
+                table.insert(candidates, {
+                    label = lbl,
+                    req = entry.req,
+                    mqReq = entry.mqReq or 0,
+                    give = 0,
+                    hasReqInLbl = entry.req > 0,
+                })
+            end
+        end
+        if type(fsWeights) == "table" then
+            for wIdx, entry in ipairs(fsWeights) do
+                local reqTbl = entry.Req or {}
+                local fsReq = reqTbl.FistStrength or 0
+                if fsReq < 1e90 then
+                    local mqReq = math.max(reqTbl.MainQuest or 0, hasDumbTool and 0 or dumbQuest)
+                    table.insert(candidates, {
+                        label = "Dumbbell " .. (ROMAN_TIERS[wIdx] or tostring(wIdx)),
+                        req = fsReq,
+                        mqReq = mqReq,
+                        give = entry.Give or 0,
+                        hasReqInLbl = false,
+                    })
+                end
+            end
+        end
+    elseif statKey == "PS" then
+        local ppTrain = ClientDataStorage and ClientDataStorage.PP_Training
+        if type(ppTrain) == "table" then
+            for idx, entry in ipairs(ppTrain) do
+                local reqTbl = entry.Req or {}
+                local ppReq = reqTbl.PsychicPower or 0
+                local lbl = idx <= 2 and ("Meditate T" .. tostring(idx)) or (fmtNum(ppReq) .. " Zone " .. tostring(idx))
+                table.insert(candidates, {
+                    label = lbl,
+                    req = ppReq,
+                    mqReq = reqTbl.MainQuest or 0,
+                    give = entry.Give or 0,
+                    hasReqInLbl = ppReq > 0,
+                })
+            end
+        else
+            for _, entry in ipairs(zoneData.PS.zones) do
+                table.insert(candidates, {
+                    label = fmtNum(entry.req) .. " " .. entry.name,
+                    req = entry.req,
+                    mqReq = entry.mqReq or 0,
+                    give = 0,
+                    hasReqInLbl = entry.req > 0,
+                })
+            end
+        end
+    end
+
+    local best = nil
+    for _, c in ipairs(candidates) do
+        if curVal >= c.req and mqNo >= c.mqReq then
+            if not best or c.give > best.give or (c.give == best.give and c.req > best.req) then
+                best = c
+            end
+        end
+    end
+    local bestGive = best and best.give or 0
+
+    local nextStep = nil
+    for _, c in ipairs(candidates) do
+        if c.give > bestGive and not (curVal >= c.req and mqNo >= c.mqReq) then
+            if not nextStep or c.req < nextStep.req or (c.req == nextStep.req and c.give > nextStep.give) then
+                nextStep = c
+            end
+        end
+    end
+
+    local curLbl = best and best.label or "Starter"
+    if not nextStep then
+        return {
+            cur = best,
+            next = nil,
+            etaText = "MAXED",
+            shortNext = "MAXED",
+            line = string.format("  %s: MAXED [%s]", statKey, curLbl),
+        }
+    end
+
+    local rem = math.max(0, nextStep.req - curVal)
+    local eta = rem == 0 and 0 or (rate > 0 and (rem / rate) or math.huge)
+    local needMQ = mqNo < nextStep.mqReq
+    local etaTxt
+    if rem == 0 and needMQ then
+        etaTxt = "MQ #" .. tostring(nextStep.mqReq)
+    elseif needMQ then
+        etaTxt = fmtTime(eta) .. " +MQ#" .. tostring(nextStep.mqReq)
+    else
+        etaTxt = fmtTime(eta)
+    end
+
+    local metaParts = {}
+    if not nextStep.hasReqInLbl and nextStep.req > 0 then
+        table.insert(metaParts, fmtNum(nextStep.req))
+    end
+    if bestGive > 0 and nextStep.give > bestGive then
+        local ratio = nextStep.give / bestGive
+        if ratio >= 10 or math.abs(ratio - math.floor(ratio + 0.5)) < 0.05 then
+            table.insert(metaParts, string.format("%.0fx", ratio))
+        elseif ratio < 2 then
+            table.insert(metaParts, string.format("%.2fx", ratio))
+        else
+            table.insert(metaParts, string.format("%.1fx", ratio))
+        end
+    end
+    local metaStr = #metaParts > 0 and (" (" .. table.concat(metaParts, ", ") .. ")") or ""
+    local shortNext = nextStep.label .. metaStr .. " (" .. etaTxt .. ")"
+
+    return {
+        cur = best,
+        next = nextStep,
+        etaText = etaTxt,
+        shortNext = shortNext,
+        line = string.format("  %s: %s -> %s%s [%s]", statKey, etaTxt, nextStep.label, metaStr, curLbl),
+    }
 end
 
 local function isInsidePart(pos, part)
@@ -3828,14 +4027,8 @@ task.spawn(function()
                         end
                     end
                     local statRate = desiredZone == "BT" and btRate or desiredZone == "FS" and fsRate or psRate
-                    local curVal = desiredZone == "BT" and bt or desiredZone == "FS" and fs or ps
-                    local nextTxt = "MAXED"
-                    if nextZ then
-                        local rem = math.max(0, nextZ.req - curVal)
-                        local eta = rem == 0 and 0 or (statRate > 0 and (rem / statRate) or math.huge)
-                        nextTxt = nextZ.req > 0 and string.format("%s (%s)", fmtNum(nextZ.req), fmtTime(eta)) or ("MQ #" .. tostring(nextZ.mqReq))
-                    end
-                    zoneStatus = string.format("Zone (%s): %s  |  Next: %s", desiredZone, bestZ.name, nextTxt)
+                    local zProg = GH.getZoneProgress(desiredZone, data, statRate)
+                    zoneStatus = string.format("Zone (%s): %s  |  Next: %s", desiredZone, bestZ.name, zProg and zProg.shortNext or "MAXED")
                 else
                     clearZonePlatform()
                     if char and hum and hum.Health > 0 then
@@ -3854,8 +4047,9 @@ task.spawn(function()
                             end)
                         end
                     end
-                    local nextTxt = nextZ and (nextZ.req > 0 and fmtNum(nextZ.req) or ("MQ #" .. tostring(nextZ.mqReq))) or "Unlocked"
-                    zoneStatus = string.format("Zone (%s): Starter Tool  |  Next: %s", desiredZone, nextTxt)
+                    local statRate = desiredZone == "BT" and btRate or desiredZone == "FS" and fsRate or psRate
+                    local zProg = GH.getZoneProgress(desiredZone, data, statRate)
+                    zoneStatus = string.format("Zone (%s): Starter Tool  |  Next: %s", desiredZone, zProg and zProg.shortNext or "Unlocked")
                 end
             elseif smartBTFarm then
                 zoneStatus = "Farm: " .. smartBTZones[smartBTZoneIdx].label .. " (" .. smartFarmState .. ")"
@@ -3874,16 +4068,22 @@ task.spawn(function()
             local fwQ = qd and qd.SpecialQuest and qd.SpecialQuest.FrostWraithQuest
             local chainTxt = GH.hasOwnedTool("BTWeight") and ("T" .. tostring(bestBTChain)) or "Locked"
             local dumbTxt = GH.hasOwnedTool("Fist Training2") and ("T" .. tostring(bestFistTier)) or "Locked"
+            local btProg = GH.getZoneProgress("BT", data, btRate)
+            local fsProg = GH.getZoneProgress("FS", data, fsRate)
+            local psProg = GH.getZoneProgress("PS", data, psRate)
 
             -- Update UI readouts
             TrainStatsBox.Text = string.format(
-                "MS: %s (+%s/s)   |   JF: %s (+%s/s)\nLeg Weight: Tier %d / %d  |  Next: %s\nBT Chain: %s  |  Dumbbell: %s  |  Meditate: %s\n%s",
+                "MS: %s (+%s/s)   |   JF: %s (+%s/s)\nLeg Weight: Tier %d / %d  |  Next: %s\nBT Chain: %s  |  Dumbbell: %s  |  Meditate: %s\nNext Zone ETA:\n%s\n%s\n%s\n%s",
                 fmtNum(ms), fmtNum(msRate),
                 fmtNum(jf), fmtNum(jfRate),
                 data.EquippedWeight or 0, targetTier,
                 nextWeightETA,
                 chainTxt, dumbTxt,
                 (autoMed or mqMed) and "ON" or "OFF",
+                btProg and btProg.line or "  BT: --",
+                fsProg and fsProg.line or "  FS: --",
+                psProg and psProg.line or "  PS: --",
                 mqSummaryLine
             )
             local sideLine = string.format("Extra Kills: %d  |  Grim: #%d%s",
