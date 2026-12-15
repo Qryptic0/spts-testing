@@ -199,6 +199,10 @@ local extState = {
         { label = "<= 4 Players",       maxPlr = 4 },
         { label = "Smallest Available", maxPlr = 999 },
     },
+    autoPopHopEnabled = false,
+    autoPopMax = 1,
+    autoPopLastTry = 0,
+    startedAt = tick(),
     failsafeEnabled = true,
     cpuSaverEnabled = false,
     remotePaused = false,
@@ -2113,6 +2117,71 @@ local function initSettingsTab()
             extState.hopMaxIdx = i
             HopMaxBtn.Text = opt.label
         end, 166)
+    end)
+
+    local function fmtAutoPopLabel(n)
+        return string.format("%d (Hop > %d)", n, n)
+    end
+
+    createToggle(srvGroup, "Auto-Hop on High Pop", "Auto-hops whenever server players exceed Max Server Players.", extState.autoPopHopEnabled, function(v)
+        extState.autoPopHopEnabled = v
+        if v then extState.autoPopLastTry = 0 end
+    end, "autoPopHopEnabled")
+
+    local popRow = srvGroup.makeRowBase("Max Server Players", "Triggers Auto-Hop when more than this many players are in server.", 176, 50)
+    local AutoPopBtn = createDropdownPill(popRow, UDim2.new(0, 156, 0, 30), UDim2.new(1, -170, 0.5, -15), fmtAutoPopLabel(extState.autoPopMax))
+    cfgApi.btns.AutoPopBtn = AutoPopBtn
+    local AutoPopInput = Instance.new("TextBox")
+    AutoPopInput.Size = UDim2.new(0, 156, 0, 30)
+    AutoPopInput.Position = UDim2.new(1, -170, 0.5, -15)
+    AutoPopInput.BackgroundColor3 = THEME.InputBg
+    AutoPopInput.Text = tostring(extState.autoPopMax)
+    AutoPopInput.PlaceholderText = "1 - 50"
+    AutoPopInput.TextColor3 = THEME.TextPrimary
+    AutoPopInput.Font = Enum.Font.BuilderSansMedium
+    AutoPopInput.TextSize = 12
+    AutoPopInput.Visible = false
+    AutoPopInput.ClearTextOnFocus = true
+    AutoPopInput.Parent = popRow
+    addCorner(AutoPopInput, 7)
+    addStroke(AutoPopInput, THEME.SliderBlue, 1, 0)
+
+    extState.fn.setAutoPopMax = function(n)
+        local num = tonumber(n)
+        if not num then return nil end
+        extState.autoPopMax = math.clamp(math.floor(num), 1, 50)
+        AutoPopBtn.Text = fmtAutoPopLabel(extState.autoPopMax)
+        return extState.autoPopMax
+    end
+
+    local autoPopMenu = {}
+    for _, cnt in ipairs({ 1, 2, 3, 4, 5, 8, 10, 15 }) do
+        table.insert(autoPopMenu, { label = fmtAutoPopLabel(cnt), val = cnt })
+    end
+    table.insert(autoPopMenu, { label = "Custom #...", custom = true })
+
+    AutoPopBtn.Activated:Connect(function()
+        openDropdown(AutoPopBtn, autoPopMenu, function(_, opt)
+            return not opt.custom and opt.val == extState.autoPopMax
+        end, function(_, opt)
+            if opt.custom then
+                AutoPopInput.Text = tostring(extState.autoPopMax)
+                AutoPopInput.Visible = true
+                AutoPopBtn.Visible = false
+                AutoPopInput:CaptureFocus()
+            else
+                extState.fn.setAutoPopMax(opt.val)
+            end
+        end, 166)
+    end)
+
+    AutoPopInput.FocusLost:Connect(function(enterPressed)
+        if enterPressed then
+            local cleaned = (AutoPopInput.Text or ""):gsub("[^%d]", "")
+            extState.fn.setAutoPopMax(cleaned)
+        end
+        AutoPopInput.Visible = false
+        AutoPopBtn.Visible = true
     end)
 
     local actRow = srvGroup.makeRowBase("Server Hop", "Scans for a matching low-pop server before switching.", 234, 50)
@@ -6448,7 +6517,7 @@ local function initExtendedModules()
         "autoHitNPC", "tpToNPC", "useExtraSkills", "smartCombatLOS", "smartRepositionLOS", "splitAttacks", "combatCycleEnabled",
         "revealInvis", "playerESP", "espChams", "fullbright", "eyeDarkMode", "noFogBlur",
         "lowRender", "clearTrees", "hideBuildings", "hideAttackVFX", "hideClutter", "unlockZoom", "ctrlClickTP", "noclip",
-        "safeEscapeEnabled", "proxGuardEnabled", "failsafeEnabled", "autoExecOnHop",
+        "safeEscapeEnabled", "proxGuardEnabled", "failsafeEnabled", "autoExecOnHop", "autoPopHopEnabled",
     }
 
     local function copySelectedKeys(setTbl)
@@ -6511,6 +6580,7 @@ local function initExtendedModules()
                 proxGuardEnabled = extState.proxGuardEnabled,
                 failsafeEnabled = extState.failsafeEnabled,
                 autoExecOnHop = extState.autoExecOnHop,
+                autoPopHopEnabled = extState.autoPopHopEnabled,
             },
             activeZoneStat = activeZoneStat,
             smartBTZoneIdx = smartBTZoneIdx,
@@ -6531,6 +6601,7 @@ local function initExtendedModules()
             proxFilterIdx = extState.proxFilterIdx,
             proxActionIdx = extState.proxActionIdx,
             hopMaxIdx = extState.hopMaxIdx,
+            autoPopMax = extState.autoPopMax,
             hopSourceIdx = extState.hopSourceIdx,
         }
     end
@@ -6652,6 +6723,9 @@ local function initExtendedModules()
         if type(data.hopMaxIdx) == "number" and extState.hopMaxOptions[data.hopMaxIdx] then
             extState.hopMaxIdx = data.hopMaxIdx
             if cfgApi.btns.HopMaxBtn then cfgApi.btns.HopMaxBtn.Text = extState.hopMaxOptions[extState.hopMaxIdx].label end
+        end
+        if type(data.autoPopMax) == "number" and extState.fn.setAutoPopMax then
+            extState.fn.setAutoPopMax(data.autoPopMax)
         end
         if type(data.hopSourceIdx) == "number" and extState.hopSourceOptions[data.hopSourceIdx] then
             extState.hopSourceIdx = data.hopSourceIdx
@@ -6811,6 +6885,7 @@ local function initExtendedModules()
         if not val then
             hopStartedAt = 0
             hopActiveId = nil
+            extState.pendingHopReason = nil
         end
     end
 
@@ -6942,8 +7017,9 @@ local function initExtendedModules()
                 setHopBusy(false)
                 return
             end
+            local targetDesc = pendingTargetMax and ("<= " .. tostring(maxPlr) .. " plr") or (opt and opt.label or tostring(maxPlr))
             setSrvStatus(string.format("No server matching '%s' found (scanned %d) — staying here.",
-                opt and opt.label or tostring(maxPlr), scanned), THEME.WarningBorder)
+                targetDesc, scanned), THEME.WarningBorder)
             setHopBusy(false)
             return
         end
@@ -6957,7 +7033,8 @@ local function initExtendedModules()
         failedServers[chosen.id] = true -- avoid re-picking same server if init fails
         queueScriptOnTeleport()
         if extState.fn.sendDiscordAlert and extState.discord.alertsEnabled then
-            task.spawn(extState.fn.sendDiscordAlert, "Server Hopping", string.format("Switching to `%s` (%d/%d players).", string.sub(chosen.id, 1, 8), chosen.playing, chosen.maxPlayers or 30), 0x3B82F6)
+            local prefix = extState.pendingHopReason and (extState.pendingHopReason .. " • ") or ""
+            task.spawn(extState.fn.sendDiscordAlert, "Server Hopping", string.format("%sSwitching to `%s` (%d/%d players).", prefix, string.sub(chosen.id, 1, 8), chosen.playing, chosen.maxPlayers or 30), 0x3B82F6)
         end
 
         local okTp, errTp = pcall(function()
@@ -6969,12 +7046,13 @@ local function initExtendedModules()
         end
     end
 
-    extState.fn.smartHop = function(overrideMax, forceSwitch)
+    extState.fn.smartHop = function(overrideMax, forceSwitch, hopReason)
         if hopBusy then return end
         setHopBusy(true)
         hopAttempts = 0
         pendingTargetMax = overrideMax
         forceServerSwitch = (forceSwitch == true)
+        extState.pendingHopReason = hopReason
         attemptHopStep()
     end
 
@@ -7249,6 +7327,21 @@ local function initExtendedModules()
                 end
             else
                 if guardHolding then resetGuardHold() end
+            end
+
+            -- Auto-Hop when server population exceeds user-configured threshold
+            if extState.autoPopHopEnabled and not extState.remotePaused and not hopBusy and not extState.hop10THolding then
+                local nowPop = tick()
+                if (nowPop - (extState.startedAt or 0)) >= 4.5 and (nowPop - (extState.autoPopLastTry or 0)) >= 20 then
+                    local curPlr = #Players:GetPlayers()
+                    local maxAllowed = math.clamp(math.floor(tonumber(extState.autoPopMax) or 1), 1, 50)
+                    if curPlr > maxAllowed then
+                        extState.autoPopLastTry = nowPop
+                        local reason = string.format("High Pop (%d > max %d)", curPlr, maxAllowed)
+                        setSrvStatus(reason .. " — scanning for low-pop server...", THEME.WarningBorder)
+                        task.spawn(extState.fn.smartHop, maxAllowed, false, reason)
+                    end
+                end
             end
 
             -- AFK Failsafe Watchdog (Void recovery, fling clamp, death/IntroGui stall, hung server-hop timeout)
@@ -8804,6 +8897,7 @@ local function initExtendedModules()
             if activeZoneStat then table.insert(modes, "Zone: " .. activeZoneStat) end
             if smartBTFarm then table.insert(modes, "BT+Mob (" .. (smartBTZones[smartBTZoneIdx] and smartBTZones[smartBTZoneIdx].label or "?") .. ")") end
             if extState.hopOn10TLowHP then table.insert(modes, "10T Hop (" .. tostring(smartEscapePct) .. "%)") end
+            if extState.autoPopHopEnabled then table.insert(modes, "AutoHop (>" .. tostring(extState.autoPopMax or 1) .. ")") end
             if autoMainQuest then table.insert(modes, "MainQuest") end
             if autoHitNPC then table.insert(modes, "AutoHit") end
             if extState.combatCycleEnabled then table.insert(modes, "Cycle") end
@@ -9015,6 +9109,7 @@ local function initExtendedModules()
                         name = "Safety, Servers & Recon",
                         value = "`!escape [on|off]` | `!escapepct <1..95>` Low-HP escape %\n"
                             .. "`!10thop [on|off]` | `!prox [on|off]` | `!failsafe [on|off]`\n"
+                            .. "`!autohop [on|off|1..50]` Auto-hop when players exceed limit\n"
                             .. "`!players` / `!server` Nearby players, safezones & [INVIS]\n"
                             .. "`!hop [1|2|4|any]` Smart Hop low-pop server | `!rejoin` Rejoin",
                         inline = false,
@@ -9338,6 +9433,22 @@ local function initExtendedModules()
                 end
                 return "Rejoining Server", "Triggered", 0x3B82F6
 
+            elseif cmd == "!autohop" or cmd == "!pophop" or cmd == "!maxplayers" then
+                local numArg = tonumber(a1) or tonumber(a2)
+                local validBool = (not a1) or a1 == "on" or a1 == "off" or a1 == "true" or a1 == "false" or a1 == "enable" or a1 == "disable"
+                if not numArg and not validBool then
+                    return replyRemote("Auto-Hop Usage", "Use `!autohop <on|off|1..50>` (e.g. `!autohop 2` hops whenever server has >2 players).", 0xF59E0B, replyMsgId)
+                end
+                local clamped = extState.autoPopMax or 1
+                if numArg then
+                    clamped = (extState.fn.setAutoPopMax and extState.fn.setAutoPopMax(numArg)) or math.clamp(math.floor(numArg), 1, 50)
+                end
+                local on = numArg and (a1 ~= "off" and a2 ~= "off") or parseToggleArg(a1, extState.autoPopHopEnabled)
+                setToggleRemote("autoPopHopEnabled", on)
+                if on then extState.autoPopLastTry = 0 end
+                reactDiscordAck(replyMsgId)
+                return replyRemote("Auto-Hop High Pop", string.format("State -> **%s** | Hop when **> %d** player(s) (Now: %d)", on and "ON" or "OFF", clamped, #Players:GetPlayers()), on and 0x22C55E or 0xF59E0B, replyMsgId)
+
             elseif cmd == "!save" then
                 local nm = rawArgs[2] or extState.activeProfile
                 if extState.fn.saveProfile then extState.fn.saveProfile(nm) end
@@ -9495,6 +9606,7 @@ teardownAll = function()
     extState.safeEscapeEnabled = false
     extState.hopOn10TLowHP = false
     extState.hop10THolding = false
+    extState.autoPopHopEnabled = false
     extState.proxGuardEnabled = false
     extState.combatCycleEnabled = false
     extState.clearTrees = false
