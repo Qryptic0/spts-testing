@@ -3086,7 +3086,11 @@ end
 extState.fn.setZone = setZoneExplicit
 
 local function toggleZone(key)
-    setZoneExplicit((activeZoneStat == key) and nil or key)
+    if activeZoneStat == key then
+        setZoneExplicit(nil)
+    else
+        setZoneExplicit(key)
+    end
 end
 
 ZoneBTBtn.Activated:Connect(function() toggleZone("BT") end)
