@@ -1228,20 +1228,23 @@ local equipBestWeight, applyMeditation, stopActiveZoneTools, stopSoulAttackNPC, 
 local setRevealInvis, setPlayerESP, setEspChams, refreshESP, refreshAllWatchedInvis, setFullbright, setNoFogBlur, setUnlockZoom, setCtrlClickTP, setNoclip, setSpectate, resolveMapLocCFrame, cleanupUtility
 
 -- === SIDEBAR NAVIGATION & 9 TABS ===
-local catFarm   = addNavCategory("Combat & Farm", 1)
-local pageTraining  = createTab("Training", 2, catFarm)
-local pageZones     = createTab("Zones & Farm", 3, catFarm)
-local pageCombat    = createTab("Combat", 4, catFarm)
+local pageTraining, pageZones, pageCombat, pageWaypoints, pageEscape, pageUtility, pageStats, pagePerf, pageSettings
+do
+    local cat = addNavCategory("Combat & Farm", 1)
+    pageTraining  = createTab("Training", 2, cat)
+    pageZones     = createTab("Zones & Farm", 3, cat)
+    pageCombat    = createTab("Combat", 4, cat)
 
-local catWorld  = addNavCategory("World & Safety", 5)
-local pageWaypoints = createTab("Waypoints", 6, catWorld)
-local pageEscape    = createTab("Safe Escape", 7, catWorld)
-local pageUtility   = createTab("Utility", 8, catWorld)
+    cat = addNavCategory("World & Safety", 5)
+    pageWaypoints = createTab("Waypoints", 6, cat)
+    pageEscape    = createTab("Safe Escape", 7, cat)
+    pageUtility   = createTab("Utility", 8, cat)
 
-local catSystem = addNavCategory("Stats & Hub", 9)
-local pageStats     = createTab("Stats & ETA", 10, catSystem)
-local pagePerf      = createTab("Performance", 11, catSystem)
-local pageSettings  = createTab("Settings", 12, catSystem)
+    cat = addNavCategory("Stats & Hub", 9)
+    pageStats     = createTab("Stats & ETA", 10, cat)
+    pagePerf      = createTab("Performance", 11, cat)
+    pageSettings  = createTab("Settings", 12, cat)
+end
 
 selectTab(tabs[1])
 
@@ -3666,7 +3669,7 @@ function GH.canOneShotAllAttacks(data, areaKey, nearMelee, inSoulRange)
     return GH.getSplitPlan(data, areaKey, nearMelee, inSoulRange).allOneShot
 end
 
-do
+local function initLOSModule()
 local NON_BLOCKING_MAP_CONTAINERS = {
     Training_Collisions = true,
     Safezones = true,
@@ -4166,6 +4169,7 @@ function GH.findClearAttackVantage(targetRoot, extraCands)
     return CFrame.new(skyFallback, tPos), tPos
 end
 end
+initLOSModule()
 
 local mqHealingWait = false
 local lastSoulTarget = nil
