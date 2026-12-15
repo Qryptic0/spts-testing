@@ -215,7 +215,7 @@ local extState = {
         reportEnabled = false,
         remoteEnabled = false,
         alertsEnabled = true,
-        liveEdit = true,
+        liveEdit = false,
         intervalIdx = 2,
         liveMsgId = nil,
     },
@@ -2300,9 +2300,9 @@ local function initSettingsTab()
         end, 134)
     end)
 
-    createToggle(discGroup, "Edit Single Live Card", "Updates one pinned embed instead of spamming messages.", extState.discord.liveEdit, function(v)
+    createToggle(discGroup, "Edit Single Live Card", "OFF = posts new report each interval. ON = edits one older card in place.", extState.discord.liveEdit, function(v)
         extState.discord.liveEdit = v
-        if not v then extState.discord.liveMsgId = nil end
+        if not v then extState.discord.liveMsgId = nil; extState.discord.liveViaBot = false end
         if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
     end, "discLiveEdit")
 
@@ -8712,6 +8712,7 @@ local function initExtendedModules()
             lastReportTs = 0,
             lastCmdMsgId = nil,
             fastPollUntil = 0,
+            firstReportDone = false,
         }
 
         local function setDiscStatus(msg, col)
@@ -8826,7 +8827,7 @@ local function initExtendedModules()
                 if useLiveEdit and d.liveMsgId and d.liveViaBot then
                     local okP, codeP = discordHttp("PATCH", baseUrl .. "/" .. tostring(d.liveMsgId), authHdr, payload)
                     if okP then
-                        setDiscStatus("Discord: Bot live card updated (200 OK)", THEME.SuccessText)
+                        setDiscStatus("Discord: Edited single card in place (200 OK)", THEME.SuccessText)
                         return true, codeP
                     elseif codeP == 404 then
                         d.liveMsgId = nil
@@ -8843,7 +8844,7 @@ local function initExtendedModules()
                     d.liveMsgId = dec.id
                     d.liveViaBot = true
                 end
-                setDiscStatus(ok and "Discord: Bot posted OK" or ("Discord: Bot HTTP " .. tostring(code)), ok and THEME.SuccessText or THEME.DangerText)
+                setDiscStatus(ok and "Discord: Bot report posted (" .. tostring(code) .. ")" or ("Discord: Bot HTTP " .. tostring(code)), ok and THEME.SuccessText or THEME.DangerText)
                 return ok, code
             end
 
@@ -8853,7 +8854,7 @@ local function initExtendedModules()
                 if useLiveEdit and d.liveMsgId and not d.liveViaBot then
                     local okP, codeP = discordHttp("PATCH", wh .. "/messages/" .. tostring(d.liveMsgId), nil, payload)
                     if okP then
-                        setDiscStatus("Discord: Live card updated (200 OK)", THEME.SuccessText)
+                        setDiscStatus("Discord: Edited single card in place (200 OK)", THEME.SuccessText)
                         return true, codeP
                     elseif codeP == 404 then
                         d.liveMsgId = nil
@@ -8869,7 +8870,7 @@ local function initExtendedModules()
                         d.liveMsgId = dec.id
                         d.liveViaBot = false
                     end
-                    setDiscStatus("Discord: Sent OK (" .. tostring(code) .. ")", THEME.SuccessText)
+                    setDiscStatus("Discord: New report posted (" .. tostring(code) .. ")", THEME.SuccessText)
                     return true, code
                 end
                 setDiscStatus("Discord: Webhook HTTP " .. tostring(code), THEME.DangerText)
@@ -8919,11 +8920,11 @@ local function initExtendedModules()
                 tostring(lt.goalLine or "--")
             )
             local farmTxt = string.format(
-                "**Active:** %s\n**%s**\n**Next BT:** %s\n**Server:** `%s` (%d plr) | **Up:** %s",
+                "**Active:** %s\n**%s**\n**Next BT:** %s\n**Server:** `%s` (%d plr) | **Up:** %s | **At:** <t:%d:T>",
                 table.concat(modes, " • "),
                 tostring(lt.mqStatus or "MQ: --"),
                 tostring(lt.btNext or "--"),
-                string.sub(game.JobId or "?", 1, 8), #Players:GetPlayers(), fmtTime(upSec)
+                string.sub(game.JobId or "?", 1, 8), #Players:GetPlayers(), fmtTime(upSec), os.time()
             )
             return {
                 username = "SPTS Hub",
@@ -8931,6 +8932,7 @@ local function initExtendedModules()
                     title = title or "SPTS Hub • Live Status",
                     description = noteLine,
                     color = colorInt or 0x3B82F6,
+                    timestamp = DateTime.now():ToIsoDate(),
                     fields = {
                         { name = "Training Stats", value = statsTxt, inline = true },
                         { name = "Economy & Goal", value = econTxt, inline = true },
@@ -8942,6 +8944,8 @@ local function initExtendedModules()
         end
 
         extState.fn.sendDiscordStatus = function(title)
+            botRT.firstReportDone = true
+            botRT.lastReportTs = tick()
             return sendDiscordPayload(buildStatsPayload(title or "SPTS Hub • Live AFK Report", 0x3B82F6), extState.discord.liveEdit)
         end
 
@@ -8960,6 +8964,7 @@ local function initExtendedModules()
                     title = title,
                     description = desc,
                     color = colorInt or 0xF59E0B,
+                    timestamp = DateTime.now():ToIsoDate(),
                     footer = { text = footerStat },
                 }},
             }, false)
@@ -9018,6 +9023,7 @@ local function initExtendedModules()
                 title = title,
                 description = msg,
                 color = col or 0x22C55E,
+                timestamp = DateTime.now():ToIsoDate(),
                 footer = { text = string.format("%s | %s", LocalPlayer.Name, string.sub(game.JobId or "?", 1, 8)) },
             }
             if fieldsTbl then embed.fields = fieldsTbl end
@@ -9118,7 +9124,7 @@ local function initExtendedModules()
                         key = "hub",
                         name = "Hub, Performance & Config",
                         value = "`!status` / `!stats` Full live stats embed\n"
-                            .. "`!report <on|off|1m|5m|15m|30m|now>` Periodic Discord report\n"
+                            .. "`!report <on|off|1m..30m|now|new|single>` Periodic reports\n"
                             .. "`!invis [on|off]` | `!perf [on|off]` | `!3d <on|off>` (CPU saver)\n"
                             .. "`!pause` Safe-spot pause | `!resume` Resume loops\n"
                             .. "`!save [name]` | `!load [name]` | `!profiles` Saved configs",
@@ -9378,10 +9384,24 @@ local function initExtendedModules()
                 local d = extState.discord
                 local ivMap = { ["1m"] = 1, ["1"] = 1, ["5m"] = 2, ["5"] = 2, ["15m"] = 3, ["15"] = 3, ["30m"] = 4, ["30"] = 4 }
                 if a1 == "now" then
-                    botRT.lastReportTs = tick()
                     extState.fn.sendDiscordStatus("SPTS Hub • Requested Report")
                     reactDiscordAck(replyMsgId)
                     return replyRemote("Report Sent", "Live stats report posted/updated.", 0x22C55E, replyMsgId)
+                elseif a1 == "new" or a1 == "post" then
+                    d.liveEdit = false
+                    d.liveMsgId = nil
+                    d.liveViaBot = false
+                    if cfgApi.toggles.discLiveEdit then cfgApi.toggles.discLiveEdit.set(false) end
+                    saveDiscordConfig()
+                    extState.fn.sendDiscordStatus("SPTS Hub • Live Report (New Mode)")
+                    reactDiscordAck(replyMsgId)
+                    return replyRemote("Report Mode Updated", "Switched to **New Messages** (`Edit Single Live Card -> OFF`) and posted fresh report.", 0x22C55E, replyMsgId)
+                elseif a1 == "single" or a1 == "edit" then
+                    d.liveEdit = true
+                    if cfgApi.toggles.discLiveEdit then cfgApi.toggles.discLiveEdit.set(true) end
+                    saveDiscordConfig()
+                    reactDiscordAck(replyMsgId)
+                    return replyRemote("Report Mode Updated", "Switched to **Edit Single Live Card -> ON**.", 0x22C55E, replyMsgId)
                 elseif a1 and ivMap[a1] then
                     d.intervalIdx = ivMap[a1]
                     if cfgApi.btns.DiscIntBtn then cfgApi.btns.DiscIntBtn.Text = extState.discordIntervals[d.intervalIdx].label end
@@ -9393,9 +9413,12 @@ local function initExtendedModules()
                 d.reportEnabled = on
                 if cfgApi.toggles.discReportEnabled then cfgApi.toggles.discReportEnabled.set(on) end
                 saveDiscordConfig()
-                if on then botRT.lastReportTs = tick() end
+                if on then
+                    botRT.firstReportDone = true
+                    botRT.lastReportTs = tick()
+                end
                 reactDiscordAck(replyMsgId)
-                return replyRemote("Stat Reports", string.format("Auto Reports -> **%s** (%s)", on and "ON" or "OFF", extState.discordIntervals[d.intervalIdx].label), on and 0x22C55E or 0xF59E0B, replyMsgId)
+                return replyRemote("Stat Reports", string.format("Auto Reports -> **%s** (%s | %s)", on and "ON" or "OFF", extState.discordIntervals[d.intervalIdx].label, d.liveEdit and "Single Card" or "New Messages"), on and 0x22C55E or 0xF59E0B, replyMsgId)
 
             elseif cmd == "!pause" then
                 extState.remotePaused = true
@@ -9499,9 +9522,16 @@ local function initExtendedModules()
                 end
                 if d.reportEnabled then
                     local ivOpt = extState.discordIntervals[d.intervalIdx] or extState.discordIntervals[2]
-                    if (now - botRT.lastReportTs) >= (ivOpt.sec or 300) then
-                        botRT.lastReportTs = now
-                        extState.fn.sendDiscordStatus("SPTS Hub • Periodic AFK Report")
+                    local ivSec = ivOpt.sec or 300
+                    -- Wait 4.0s on startup so Session Active & live stat rates populate before the initial report
+                    local readyFirst = (not botRT.firstReportDone) and ((now - botRT.sessionStartTs) >= 4.0)
+                    local readyInterval = botRT.firstReportDone and ((now - botRT.lastReportTs) >= ivSec)
+                    if readyFirst or readyInterval then
+                        local okR = extState.fn.sendDiscordStatus("SPTS Hub • Periodic AFK Report")
+                        if not okR then
+                            -- Retry shortly after transient 429/network error instead of skipping a full interval
+                            botRT.lastReportTs = tick() - math.max(0, ivSec - 12)
+                        end
                     end
                 end
                 local pollEvery = (now < botRT.fastPollUntil) and 2.5 or 5.0
