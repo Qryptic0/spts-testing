@@ -3568,9 +3568,13 @@ end))
 
 -- === CHARACTER / ANTI-IDLE HOOKS ===
 local function hookCharacter(char)
+    if GH.charDiedConn then
+        pcall(function() GH.charDiedConn:Disconnect() end)
+        GH.charDiedConn = nil
+    end
     local hum = char:WaitForChild("Humanoid", 5)
     if hum then
-        track(hum.Died:Connect(function()
+        GH.charDiedConn = track(hum.Died:Connect(function()
             local root = char:FindFirstChild("HumanoidRootPart")
             if root then
                 lastDeathCFrame = root.CFrame
@@ -3593,7 +3597,11 @@ end
 
 track(LocalPlayer.CharacterAdded:Connect(function(char)
     if not ScreenGui.Parent then return end
-    guardHolding = false
+    if extState.fn.onGuardRespawn then
+        extState.fn.onGuardRespawn()
+    else
+        guardHolding = false
+    end
     GH.lastDeathTs = nil
     GH.introSeenSince = nil
     GH.lastLegW = nil
@@ -3772,9 +3780,14 @@ function GH.collectMonsters(maxRange, preferType)
         end
         local hum, root = refs.hum, refs.root
         if hum and hum.Health > 0 and root then
-            local d = (root.Position - myRoot.Position).Magnitude
+            local rPos = root.Position
+            local d = (rPos - myRoot.Position).Magnitude
             if d <= maxR then
-                local areaKey = GH.getMonsterAreaKey(root.Position)
+                if not refs.areaPos or (rPos - refs.areaPos).Magnitude > 45 then
+                    refs.areaKey = GH.getMonsterAreaKey(rPos)
+                    refs.areaPos = rPos
+                end
+                local areaKey = refs.areaKey
                 local match = (preferType == nil)
                     or (type(preferType) == "table" and areaKey and preferType[areaKey] == true)
                     or (type(preferType) == "string" and areaKey == preferType)
@@ -4024,15 +4037,18 @@ task.spawn(function()
     GH.ensureLOSGrid()
 end)
 
+local losSeenCells, losCheckedParts = {}, setmetatable({}, { __mode = "k" })
+local losQueryStamp = 0
+
 local function queryLOSGridSegment(fromPos, toPos, pad, map, targetModel)
     local grid = GH.ensureLOSGrid()
-    if not grid then return nil end
+    if not grid or next(grid) == nil then return nil end
     local delta = toPos - fromPos
     local dist = delta.Magnitude
     if dist < 1.2 then return nil end
+    losQueryStamp += 1
+    local stamp = losQueryStamp
     local steps = math.max(1, math.ceil(dist / (LOS_GRID_CELL * 0.45)))
-    local seenCells = {}
-    local checkedParts = {}
     for s = 0, steps do
         local pt = fromPos + delta * (s / steps)
         local gx0 = math.floor((pt.X - pad - 1) / LOS_GRID_CELL)
@@ -4044,14 +4060,14 @@ local function queryLOSGridSegment(fromPos, toPos, pad, map, targetModel)
             if col then
                 for gz = gz0, gz1 do
                     local ck = gx * 65536 + gz
-                    if not seenCells[ck] then
-                        seenCells[ck] = true
+                    if losSeenCells[ck] ~= stamp then
+                        losSeenCells[ck] = stamp
                         local bucket = col[gz]
                         if bucket then
                             for i = 1, #bucket do
                                 local p = bucket[i]
-                                if not checkedParts[p] then
-                                    checkedParts[p] = true
+                                if losCheckedParts[p] ~= stamp then
+                                    losCheckedParts[p] = stamp
                                     if p.Parent and not (targetModel and p:IsDescendantOf(targetModel))
                                         and not isNonBlockingMapPart(p, map)
                                         and rayIntersectsPartOBB(fromPos, delta, p, pad) then
@@ -4324,10 +4340,10 @@ function GH.findClearAttackVantage(targetRoot, extraCands)
     local function countClearCands(cand)
         if not extraCands or #extraCands <= 1 then return 1 end
         local score = 0
-        for i = 1, math.min(5, #extraCands) do
+        for i = 1, math.min(4, #extraCands) do
             local ec = extraCands[i]
-            if ec.root and ec.root.Parent and (GH.hasClearLOS(cand, ec.root.Position, ec.model, false)
-                or GH.hasClearLOS(cand, ec.root.Position + Vector3.new(0, 2.2, 0), ec.model, false)) then
+            if ec.root and ec.root.Parent and (GH.hasClearLOS(cand, ec.root.Position, ec.model, true)
+                or GH.hasClearLOS(cand, ec.root.Position + Vector3.new(0, 2.2, 0), ec.model, true)) then
                 score += 1
             end
         end
@@ -4418,7 +4434,48 @@ function GH.canUseSkill(skillName, customCd)
 end
 
 task.spawn(function()
-    local hand = "Right"
+    local skillCtx = { hand = "Right", face = nil, splitPlan = nil, isSplit = false }
+    local COMBAT_SKILL_DEFS = {
+        { name = "BulletPunch", isFast = true,  distKey = "range", los = true,  splitOrder = 1, dpsOrder = 7, reqMq = 11, reqFs = 100000, extra = false,
+          fire = function(ctx, tgt, aimPos)
+              local tp = aimPos or tgt.root.Position
+              ctx.face(tp)
+              ctx.hand = (ctx.hand == "Right") and "Left" or "Right"
+              RemoteEvent:FireServer({ "Skill_BulletPunch", ctx.hand, tp })
+          end },
+        { name = "SpherePunch", isFast = false, distKey = "range", los = true,  splitOrder = 2, dpsOrder = 6, reqMq = 5,  reqFs = 1000,   extra = false,
+          fire = function(ctx, tgt, aimPos)
+              local tp = aimPos or tgt.root.Position
+              ctx.face(tp)
+              RemoteEvent:FireServer({ "Skill_SpherePunch", tp })
+          end },
+        { name = "SwordRain",   isFast = false, fixedDist = 200,   los = false, splitOrder = 3, dpsOrder = 5, reqMq = 26, reqFs = 0,      extra = true,
+          fire = function(_, tgt) RemoteEvent:FireServer({ "Skill_SwordRain", tgt.root }) end },
+        { name = "DragonBreath", isFast = false, distKey = "range", los = true, splitOrder = 4, dpsOrder = 4, reqMq = 40, reqFs = 0,      extra = true,
+          fire = function(_, tgt) RemoteEvent:FireServer({ "Skill_DragonBreath", tgt.root }) end },
+        { name = "SlamHammer",  isFast = false, fixedDist = 28,    los = false, splitOrder = 5, dpsOrder = 1, reqMq = 25, reqFs = 0,      extra = true,
+          fire = function(_, tgt) RemoteEvent:FireServer({ "Skill_SlamHammer", tgt.root }) end },
+        { name = "PoisonBubble", isFast = false, fixedDist = 28,   los = false, splitOrder = 6, dpsOrder = 2, reqMq = 40, reqFs = 0,      extra = true,
+          fire = function(_, tgt) RemoteEvent:FireServer({ "Skill_PoisonBubble", tgt.root }) end },
+        { name = "QuickSlash",  isFast = false, fixedDist = 28,    los = false, splitOrder = 7, dpsOrder = 3, reqMq = 40, reqFs = 0,      extra = true,
+          fire = function(_, tgt) RemoteEvent:FireServer({ "Skill_QuickSlash", tgt.root }) end },
+        { name = "Punch",       isFast = true,  fixedDist = 17,    los = false, splitOrder = 8, dpsOrder = 8, reqMq = 0,  reqFs = 0,      extra = false,
+          fire = function(ctx)
+              ctx.hand = (ctx.hand == "Right") and "Left" or "Right"
+              RemoteEvent:FireServer({ "Skill_Punch", ctx.hand })
+          end },
+    }
+    local skillOrderBuf = table.clone(COMBAT_SKILL_DEFS)
+    local function sortSkillsFn(a, b)
+        if skillCtx.isSplit then
+            local sp = skillCtx.splitPlan
+            local aOne = sp.skills[a.name] == true
+            local bOne = sp.skills[b.name] == true
+            if aOne ~= bOne then return aOne end
+            return a.splitOrder < b.splitOrder
+        end
+        return a.dpsOrder < b.dpsOrder
+    end
     local function setCombatStatus(txt, col)
         local lbl = cfgApi.btns.CombatStatusLbl
         if lbl then
@@ -4632,7 +4689,7 @@ task.spawn(function()
                     GH.markSkillUsed(skillName, cd)
                     GH.lastFistFire = now
                     firedFist = true
-                    fireFn(tgt, aimPos)
+                    fireFn(skillCtx, tgt, aimPos)
                     usedThisTick[tgt.model] = true
                     if skillOneShot then
                         GH.splitReservations[tgt.model] = now + 0.65
@@ -4640,94 +4697,21 @@ task.spawn(function()
                     return true
                 end
 
-                -- Evaluate skill priority uniformly: in Split mode, 1-shot skills execute before non-1-shot finishers
-                local orderedSkills = {
-                    {
-                        name = "BulletPunch", cd = cdFast, dist = range, los = true,
-                        splitOrder = 1, dpsOrder = 7,
-                        enabled = (mqNo >= 11 and fs >= 100000),
-                        fire = function(tgt, aimPos)
-                            local targetPos = aimPos or tgt.root.Position
-                            faceHorizontal(targetPos)
-                            hand = (hand == "Right") and "Left" or "Right"
-                            RemoteEvent:FireServer({ "Skill_BulletPunch", hand, targetPos })
-                        end,
-                    },
-                    {
-                        name = "SpherePunch", cd = cdSlow, dist = range, los = true,
-                        splitOrder = 2, dpsOrder = 6,
-                        enabled = (mqNo >= 5 and fs >= 1000),
-                        fire = function(tgt, aimPos)
-                            local targetPos = aimPos or tgt.root.Position
-                            faceHorizontal(targetPos)
-                            RemoteEvent:FireServer({ "Skill_SpherePunch", targetPos })
-                        end,
-                    },
-                    {
-                        name = "SwordRain", cd = cdSlow, dist = 200, los = false,
-                        splitOrder = 3, dpsOrder = 5,
-                        enabled = (useExtraSkills and mqNo >= 26),
-                        fire = function(tgt)
-                            RemoteEvent:FireServer({ "Skill_SwordRain", tgt.root })
-                        end,
-                    },
-                    {
-                        name = "DragonBreath", cd = cdSlow, dist = range, los = true,
-                        splitOrder = 4, dpsOrder = 4,
-                        enabled = (useExtraSkills and mqNo >= 40),
-                        fire = function(tgt)
-                            RemoteEvent:FireServer({ "Skill_DragonBreath", tgt.root })
-                        end,
-                    },
-                    {
-                        name = "SlamHammer", cd = cdSlow, dist = 28, los = false,
-                        splitOrder = 5, dpsOrder = 1,
-                        enabled = (useExtraSkills and mqNo >= 25),
-                        fire = function(tgt)
-                            RemoteEvent:FireServer({ "Skill_SlamHammer", tgt.root })
-                        end,
-                    },
-                    {
-                        name = "PoisonBubble", cd = cdSlow, dist = 28, los = false,
-                        splitOrder = 6, dpsOrder = 2,
-                        enabled = (useExtraSkills and mqNo >= 40),
-                        fire = function(tgt)
-                            RemoteEvent:FireServer({ "Skill_PoisonBubble", tgt.root })
-                        end,
-                    },
-                    {
-                        name = "QuickSlash", cd = cdSlow, dist = 28, los = false,
-                        splitOrder = 7, dpsOrder = 3,
-                        enabled = (useExtraSkills and mqNo >= 40),
-                        fire = function(tgt)
-                            RemoteEvent:FireServer({ "Skill_QuickSlash", tgt.root })
-                        end,
-                    },
-                    {
-                        name = "Punch", cd = cdFast, dist = 17, los = false,
-                        splitOrder = 8, dpsOrder = 8,
-                        enabled = true,
-                        fire = function()
-                            hand = (hand == "Right") and "Left" or "Right"
-                            RemoteEvent:FireServer({ "Skill_Punch", hand })
-                        end,
-                    },
-                }
-
-                table.sort(orderedSkills, function(a, b)
-                    if isSplit then
-                        local aOne = splitPlan.skills[a.name] == true
-                        local bOne = splitPlan.skills[b.name] == true
-                        if aOne ~= bOne then return aOne end
-                        return a.splitOrder < b.splitOrder
-                    end
-                    return a.dpsOrder < b.dpsOrder
-                end)
+                -- Evaluate hoisted skill definitions without per-tick table/closure allocations
+                skillCtx.face = faceHorizontal
+                skillCtx.isSplit = isSplit
+                skillCtx.splitPlan = splitPlan
+                table.sort(skillOrderBuf, sortSkillsFn)
 
                 local function runSkillPass()
-                    for _, s in ipairs(orderedSkills) do
-                        if s.enabled and tryFireSkill(s.name, s.cd, s.dist, s.los, s.fire) then
-                            return true
+                    for _, s in ipairs(skillOrderBuf) do
+                        local isOn = (not s.extra or useExtraSkills) and mqNo >= s.reqMq and fs >= s.reqFs
+                        if isOn then
+                            local sCd = s.isFast and cdFast or cdSlow
+                            local sDist = s.fixedDist or range
+                            if tryFireSkill(s.name, sCd, sDist, s.los, s.fire) then
+                                return true
+                            end
                         end
                     end
                     return false
@@ -4880,9 +4864,9 @@ task.spawn(function()
                     task.spawn(extState.fn.sendDiscordAlert, "10T Low-HP Escape", string.format("HP dropped to %.0f%% in 10T Lava2 -> Escaped & hopping server.", hpPct * 100), 0xF59E0B)
                 end
                 task.wait(0.08)
-                if (tick() - (extState.last10THopTry or 0)) >= 8 and extState.fn.smartHop then
+                if not extState.hopBusy and (tick() - (extState.last10THopTry or 0)) >= 8 and extState.fn.smartHop then
                     extState.last10THopTry = tick()
-                    task.spawn(extState.fn.smartHop, nil, true)
+                    task.spawn(extState.fn.smartHop, nil, true, "10T Low-HP Escape")
                 end
                 task.wait(0.25)
                 continue
@@ -5386,8 +5370,8 @@ task.spawn(function()
                     or (GH.sessStart and math.max(0, tok - GH.sessStart.tok) or 0),
                 shards = curShards,
                 shdRateHr = (GH.shardTrack and GH.shardTrack.activeSec >= 3 and GH.shardTrack.perHr > 0) and GH.shardTrack.perHr or (shdRate * 3600),
-                shdSess = (GH.shardTrack and GH.shardTrack.total and GH.shardTrack.total > 0)
-                    and GH.shardTrack.total
+                shdSess = (shardCumGain and shardCumGain > 0)
+                    and shardCumGain
                     or (GH.sessStart and math.max(0, curShards - GH.sessStart.shards) or 0),
                 hpCur = hum and hum.Health or 0,
                 hpMax = hum and hum.MaxHealth or 0,
@@ -5599,6 +5583,8 @@ local function syncInvisPart(plr, char, inst)
                 disabledConns = {},
             }
             invisParts[inst] = existing
+            local w = invisCharWatch[char]
+            if w and w.parts then w.parts[inst] = true end
         else
             if inst.Transparency >= 0.98 then
                 existing.origTrans = inst.Transparency
@@ -5630,15 +5616,21 @@ local function unwatchCharInvis(char, keepVisibleIfUninvis)
             pcall(function() c:Disconnect() end)
         end
         invisCharWatch[char] = nil
-    end
-    local toRestore = {}
-    for inst, info in pairs(invisParts) do
-        if info.char == char then
-            table.insert(toRestore, inst)
+        if w.parts then
+            for inst in pairs(w.parts) do
+                restorePartVisibility(inst, keepVisibleIfUninvis == true)
+            end
         end
-    end
-    for _, inst in ipairs(toRestore) do
-        restorePartVisibility(inst, keepVisibleIfUninvis == true)
+    else
+        local toRestore = {}
+        for inst, info in pairs(invisParts) do
+            if info.char == char then
+                table.insert(toRestore, inst)
+            end
+        end
+        for _, inst in ipairs(toRestore) do
+            restorePartVisibility(inst, keepVisibleIfUninvis == true)
+        end
     end
     invisCharFlags[char] = nil
     if not keepVisibleIfUninvis then
@@ -5666,7 +5658,7 @@ local function watchCharInvis(plr, char)
     if not isCharCurrentlyInvis(plr, char) then return end
 
     local conns = {}
-    invisCharWatch[char] = { plr = plr, conns = conns }
+    invisCharWatch[char] = { plr = plr, conns = conns, parts = {} }
     invisCharFlags[char] = true
 
     local watchedInsts = {}
@@ -5823,13 +5815,17 @@ local function ensureESPEntry(plr, char)
     return entry
 end
 
-local function getESPColor(plr, isInvis)
-    if isInvis then
-        return Color3.fromRGB(192, 132, 252)
+local function getESPColor(entry, isInvis)
+    local stObj = entry.statusObj
+    if not (stObj and stObj.Parent) then
+        local ls = entry.player:FindFirstChild("leaderstats")
+        stObj = ls and ls:FindFirstChild("Status") or nil
+        entry.statusObj = stObj
     end
-    local ls = plr:FindFirstChild("leaderstats")
-    local stObj = ls and ls:FindFirstChild("Status")
     local st = stObj and tostring(stObj.Value) or "Innocent"
+    if isInvis then
+        return Color3.fromRGB(192, 132, 252), st
+    end
     if st == "Lawbreaker" or st == "Criminal" or st == "Villain" or st == "Supervillain" then
         return Color3.fromRGB(242, 92, 98), st
     elseif st == "Protector" or st == "Hero" or st == "Guardian" or st == "Superhero" then
@@ -5900,7 +5896,7 @@ refreshESP = function()
     for idx, item in ipairs(visible) do
         local e = item.entry
         local isInvis = isQuickInvis(e.player, e.char)
-        local col, stName = getESPColor(e.player, isInvis)
+        local col, stName = getESPColor(e, isInvis)
 
         if playerESP then
             if e.head == e.root then
@@ -5909,11 +5905,6 @@ refreshESP = function()
                     e.head = hd
                     e.bb.Adornee = hd
                 end
-            end
-            if isInvis and not stName then
-                local ls = e.player:FindFirstChild("leaderstats")
-                local stObj = ls and ls:FindFirstChild("Status")
-                stName = stObj and tostring(stObj.Value) or "Innocent"
             end
             local inSafe = e.char:FindFirstChild("SafeZoneShield") ~= nil
 
@@ -6249,7 +6240,7 @@ local noclipRemConn = nil
 local noclipCharConn = nil
 local noclipTrackedChar = nil
 local noclipParts = {}
-local noclipOrigCollide = {}
+local noclipOrigCollide = setmetatable({}, { __mode = "k" })
 
 local function clearNoclipCharHooks()
     if noclipAddConn then noclipAddConn:Disconnect(); noclipAddConn = nil end
@@ -6388,6 +6379,7 @@ cleanupUtility = function()
     if extState.fn.setHideAttackVFX then extState.fn.setHideAttackVFX(false) end
     if extState.fn.setHideClutter then extState.fn.setHideClutter(false) end
     if extState.fn.setHideBuildings then extState.fn.setHideBuildings(false) end
+    if extState.fn.setCpuSaver then extState.fn.setCpuSaver(false) end
     setUnlockZoom(false)
     setCtrlClickTP(false)
     setNoclip(false)
@@ -6395,6 +6387,7 @@ cleanupUtility = function()
     local chars = {}
     for c in pairs(torsoHooks) do table.insert(chars, c) end
     for _, c in ipairs(chars) do unwatchTorso(c) end
+    if extState.fn._cleanupPlayerHooks then extState.fn._cleanupPlayerHooks() end
     if espHLFolder then pcall(function() espHLFolder:Destroy() end) end
     if espBBFolder then pcall(function() espBBFolder:Destroy() end) end
 end
@@ -6438,15 +6431,35 @@ local function watchTorsoSignal(plr, char)
     end
 end
 
+local playerHookConns = {} -- [plr] = { conn, ... }
+local function unbindPlayerHooks(plr)
+    local list = playerHookConns[plr]
+    if not list then return end
+    playerHookConns[plr] = nil
+    for _, c in ipairs(list) do pcall(function() c:Disconnect() end) end
+end
+extState.fn._cleanupPlayerHooks = function()
+    local plrs = {}
+    for p in pairs(playerHookConns) do table.insert(plrs, p) end
+    for _, p in ipairs(plrs) do unbindPlayerHooks(p) end
+end
+
 local function bindPlayerHooks(plr)
     if plr == LocalPlayer then return end
+    unbindPlayerHooks(plr)
+    local pConns = {}
+    playerHookConns[plr] = pConns
+    local function trackPlr(cn)
+        table.insert(pConns, cn)
+        return cn
+    end
     if plr.Character then
         watchTorsoSignal(plr, plr.Character)
         if (revealInvis or espChams) and isCharCurrentlyInvis(plr, plr.Character) then
             watchCharInvis(plr, plr.Character)
         end
     end
-    track(plr:GetAttributeChangedSignal("SPTS_Invisible"):Connect(function()
+    trackPlr(plr:GetAttributeChangedSignal("SPTS_Invisible"):Connect(function()
         if not ScreenGui.Parent then return end
         local char = plr.Character
         local attrInvis = plr:GetAttribute("SPTS_Invisible") ~= nil
@@ -6471,7 +6484,7 @@ local function bindPlayerHooks(plr)
             task.defer(refreshESP)
         end
     end))
-    track(plr.CharacterAdded:Connect(function(char)
+    trackPlr(plr.CharacterAdded:Connect(function(char)
         if not ScreenGui.Parent then return end
         watchTorsoSignal(plr, char)
         if (revealInvis or espChams) and isCharCurrentlyInvis(plr, char) then
@@ -6488,7 +6501,7 @@ local function bindPlayerHooks(plr)
             end
         end
     end))
-    track(plr.CharacterRemoving:Connect(function(char)
+    trackPlr(plr.CharacterRemoving:Connect(function(char)
         unwatchTorso(char)
         unwatchCharInvis(char, false)
         clearESPEntry(plr)
@@ -6500,6 +6513,7 @@ for _, plr in ipairs(Players:GetPlayers()) do
 end
 track(Players.PlayerAdded:Connect(bindPlayerHooks))
 track(Players.PlayerRemoving:Connect(function(plr)
+    unbindPlayerHooks(plr)
     if plr.Character then
         unwatchTorso(plr.Character)
         unwatchCharInvis(plr.Character, false)
@@ -6534,28 +6548,33 @@ initUtilityModule()
 
 -- === EXTENDED MODULES (TARGET STATS, CONFIG PERSISTENCE, SMART SERVER HOP, AFK GUARD) ===
 local function initExtendedModules()
-    local HttpService = game:GetService("HttpService")
-    local TeleportService = game:GetService("TeleportService")
-    local reqFn = request or http_request or (syn and syn.request) or (http and http.request)
-    local hasFS = (type(writefile) == "function") and (type(readfile) == "function") and (type(isfile) == "function")
-
-    local CFG_DIR = "SPTS_Tekkit"
-    local META_PATH = CFG_DIR .. "/_meta.json"
-    local function ensureCfgDir()
+    local ctx = {
+        HttpService = game:GetService("HttpService"),
+        TeleportService = game:GetService("TeleportService"),
+        reqFn = request or http_request or (syn and syn.request) or (http and http.request),
+        hasFS = (type(writefile) == "function") and (type(readfile) == "function") and (type(isfile) == "function"),
+        CFG_DIR = "SPTS_Tekkit",
+    }
+    ctx.META_PATH = ctx.CFG_DIR .. "/_meta.json"
+    ctx.ensureCfgDir = function()
         if type(isfolder) == "function" and type(makefolder) == "function" then
-            if not isfolder(CFG_DIR) then
-                pcall(makefolder, CFG_DIR)
+            if not isfolder(ctx.CFG_DIR) then
+                pcall(makefolder, ctx.CFG_DIR)
             end
         end
     end
-    local function sanitizeName(name)
+    ctx.sanitizeName = function(name)
         local s = tostring(name or "default"):gsub("[^%w_%-%s]", ""):gsub("^%s+", ""):gsub("%s+$", "")
-        if s == "" or s == "_meta" then return "default" end
+        if s == "" or s:sub(1, 1) == "_" then return "default" end
         return s
     end
-    local function profilePath(name)
-        return CFG_DIR .. "/" .. sanitizeName(name) .. ".json"
+    ctx.profilePath = function(name)
+        return ctx.CFG_DIR .. "/" .. ctx.sanitizeName(name) .. ".json"
     end
+
+    local function initConfigMod()
+        local HttpService, hasFS, CFG_DIR, META_PATH, ensureCfgDir, sanitizeName, profilePath =
+            ctx.HttpService, ctx.hasFS, ctx.CFG_DIR, ctx.META_PATH, ctx.ensureCfgDir, ctx.sanitizeName, ctx.profilePath
 
     -- === 1. TARGET PLAYER STAT CHECK ===
     local function updateTargetStats()
@@ -6762,8 +6781,12 @@ local function initExtendedModules()
             if cfgApi.refreshList then cfgApi.refreshList() end
         end
 
-        activeZoneStat = data.activeZoneStat
-        if cfgApi.refreshZone then cfgApi.refreshZone() end
+        if extState.fn.setZone then
+            extState.fn.setZone(data.activeZoneStat)
+        else
+            activeZoneStat = data.activeZoneStat
+            if cfgApi.refreshZone then cfgApi.refreshZone() end
+        end
 
         if type(data.smartBTZoneIdx) == "number" and smartBTZones[data.smartBTZoneIdx] then
             smartBTZoneIdx = data.smartBTZoneIdx
@@ -6997,6 +7020,10 @@ local function initExtendedModules()
     end
 
     -- (Meta & auto-load executes at end of initExtendedModules after all feature handlers register)
+    end
+
+    local function initHopAndGuardMod()
+        local HttpService, TeleportService, reqFn = ctx.HttpService, ctx.TeleportService, ctx.reqFn
 
     -- === 3. SMART LOW-POP SERVER HOP ===
     local failedServers = {}
@@ -7012,6 +7039,7 @@ local function initExtendedModules()
         hopBusy = val
         extState.hopBusy = val
         if not val then
+            extState.hopGen = (extState.hopGen or 0) + 1
             hopStartedAt = 0
             hopActiveId = nil
             extState.pendingHopReason = nil
@@ -7020,7 +7048,7 @@ local function initExtendedModules()
 
     extState.fn.setAutoExecOnHop = function(v)
         extState.autoExecOnHop = v
-        saveMeta()
+        if extState.fn.saveMeta then extState.fn.saveMeta() end
     end
 
     local function queueScriptOnTeleport()
@@ -7142,8 +7170,12 @@ local function initExtendedModules()
             if forceServerSwitch then
                 setSrvStatus("No other low-pop server found — rejoining current server!", THEME.WarningBorder)
                 queueScriptOnTeleport()
-                pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer) end)
-                setHopBusy(false)
+                hopStartedAt = tick()
+                local okRejoin, errRejoin = pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer) end)
+                if not okRejoin then
+                    setSrvStatus("Rejoin failed: " .. tostring(errRejoin), THEME.DangerText)
+                    setHopBusy(false)
+                end
                 return
             end
             local targetDesc = pendingTargetMax and ("<= " .. tostring(maxPlr) .. " plr") or (opt and opt.label or tostring(maxPlr))
@@ -7200,9 +7232,11 @@ local function initExtendedModules()
         if plr ~= LocalPlayer or not hopBusy then return end
         qotQueuedThisSession = false
         if hopAttempts < 3 then
+            hopStartedAt = 0
+            local myHopGen = extState.hopGen or 0
             setSrvStatus("Server full/closed (" .. tostring(tpResult.Name) .. "), trying another...", THEME.WarningBorder)
             task.delay(1.5, function()
-                if ScreenGui.Parent and hopBusy then
+                if ScreenGui.Parent and hopBusy and (extState.hopGen or 0) == myHopGen then
                     attemptHopStep()
                 end
             end)
@@ -7231,6 +7265,11 @@ local function initExtendedModules()
         guardState = "ARMED"
         guardReturnCF = nil
         clearSince = nil
+    end
+    extState.fn.onGuardRespawn = function()
+        if guardState ~= "PAUSED" then
+            resetGuardHold()
+        end
     end
 
     extState.fn.setSafeEscape = function(v)
@@ -7345,7 +7384,7 @@ local function initExtendedModules()
         while ScreenGui.Parent do
             ticks += 1
             if ticks % 3 == 0 and pageUtility.Visible and targetPlayer then
-                updateTargetStats()
+                if extState.fn.refreshTargetStats then extState.fn.refreshTargetStats() end
             end
             if extState.autoInvis then
                 tryAutoInvis()
@@ -7479,12 +7518,18 @@ local function initExtendedModules()
                     if hopActiveId then failedServers[hopActiveId] = true end
                     qotQueuedThisSession = false
                     hopStartedAt = 0
+                    extState.hopGen = (extState.hopGen or 0) + 1
+                    local myHopGen = extState.hopGen
                     if hopAttempts < 3 then
                         setSrvStatus("Hop handshake timed out (12s), trying another server...", THEME.WarningBorder)
                         if extState.fn.sendDiscordAlert and extState.discord.alertsEnabled then
                             task.spawn(extState.fn.sendDiscordAlert, "Hop Failsafe", "Teleport handshake timed out after 12s — retrying another server.", 0xF59E0B)
                         end
-                        attemptHopStep()
+                        task.spawn(function()
+                            if ScreenGui.Parent and hopBusy and extState.hopGen == myHopGen then
+                                attemptHopStep()
+                            end
+                        end)
                     else
                         setHopBusy(false)
                         setSrvStatus("Hop timed out cleanly after 3 attempts.", THEME.DangerText)
@@ -7555,6 +7600,9 @@ local function initExtendedModules()
             end
         end))
     end
+    end
+
+    local function initPerfAndLightMod()
 
     -- === 5. LOW RENDER MODE (POTATO), CLEAR TREES, HIDE ATTACK VFX & MAP CLUTTER ===
     local lowRenderGen = 0
@@ -7562,7 +7610,7 @@ local function initExtendedModules()
     local lowSnap = nil
     local finishLowRestore = nil
     local vfxConns = {}
-    local vfxCharSnap = {}
+    local vfxCharSnap = setmetatable({}, { __mode = "k" })
     local savedAdvEfx = nil
     local treeGen = 0
     local treeConns = {}
@@ -8011,9 +8059,10 @@ local function initExtendedModules()
             runSlicedDFS(function(m)
                 return collectVisualMapRoots(m)
             end, false, function(inst)
-                local m = workspace:FindFirstChild("Map")
-                if not m or isProtectedMapDescendant(inst, m) then return false end
-                simplifyMapInst(inst, snap)
+                if PROTECTED_MAP_NAMES[inst.Name] or inst:IsA("Humanoid") then return false end
+                if not (inst:IsA("ClickDetector") or inst:IsA("ProximityPrompt")) then
+                    simplifyMapInst(inst, snap)
+                end
                 return true
             end, function()
                 return lowRenderGen ~= myGen or not extState.lowRender
@@ -8076,6 +8125,10 @@ local function initExtendedModules()
 
     extState.fn.setHideAttackVFX = function(val)
         extState.hideAttackVFX = val
+        if vfxConns.charConn then
+            pcall(function() vfxConns.charConn:Disconnect() end)
+            vfxConns.charConn = nil
+        end
         for _, c in ipairs(vfxConns) do pcall(function() c:Disconnect() end) end
         table.clear(vfxConns)
         local env = getMainEnv()
@@ -8097,12 +8150,16 @@ local function initExtendedModules()
                 end
             end
             local function hookCharVFX(ch)
+                if vfxConns.charConn then
+                    pcall(function() vfxConns.charConn:Disconnect() end)
+                    vfxConns.charConn = nil
+                end
                 if not ch then return end
-                table.insert(vfxConns, ch.DescendantAdded:Connect(function(d)
+                vfxConns.charConn = ch.DescendantAdded:Connect(function(d)
                     if extState.hideAttackVFX then
                         suppressCharVFX(d)
                     end
-                end))
+                end)
                 for _, d in ipairs(ch:GetDescendants()) do
                     suppressCharVFX(d)
                 end
@@ -8437,9 +8494,6 @@ local function initExtendedModules()
             end
         else
             extState.eyeDarkMode = false
-    extState.cpuSaverEnabled = false
-    extState.remotePaused = false
-    pcall(function() game:GetService("RunService"):Set3dRenderingEnabled(true) end)
         end
         cfgApi.reapplyLighting()
     end
@@ -8832,9 +8886,12 @@ local function initExtendedModules()
         end)
         updatePerfStatus()
     end
+    end
 
     -- === 7. DISCORD WEBHOOK TRACKER, ALERTS & OPTIONAL BOT REMOTE CONTROLLER ===
-    do
+    local function initDiscordMod()
+        local HttpService, reqFn, hasFS, CFG_DIR, ensureCfgDir =
+            ctx.HttpService, ctx.reqFn, ctx.hasFS, ctx.CFG_DIR, ctx.ensureCfgDir
         local DISCORD_PATH = CFG_DIR .. "/_discord.json"
         local botRT = {
             sessionStartTs = tick(),
@@ -9223,7 +9280,12 @@ local function initExtendedModules()
             local d = extState.discord
             if not (normWebhookUrl(d.webhookUrl) or (d.botToken ~= "" and d.channelId ~= "")) then return end
             local now = tick()
-            if (now - botRT.lastAlertTs) < 3.0 then return end
+            botRT.alertLastByTitle = botRT.alertLastByTitle or {}
+            local key = tostring(title or "alert")
+            if (now - (botRT.alertLastByTitle[key] or 0)) < 3.0 or (now - botRT.lastAlertTs) < 0.35 then
+                return
+            end
+            botRT.alertLastByTitle[key] = now
             botRT.lastAlertTs = now
             local lt = extState.liveTelemetry or {}
             local footerStat = string.format("%s | BT %s | Shards %s | %d plr | %s",
@@ -9855,14 +9917,19 @@ local function initExtendedModules()
         end)
     end
 
+    initConfigMod()
+    initHopAndGuardMod()
+    initPerfAndLightMod()
+    initDiscordMod()
+
     -- Auto-load saved meta & profile AFTER every feature handler (Escape, Perf, Lighting, Hop, Discord) is registered!
-    if hasFS and isfile(META_PATH) then
-        local okM, rawM = pcall(readfile, META_PATH)
+    if ctx.hasFS and isfile(ctx.META_PATH) then
+        local okM, rawM = pcall(readfile, ctx.META_PATH)
         if okM and type(rawM) == "string" then
-            local decM, meta = pcall(HttpService.JSONDecode, HttpService, rawM)
+            local decM, meta = pcall(ctx.HttpService.JSONDecode, ctx.HttpService, rawM)
             if decM and type(meta) == "table" then
                 if type(meta.activeProfile) == "string" then
-                    extState.activeProfile = sanitizeName(meta.activeProfile)
+                    extState.activeProfile = ctx.sanitizeName(meta.activeProfile)
                     if cfgApi.btns.ProfileBtn then cfgApi.btns.ProfileBtn.Text = extState.activeProfile end
                 end
                 if type(meta.hopSourceIdx) == "number" and extState.hopSourceOptions[meta.hopSourceIdx] then
@@ -9876,7 +9943,7 @@ local function initExtendedModules()
                 if meta.autoLoadConfig == true then
                     extState.autoLoadConfig = true
                     if cfgApi.btns.autoLoadToggle then cfgApi.btns.autoLoadToggle.set(true) end
-                    if isfile(profilePath(extState.activeProfile)) then
+                    if isfile(ctx.profilePath(extState.activeProfile)) then
                         extState.fn.loadProfile(extState.activeProfile)
                     end
                 end
