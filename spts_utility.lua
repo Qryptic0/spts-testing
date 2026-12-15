@@ -2684,7 +2684,7 @@ local function initSettingsTab()
         local prevBar = Instance.new("Frame")
         prevBar.Size = UDim2.new(0, 3, 1, -16)
         prevBar.Position = UDim2.new(0, 8, 0, 8)
-        prevBar.BackgroundColor3 = THEME.AccentBlue
+        prevBar.BackgroundColor3 = THEME.SliderBlue
         prevBar.BorderSizePixel = 0
         prevBar.Parent = prevCard
         addCorner(prevBar, 2)
