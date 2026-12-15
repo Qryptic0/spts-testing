@@ -209,6 +209,10 @@ local extState = {
     remotePaused = false,
     stopOnGoal = false,
     goalUserSet = false,
+    lastGoalAlert = nil,
+    goalPendingTag = nil,
+    goalReachedAt = nil,
+    goalMsgUntil = 0,
     liveTelemetry = {},
     discord = {
         webhookUrl = "",
@@ -1725,18 +1729,21 @@ createToggle(calcGroup, "Stop Farm on Goal", "Stops zones, farms, quests & comba
     if not gv or gv <= 0 then
         extState.stopOnGoal = false
         if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
-        CalcOutput.Text = "Enter a valid positive Goal Target before enabling Auto-Stop."
+        extState.goalMsgUntil = tick() + 3
+        if cfgApi.btns.CalcOutput then cfgApi.btns.CalcOutput.Text = "Enter a valid positive Goal Target before enabling Auto-Stop." end
         return
     elseif curVal and curVal >= gv then
         extState.stopOnGoal = false
         if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
-        CalcOutput.Text = string.format("Already at/above %s %s (%s) — enter a higher target first.", statKey, fmtNum(gv), fmtNum(curVal))
+        extState.goalMsgUntil = tick() + 3
+        if cfgApi.btns.CalcOutput then cfgApi.btns.CalcOutput.Text = string.format("Already at/above %s %s (%s) — enter a higher target first.", statKey, fmtNum(gv), fmtNum(curVal)) end
         return
     end
+    extState.goalMsgUntil = 0
     extState.stopOnGoal = true
     extState.goalUserSet = true
-    GH.lastGoalAlert = nil
-    GH.goalPendingTag = statKey .. ":" .. tostring(gv)
+    extState.lastGoalAlert = nil
+    extState.goalPendingTag = statKey .. ":" .. tostring(gv)
     if extState.fn.saveDiscordSession then extState.fn.saveDiscordSession() end
 end, "stopOnGoal")
 
@@ -1749,6 +1756,7 @@ calcOutWrap.Parent = calcGroup.frame
 addPad(calcOutWrap, 10, 14, 12, 14)
 
 local CalcOutput = Instance.new("TextLabel")
+cfgApi.btns.CalcOutput = CalcOutput
 CalcOutput.Size = UDim2.new(1, 0, 0, 0)
 CalcOutput.AutomaticSize = Enum.AutomaticSize.Y
 CalcOutput.BackgroundTransparency = 1
@@ -1878,8 +1886,9 @@ extState.fn.setGoal = function(statKey, valStr, stopWhenDone)
         end
         extState.stopOnGoal = true
         if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(true) end
-        GH.lastGoalAlert = nil
-        GH.goalPendingTag = canonicalKey .. ":" .. tostring(gv)
+        extState.goalMsgUntil = 0
+        extState.lastGoalAlert = nil
+        extState.goalPendingTag = canonicalKey .. ":" .. tostring(gv)
     elseif stopWhenDone == false then
         extState.stopOnGoal = false
         if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
@@ -5630,23 +5639,25 @@ task.spawn(function()
                 goalPct = pct
                 goalRem = rem
                 goalEtaStr = fmtTime(eta)
-                CalcOutput.Text = string.format(
-                    "Progress: %.2f%%  (%s / %s)\nRemaining: %s\nEstimated ETA: %s%s",
-                    pct, fmtNum(cur.val), fmtNum(goalVal), fmtNum(rem), goalEtaStr,
-                    extState.stopOnGoal and "\nAuto-Stop: ARMED (parks in SafeZone)" or ""
-                )
+                if tick() >= (extState.goalMsgUntil or 0) then
+                    CalcOutput.Text = string.format(
+                        "Progress: %.2f%%  (%s / %s)\nRemaining: %s\nEstimated ETA: %s%s",
+                        pct, fmtNum(cur.val), fmtNum(goalVal), fmtNum(rem), goalEtaStr,
+                        extState.stopOnGoal and "\nAuto-Stop: ARMED (parks in SafeZone)" or ""
+                    )
+                end
                 goalLine = string.format("%s: %.1f%% (%s/%s) | ETA: %s", statKey, pct, fmtNum(cur.val), fmtNum(goalVal), goalEtaStr)
                 local goalTag = statKey .. ":" .. tostring(goalVal)
                 local isDefaultGoal = (not extState.goalUserSet) and (statKey == "MS") and (GoalBox.Text == "250K")
                 if rem > 0 then
-                    GH.goalPendingTag = goalTag
-                    GH.goalReachedAt = nil
-                    if GH.lastGoalAlert == goalTag then GH.lastGoalAlert = nil end
+                    extState.goalPendingTag = goalTag
+                    extState.goalReachedAt = nil
+                    if extState.lastGoalAlert == goalTag then extState.lastGoalAlert = nil end
                     goalActive = not isDefaultGoal
                 else
-                    if GH.goalPendingTag == goalTag and GH.lastGoalAlert ~= goalTag then
-                        GH.lastGoalAlert = goalTag
-                        GH.goalReachedAt = tick()
+                    if extState.goalPendingTag == goalTag and extState.lastGoalAlert ~= goalTag then
+                        extState.lastGoalAlert = goalTag
+                        extState.goalReachedAt = tick()
                         local wasStopArmed = (extState.stopOnGoal == true)
                         if wasStopArmed and extState.fn.stopAllForGoal then
                             task.spawn(extState.fn.stopAllForGoal, statKey, goalVal)
@@ -5659,7 +5670,7 @@ task.spawn(function()
                             task.spawn(extState.fn.sendDiscordAlert, alertTitle, alertBody, 0x22C55E)
                         end
                     end
-                    goalActive = (not isDefaultGoal) and (GH.goalReachedAt ~= nil) and ((tick() - GH.goalReachedAt) < 600)
+                    goalActive = (not isDefaultGoal) and (extState.goalReachedAt ~= nil) and ((tick() - extState.goalReachedAt) < 600)
                 end
             else
                 CalcOutput.Text = "Enter a valid target (e.g. 250K, 5M, 100M)"
