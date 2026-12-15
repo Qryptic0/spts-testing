@@ -2497,7 +2497,7 @@ local function initSettingsTab()
         hdrTitle.BackgroundTransparency = 1
         hdrTitle.TextXAlignment = Enum.TextXAlignment.Left
         hdrTitle.TextColor3 = THEME.TextPrimary
-        hdrTitle.Font = Enum.Font.BuilderSansSemiBold
+        hdrTitle.Font = Enum.Font.BuilderSansBold
         hdrTitle.TextSize = 12
         hdrTitle.Text = "Discord Ready"
         hdrTitle.TextTruncate = Enum.TextTruncate.AtEnd
