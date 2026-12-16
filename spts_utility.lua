@@ -210,6 +210,7 @@ local extState = {
     stopOnGoal = false,
     goalUserSet = false,
     smartFarmSwapTools = true,
+    smartBTAuto = false,
     lastGoalAlert = nil,
     goalPendingTag = nil,
     goalReachedAt = nil,
@@ -1483,11 +1484,19 @@ local farmGroup = createGroup(pageZones, 3, "BT + Mob Farm & 10T Hop", true)
 createToggle(farmGroup, "BT + Mob Farm", "Trains BT until Escape HP%, then farms mobs to 100%.", smartBTFarm, function(v)
     smartBTFarm = v
     smartFarmState = "BT"
+    GH.smartProbe = nil
     if not v and not activeZoneStat then
         stopActiveZoneTools("BT")
         stopActiveZoneTools("FS")
     end
 end, "smartBTFarm")
+createToggle(farmGroup, "Super Smart BT (Auto Zone)", "Calculates MaxHP & Chains to pick the highest BT zone you survive (keeps selected targets).", extState.smartBTAuto, function(v)
+    extState.smartBTAuto = v
+    GH.smartProbe = nil
+    if v and smartBTFarm then
+        smartFarmState = "BT"
+    end
+end, "smartBTAuto")
 createToggle(farmGroup, "Swap Chain / Dumbbell", "Equips BT Chains in BT zone and Dumbbells while healing on mobs.", extState.smartFarmSwapTools, function(v)
     extState.smartFarmSwapTools = v
 end, "smartFarmSwapTools")
@@ -1725,6 +1734,7 @@ addPad(GoalBox, 0, 10, 0, 10)
 createToggle(calcGroup, "Stop Farm on Goal", "Stops zones, farms, quests & combat and teleports to SafeZone when reached.", extState.stopOnGoal, function(v)
     if not v then
         extState.stopOnGoal = false
+    extState.smartBTAuto = false
         if extState.fn.saveDiscordSession then extState.fn.saveDiscordSession() end
         return
     end
@@ -1736,12 +1746,14 @@ createToggle(calcGroup, "Stop Farm on Goal", "Stops zones, farms, quests & comba
     local curVal = tonumber(curMap[statKey])
     if not gv or gv <= 0 then
         extState.stopOnGoal = false
+    extState.smartBTAuto = false
         if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
         extState.goalMsgUntil = tick() + 3
         if cfgApi.btns.CalcOutput then cfgApi.btns.CalcOutput.Text = "Enter a valid positive Goal Target before enabling Auto-Stop." end
         return
     elseif curVal and curVal >= gv then
         extState.stopOnGoal = false
+    extState.smartBTAuto = false
         if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
         extState.goalMsgUntil = tick() + 3
         if cfgApi.btns.CalcOutput then cfgApi.btns.CalcOutput.Text = string.format("Already at/above %s %s (%s) — enter a higher target first.", statKey, fmtNum(gv), fmtNum(curVal)) end
@@ -1789,6 +1801,7 @@ GoalBox.FocusLost:Connect(function()
         local curVal = tonumber(curMap[statKey])
         if not gv or gv <= 0 or (curVal and curVal >= gv) then
             extState.stopOnGoal = false
+    extState.smartBTAuto = false
             if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
         end
     end
@@ -1812,6 +1825,7 @@ end)
 
 extState.fn.stopAllForGoal = function()
     extState.stopOnGoal = false
+    extState.smartBTAuto = false
     if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
     if extState.fn.setZone then extState.fn.setZone(nil) end
     for _, k in ipairs({
@@ -1885,10 +1899,12 @@ extState.fn.setGoal = function(statKey, valStr, stopWhenDone)
         local curVal = tonumber(curMap[canonicalKey])
         if not gv or gv <= 0 then
             extState.stopOnGoal = false
+    extState.smartBTAuto = false
             if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
             return false, "Target `" .. tostring(GoalBox.Text) .. "` is invalid.", canonicalKey, GoalBox.Text
         elseif curVal and curVal >= gv then
             extState.stopOnGoal = false
+    extState.smartBTAuto = false
             if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
             return false, string.format("**%s** is already `%s` (target `%s`) — set a higher target first.", canonicalKey, fmtNum(curVal), fmtNum(gv)), canonicalKey, GoalBox.Text
         end
@@ -1899,6 +1915,7 @@ extState.fn.setGoal = function(statKey, valStr, stopWhenDone)
         extState.goalPendingTag = canonicalKey .. ":" .. tostring(gv)
     elseif stopWhenDone == false then
         extState.stopOnGoal = false
+    extState.smartBTAuto = false
         if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
     end
     if extState.fn.saveDiscordSession then extState.fn.saveDiscordSession() end
@@ -2933,6 +2950,162 @@ end
 local BT_SHORT_LABELS = { "Water", "Fire", "Ice", "Tornado", "Lava", "GreenFire", "Acid", "Lava2" }
 local FS_SHORT_LABELS = { "Anywhere", "Rock", "Crystal", "Star 1", "Star 2", "Star 3" }
 local ROMAN_TIERS = { "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX" }
+local BT_FALLBACK_DMG = { 50, 5000, 50000, 500000, 5000000, 500000000, 50000000000, 5000000000000 }
+local BT_FALLBACK_GIVE = { 5, 10, 20, 50, 100, 2000, 40000, 800000 }
+
+function GH.getEquipAndPassiveBonuses(data)
+    if type(data) ~= "table" then return 0, 0 end
+    if GH.itemConfig == nil then
+        local ok, m = pcall(function()
+            local mods = ReplicatedStorage:FindFirstChild("Modules")
+            local ic = mods and mods:FindFirstChild("ItemConfig")
+            return ic and require(ic) or false
+        end)
+        GH.itemConfig = (ok and type(m) == "table") and m or false
+    end
+    local maxHpPct, btPct = 0, 0
+    if type(data.PassiveBonus) == "table" then
+        maxHpPct += tonumber(data.PassiveBonus.MaxHealth) or 0
+        btPct += tonumber(data.PassiveBonus.BodyToughness) or 0
+    end
+    local ic = GH.itemConfig
+    if ic and type(ic.GetItem) == "function" and type(data.Equipment) == "table" then
+        for _, itemId in pairs(data.Equipment) do
+            if type(itemId) == "string" then
+                local okI, item = pcall(ic.GetItem, itemId)
+                if okI and type(item) == "table" and type(item.Stat) == "table" then
+                    maxHpPct += tonumber(item.Stat.MaxHealth) or 0
+                    btPct += tonumber(item.Stat.BodyToughness) or 0
+                end
+            end
+        end
+    else
+        local sg = pGui and pGui:FindFirstChild("ScreenGui")
+        local mf = sg and sg:FindFirstChild("MenuFrame")
+        local inv = mf and mf:FindFirstChild("InventoryFrame")
+        local sf = inv and inv:FindFirstChild("StatFrame")
+        if sf then
+            local mhLbl = sf:FindFirstChild("MaxHealth")
+            local btLbl = sf:FindFirstChild("BodyToughness")
+            local mNum = mhLbl and tonumber((mhLbl.Text or ""):match("%+(%d+)%%"))
+            local bNum = btLbl and tonumber((btLbl.Text or ""):match("%+(%d+)%%"))
+            if mNum then maxHpPct = math.max(maxHpPct, mNum) end
+            if bNum then btPct = math.max(btPct, bNum) end
+        end
+    end
+    return maxHpPct, btPct
+end
+
+function GH.getEffectiveMaxHP(data)
+    if type(data) ~= "table" then return 100 end
+    local maxHpPct = GH.getEquipAndPassiveBonuses(data)
+    local btVal = tonumber(data.BodyToughness) or 0
+    return 100 + 10 * btVal * (1 + (maxHpPct / 100))
+end
+
+function GH.computeSmartBTPlan(data)
+    if type(data) ~= "table" then return nil end
+    local btTrain = ClientDataStorage and ClientDataStorage.BT_Training
+    local btChains = ClientDataStorage and ClientDataStorage.BT_Weight
+    local btVal = tonumber(data.BodyToughness) or 0
+    local effMaxHP = GH.getEffectiveMaxHP(data)
+    local _, btBonusPct = GH.getEquipAndPassiveBonuses(data)
+    local inv = data.Inventory or {}
+    local btMult = (tonumber(inv.BTMultiplier) or 1) * (1 + (btBonusPct / 100))
+    local ownsChain = GH.hasOwnedTool("BTWeight")
+
+    GH.smartZoneLocks = GH.smartZoneLocks or {}
+    GH.smartZoneObsPct = GH.smartZoneObsPct or {}
+
+    local best = nil
+    for zIdx, zEntry in ipairs(smartBTZones) do
+        local zPart = findZonePart("BodyToughness", zEntry.part)
+        if zPart then
+            -- 1) Bare zone candidate (supports 1-tick survival when MaxHP covers <= 82% tick damage)
+            local tEntry = type(btTrain) == "table" and btTrain[zIdx] or nil
+            local rawDmg = (tEntry and tEntry.Damage) or BT_FALLBACK_DMG[zIdx] or 50
+            local minReq = rawDmg * 2
+            local giveBase = (tEntry and tEntry.Give) or BT_FALLBACK_GIVE[zIdx] or 5
+            local bareKey = tostring(zIdx) .. ":0"
+            if GH.smartZoneLocks[bareKey] and btVal >= GH.smartZoneLocks[bareKey] then
+                GH.smartZoneLocks[bareKey] = nil
+            end
+            if not GH.smartZoneLocks[bareKey] then
+                local estDmg = (btVal >= minReq) and 0 or rawDmg
+                local estPct = (effMaxHP > 0) and ((estDmg / effMaxHP) * 100) or 100
+                local obsPct = GH.smartZoneObsPct[bareKey] or 0
+                local worstPct = math.max(estPct, obsPct)
+                if worstPct <= 82 then
+                    local btTick = giveBase * btMult
+                    if not best or btTick > best.btPerTick or (btTick == best.btPerTick and worstPct < best.worstPct) then
+                        best = {
+                            zIdx = zIdx, label = zEntry.label, short = BT_SHORT_LABELS[zIdx] or zEntry.label,
+                            part = zEntry.part, chain = 0, lockKey = bareKey, minReq = minReq,
+                            dmgPct = estPct, worstPct = worstPct, btPerTick = btTick, effMaxHP = effMaxHP,
+                        }
+                    end
+                end
+            end
+
+            -- 2) Chain candidates (server requires BT >= AreaStartBT * 2.65^(zIdx-1) for chain XP)
+            if ownsChain and type(btChains) == "table" then
+                for cIdx, chain in ipairs(btChains) do
+                    local startBT = chain.AreaStartBT
+                    local giveMulti = chain.GiveMulti or 0
+                    if startBT and giveMulti > 0 then
+                        local cMinReq = startBT * (2.65 ^ (zIdx - 1))
+                        local cKey = tostring(zIdx) .. ":" .. tostring(cIdx)
+                        if GH.smartZoneLocks[cKey] and btVal >= GH.smartZoneLocks[cKey] then
+                            GH.smartZoneLocks[cKey] = nil
+                        end
+                        if btVal >= cMinReq and not GH.smartZoneLocks[cKey] then
+                            local estDmg = cMinReq
+                            local estPct = (effMaxHP > 0) and ((estDmg / effMaxHP) * 100) or 100
+                            local obsPct = GH.smartZoneObsPct[cKey] or 0
+                            local worstPct = math.max(estPct, obsPct)
+                            if worstPct <= 82 then
+                                local btTick = giveMulti * (2 ^ (zIdx - 1)) * btMult
+                                if not best or btTick > best.btPerTick or (btTick == best.btPerTick and worstPct < best.worstPct) then
+                                    best = {
+                                        zIdx = zIdx, label = zEntry.label, short = BT_SHORT_LABELS[zIdx] or zEntry.label,
+                                        part = zEntry.part, chain = cIdx, lockKey = cKey, minReq = cMinReq,
+                                        dmgPct = estPct, worstPct = worstPct, btPerTick = btTick, effMaxHP = effMaxHP,
+                                    }
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if best then
+        best.effEscapePct = (best.worstPct <= 0.1) and smartEscapePct
+            or math.max(smartEscapePct, math.min(92, math.ceil(best.worstPct + 12)))
+        best.chainTag = best.chain > 0 and ("Chain " .. (ROMAN_TIERS[best.chain] or tostring(best.chain)))
+            or (best.worstPct > 0 and "1-Tick" or "Safe")
+        best.summary = string.format("%s [%s | ~%.1f%%/tick | +%s/tick]",
+            best.short, best.chainTag, best.worstPct, fmtNum(best.btPerTick))
+    end
+    GH.lastSmartPlan = best
+    return best
+end
+
+function GH.getActiveBTFarmZone(data)
+    if extState.smartBTAuto then
+        local plan = GH.lastSmartPlan
+        if not plan and data then
+            plan = GH.computeSmartBTPlan(data)
+        end
+        if plan then return plan end
+    end
+    local btCfg = smartBTZones[smartBTZoneIdx] or smartBTZones[1]
+    return {
+        zIdx = smartBTZoneIdx, label = btCfg.label, short = BT_SHORT_LABELS[smartBTZoneIdx] or btCfg.label,
+        part = btCfg.part, chain = -1, effEscapePct = smartEscapePct,
+    }
+end
 
 function GH.getZoneProgress(statKey, data, statRate)
     if not data then return nil end
@@ -3627,6 +3800,9 @@ SmartBTZoneBtn.Activated:Connect(function()
         function(i, opt)
             smartBTZoneIdx = i
             SmartBTZoneBtn.Text = opt.label
+            if extState.smartBTAuto and cfgApi.toggles.smartBTAuto then
+                cfgApi.toggles.smartBTAuto.setAndApply(false)
+            end
         end,
         156
     )
@@ -5187,13 +5363,21 @@ end
 
 task.spawn(function()
     while ScreenGui.Parent do
+        local env = getMainEnv()
+        local data = env and env._G and env._G.ClientPlrData
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         local root = char and char:FindFirstChild("HumanoidRootPart")
-        local btCfg = smartBTZones[smartBTZoneIdx]
+        if extState.smartBTAuto and data and ((tick() - (GH.lastPlanCalcTick or 0)) >= 1.0 or not GH.lastSmartPlan) then
+            GH.lastPlanCalcTick = tick()
+            GH.computeSmartBTPlan(data)
+        end
+        local activePlan = GH.getActiveBTFarmZone(data)
+        local activePart = activePlan.part
+        local activeEscapePct = activePlan.effEscapePct or smartEscapePct
         local lava2Part = (extState.hopOn10TLowHP or extState.hop10THolding) and findZonePart("BodyToughness", "LavaPart2") or nil
         local insideLava2 = (lava2Part and root and isInsidePart(root.Position, lava2Part)) or false
-        local targeting10T = (btCfg and btCfg.part == "LavaPart2" and smartBTFarm and smartFarmState == "BT") or insideLava2
+        local targeting10T = (activePart == "LavaPart2" and smartBTFarm and smartFarmState == "BT") or insideLava2
 
         if extState.hop10THolding then
             local safeCF = get10THopSafeCFrame()
@@ -5215,7 +5399,7 @@ task.spawn(function()
 
         if extState.hopOn10TLowHP and not guardHolding and targeting10T and hum and root and hum.Health > 0 and hum.MaxHealth > 0 then
             local hpPct = hum.Health / hum.MaxHealth
-            if hpPct <= (smartEscapePct / 100) then
+            if hpPct <= (activeEscapePct / 100) then
                 extState.hop10THolding = true
                 zoneGeneration += 1
                 clearZonePlatform()
@@ -5245,23 +5429,77 @@ task.spawn(function()
                 GH.smartMobIdx = GH.smartMobIdx or 1
                 if GH.smartMobIdx > #mobKeys then GH.smartMobIdx = 1 end
 
-                local use10THopInstead = extState.hopOn10TLowHP and btCfg.part == "LavaPart2"
-                if not use10THopInstead and smartFarmState == "BT" and hpPct <= (smartEscapePct / 100) then
+                local use10THopInstead = extState.hopOn10TLowHP and activePart == "LavaPart2"
+                if not use10THopInstead and smartFarmState == "BT" and hpPct <= (activeEscapePct / 100) then
                     smartFarmState = "BULLY"
+                    GH.smartProbe = nil
                     GH.smartMobArrive = tick()
                     tpTo(getMobAreaCFrame(mobKeys[GH.smartMobIdx]))
                 elseif smartFarmState == "BULLY" and hpPct >= 0.99 then
                     smartFarmState = "BT"
+                    GH.smartProbe = nil
                     stopSoulAttackNPC()
                 end
 
                 if smartFarmState == "BT" then
                     GH.smartActiveMobKey = nil
-                    local btPart = findZonePart("BodyToughness", btCfg.part)
+                    local btPart = findZonePart("BodyToughness", activePart)
                     if btPart and not isInsidePart(root.Position, btPart) then
                         tpTo(CFrame.new(btPart.Position + Vector3.new(0, 2, 0)))
                     end
-                    if extState.smartFarmSwapTools and (tick() - (GH.lastSmartSwapTick or 0)) >= 0.45 then
+                    -- Live zero-gain & tick-damage self-calibration in Super Smart BT
+                    if extState.smartBTAuto and data and btPart and isInsidePart(root.Position, btPart) and activePlan.lockKey then
+                        local pr = GH.smartProbe
+                        local curBT = data.BodyToughness or 0
+                        if not pr or pr.lockKey ~= activePlan.lockKey then
+                            GH.smartProbe = { lockKey = activePlan.lockKey, enterBT = curBT, lastHP = hum.Health, zeroHits = 0 }
+                        else
+                            local dHP = pr.lastHP - hum.Health
+                            if dHP > 0.5 then
+                                local hitPct = (dHP / hum.MaxHealth) * 100
+                                GH.smartZoneObsPct[activePlan.lockKey] = math.max(GH.smartZoneObsPct[activePlan.lockKey] or 0, hitPct)
+                                if curBT < (activePlan.minReq or 0) then
+                                    if (curBT - pr.enterBT) <= 0 then
+                                        pr.zeroHits += 1
+                                        if pr.zeroHits >= ((hitPct >= 15) and 1 or 2) then
+                                            GH.smartZoneLocks[activePlan.lockKey] = activePlan.minReq
+                                            GH.smartProbe = nil
+                                            GH.computeSmartBTPlan(data)
+                                        end
+                                    else
+                                        pr.enterBT = curBT
+                                        pr.zeroHits = 0
+                                    end
+                                end
+                            end
+                            pr.lastHP = hum.Health
+                        end
+                    end
+                    if extState.smartBTAuto then
+                        if (activePlan.chain or 0) > 0 then
+                            if (tick() - (GH.lastSmartSwapTick or 0)) >= 0.45 then
+                                if not char:FindFirstChild("BTWeight") or not char:FindFirstChild("SPTS_BT_Weight") or GH.lastBTW ~= activePlan.chain then
+                                    GH.lastSmartSwapTick = tick()
+                                    task.spawn(function()
+                                        local tool = char:FindFirstChild("BTWeight") or (LocalPlayer:FindFirstChild("Backpack") and LocalPlayer.Backpack:FindFirstChild("BTWeight"))
+                                        if tool and tool:IsA("Tool") then
+                                            if tool.Parent ~= char then hum:EquipTool(tool); task.wait(0.12) end
+                                            if GH.lastBTW ~= activePlan.chain or not char:FindFirstChild("SPTS_BT_Weight") then
+                                                RemoteEvent:FireServer({ "BTWeight_Request", activePlan.chain })
+                                                GH.lastBTW = activePlan.chain
+                                            end
+                                            local sg = pGui and pGui:FindFirstChild("ScreenGui")
+                                            local btwf = sg and sg:FindFirstChild("BTWeightFrame")
+                                            if btwf and btwf.Visible then btwf.Visible = false end
+                                        end
+                                    end)
+                                end
+                            end
+                        elseif char:FindFirstChild("BTWeight") then
+                            hum:UnequipTools()
+                            GH.lastBTW = nil
+                        end
+                    elseif extState.smartFarmSwapTools and (tick() - (GH.lastSmartSwapTick or 0)) >= 0.45 then
                         if (not char:FindFirstChild("BTWeight") or not char:FindFirstChild("SPTS_BT_Weight")) and GH.hasOwnedTool("BTWeight") then
                             GH.lastSmartSwapTick = tick()
                             task.spawn(equipToolByName, "BTWeight", true)
@@ -5291,9 +5529,10 @@ task.spawn(function()
                     end
                 end
             end
-            task.wait((btCfg.part == "LavaPart2" and smartFarmState == "BT") and 0.05 or 0.15)
+            task.wait((activePart == "LavaPart2" and smartFarmState == "BT") and 0.05 or 0.15)
         else
             GH.smartActiveMobKey = nil
+            GH.smartProbe = nil
             task.wait((extState.hopOn10TLowHP and targeting10T) and 0.05 or 0.3)
         end
     end
@@ -5380,8 +5619,14 @@ function GH.updateShardTracker(data, nowTs)
     if fLbl then
         if smartBTFarm then
             local phaseTxt = paused and "Paused (Guard)" or (smartFarmState == "BULLY" and "Healing on Mobs" or "Training BT")
+            local planLine = (extState.smartBTAuto and GH.lastSmartPlan and GH.lastSmartPlan.summary)
+                and ("\nSuper Smart: " .. GH.lastSmartPlan.summary .. " (Esc " .. tostring(GH.lastSmartPlan.effEscapePct or smartEscapePct) .. "%)")
+                or ""
             fLbl.TextColor3 = paused and THEME.WarningBorder or THEME.SuccessText
-            fLbl.Text = string.format("BT+Mob Farm: %s\n%s", phaseTxt, GH.shardRateLine)
+            fLbl.Text = string.format("BT+Mob Farm: %s%s\n%s", phaseTxt, planLine, GH.shardRateLine)
+        elseif extState.smartBTAuto and GH.lastSmartPlan and GH.lastSmartPlan.summary then
+            fLbl.TextColor3 = THEME.TextSecondary
+            fLbl.Text = string.format("BT+Mob Farm: Off\nSuper Smart Ready: %s\n%s", GH.lastSmartPlan.summary, GH.shardRateLine)
         elseif isGrinding or tr.gained > 0 then
             fLbl.TextColor3 = THEME.TextSecondary
             fLbl.Text = string.format("BT+Mob Farm: Off\n%s", GH.shardRateLine)
@@ -5606,7 +5851,10 @@ task.spawn(function()
                     zoneStatus = string.format("Zone (%s): Starter Tool  |  Next: %s", desiredZone, zProg and zProg.shortNext or "Unlocked")
                 end
             elseif smartBTFarm then
-                zoneStatus = "Farm: " .. smartBTZones[smartBTZoneIdx].label .. " (" .. smartFarmState .. ")"
+                local az = GH.getActiveBTFarmZone(data)
+                zoneStatus = (extState.smartBTAuto and ("Farm: Auto -> " .. (az.short or az.label)))
+                    or ("Farm: " .. smartBTZones[smartBTZoneIdx].label)
+                zoneStatus = zoneStatus .. " (" .. smartFarmState .. ")"
             else
                 clearZonePlatform()
             end
@@ -7078,7 +7326,7 @@ local function initExtendedModules()
     local toggleKeys = {
         "autoTP", "autoFly", "autoRespawn", "tpBackOnRespawn", "antiIdle",
         "autoMS", "autoJF", "autoMed", "autoBestWeight", "autoBestBTWeight", "autoBestFistWeight", "autoConcealAura", "autoInvis",
-        "autoMainQuest", "autoQuestClaim", "smartBTFarm", "smartFarmSwapTools", "hopOn10TLowHP",
+        "autoMainQuest", "autoQuestClaim", "smartBTFarm", "smartBTAuto", "smartFarmSwapTools", "hopOn10TLowHP",
         "autoHitNPC", "tpToNPC", "useExtraSkills", "smartCombatLOS", "smartRepositionLOS", "splitAttacks", "combatCycleEnabled",
         "revealInvis", "playerESP", "espChams", "fullbright", "eyeDarkMode", "noFogBlur",
         "lowRender", "clearTrees", "hideBuildings", "hideAttackVFX", "hideClutter", "unlockZoom", "ctrlClickTP", "noclip",
@@ -7119,6 +7367,7 @@ local function initExtendedModules()
                 autoMainQuest = autoMainQuest,
                 autoQuestClaim = autoQuestClaim,
                 smartBTFarm = smartBTFarm,
+                smartBTAuto = extState.smartBTAuto,
                 smartFarmSwapTools = extState.smartFarmSwapTools,
                 hopOn10TLowHP = extState.hopOn10TLowHP,
                 autoHitNPC = autoHitNPC,
@@ -7867,7 +8116,8 @@ local function initExtendedModules()
                     else -- "ARMED"
                         local safeThreshold = (extState.safePctOptions[extState.safeEscapePctIdx] or extState.safePctOptions[2]).val
                         local btEmergencyThreshold = math.max(4, math.min(safeThreshold, smartEscapePct - 6))
-                        local handledBy10THop = extState.hopOn10TLowHP and (smartBTFarm and smartBTZones[smartBTZoneIdx] and smartBTZones[smartBTZoneIdx].part == "LavaPart2")
+                        local activeBt = GH.getActiveBTFarmZone(env and env._G and env._G.ClientPlrData)
+                        local handledBy10THop = extState.hopOn10TLowHP and (smartBTFarm and activeBt and activeBt.part == "LavaPart2")
                         local lowHPTriggered = extState.safeEscapeEnabled
                             and not extState.hop10THolding
                             and not handledBy10THop
@@ -9699,7 +9949,8 @@ local function initExtendedModules()
             local modeList, focusStats, primaryZoneStats = {}, {}, {}
             local primaryLabel = "Idle"
             if smartBTFarm then
-                local btz = smartBTZones[smartBTZoneIdx] and smartBTZones[smartBTZoneIdx].label or "BT"
+                local az = GH.getActiveBTFarmZone(nil)
+                local btz = extState.smartBTAuto and ("Auto: " .. (az.short or az.label)) or (smartBTZones[smartBTZoneIdx] and smartBTZones[smartBTZoneIdx].label or "BT")
                 table.insert(modeList, "BT+Mob (" .. btz .. ")")
                 primaryLabel = "BT Farm (" .. btz .. ")"
                 focusStats.BT = true; focusStats.SHD = true; primaryZoneStats.BT = true
@@ -10148,6 +10399,7 @@ local function initExtendedModules()
             local toggleCmds = {
                 ["!farm"]      = { key = "smartBTFarm",        label = "BT + Mob Farm",     cur = function() return smartBTFarm end },
                 ["!btfarm"]    = { key = "smartBTFarm",        label = "BT + Mob Farm",     cur = function() return smartBTFarm end },
+                ["!smartbt"]   = { key = "smartBTAuto",        label = "Super Smart BT",    cur = function() return extState.smartBTAuto end },
                 ["!10thop"]    = { key = "hopOn10TLowHP",      label = "10T Low-HP Hop",    cur = function() return extState.hopOn10TLowHP end },
                 ["!mq"]        = { key = "autoMainQuest",      label = "Auto Main Quest",   cur = function() return autoMainQuest end, alsoOn = "autoQuestClaim" },
                 ["!mainquest"] = { key = "autoMainQuest",      label = "Auto Main Quest",   cur = function() return autoMainQuest end, alsoOn = "autoQuestClaim" },
@@ -10182,7 +10434,7 @@ local function initExtendedModules()
                         name = "Zones, Training & Goal",
                         value = "`!zone <bt|fs|ps|off>` Lock auto training zone\n"
                             .. "`!zones` / `!eta` Current BT/FS/PS zones & next ETAs\n"
-                            .. "`!btzone <name>` Pick BT+Mob farm zone (water..lava2)\n"
+                            .. "`!btzone <auto|name>` Auto-pick or set BT farm zone (water..lava2)\n"
                             .. "`!train <ms|jf|med|weight|chain|dumbbell> [on|off]`\n"
                             .. "`!tp <location|bt|fs|ps>` Teleport to map spot or best zone\n"
                             .. "`!goal <stat> <val> [stop]` | `!goaleta` | `!goalstop [on|off]`",
@@ -10191,7 +10443,7 @@ local function initExtendedModules()
                     {
                         key = "combat",
                         name = "Combat, Farm & Quests",
-                        value = "`!farm [on|off]` Toggle BT + Mob Farm\n"
+                        value = "`!farm [on|off]` Toggle BT + Mob Farm | `!smartbt [on|off]` Auto-zone\n"
                             .. "`!mob <name|all> [add]` Target mob(s) (e.g. `!mob crusher`)\n"
                             .. "`!autohit [on|off]` | `!tpnpc [on|off]` | `!split [on|off]` | `!cycle [on|off]`\n"
                             .. "`!mq [on|off]` / `!mainquest` Auto Main Quest (+Auto Claim) | `!mqeta` | `!quest`\n"
@@ -10351,7 +10603,15 @@ local function initExtendedModules()
 
             elseif cmd == "!btzone" then
                 if not a1 then
-                    return replyRemote("BT Farm Zone", "Current: **" .. (smartBTZones[smartBTZoneIdx] and smartBTZones[smartBTZoneIdx].label or "?") .. "**\nOptions: `water, fire, ice, tornado, lava, greenfire, acid, lava2`.", 0x3B82F6, replyMsgId)
+                    local az = GH.getActiveBTFarmZone(nil)
+                    local curTxt = extState.smartBTAuto and ("Auto (" .. (az.summary or az.label) .. ")") or (smartBTZones[smartBTZoneIdx] and smartBTZones[smartBTZoneIdx].label or "?")
+                    return replyRemote("BT Farm Zone", "Current: **" .. curTxt .. "**\nOptions: `auto, water, fire, ice, tornado, lava, greenfire, acid, lava2`.", 0x3B82F6, replyMsgId)
+                elseif a1 == "auto" or a1 == "smart" then
+                    setToggleRemote("smartBTAuto", true)
+                    local env = getMainEnv()
+                    local plan = env and env._G and env._G.ClientPlrData and GH.computeSmartBTPlan(env._G.ClientPlrData)
+                    reactDiscordAck(replyMsgId)
+                    return replyRemote("Super Smart BT Enabled", plan and ("Picked: **" .. plan.summary .. "**") or "Calculating optimal BT zone automatically.", 0x22C55E, replyMsgId)
                 end
                 local matchedIdx = nil
                 for idx, z in ipairs(smartBTZones) do
@@ -10361,11 +10621,12 @@ local function initExtendedModules()
                     end
                 end
                 if matchedIdx and extState.fn.setSmartBTZone then
+                    setToggleRemote("smartBTAuto", false)
                     local picked = extState.fn.setSmartBTZone(matchedIdx)
                     reactDiscordAck(replyMsgId)
-                    return replyRemote("BT Zone Updated", "BT Farm Zone -> **" .. picked.label .. "**", 0x22C55E, replyMsgId)
+                    return replyRemote("BT Zone Updated", "BT Farm Zone -> **" .. picked.label .. "** (Manual)", 0x22C55E, replyMsgId)
                 end
-                return replyRemote("Unknown BT Zone", "Options: water, fire, ice, tornado, lava, greenfire, acid, lava2.", 0xF59E0B, replyMsgId)
+                return replyRemote("Unknown BT Zone", "Options: auto, water, fire, ice, tornado, lava, greenfire, acid, lava2.", 0xF59E0B, replyMsgId)
 
             elseif cmd == "!mob" then
                 if not a1 then
@@ -10839,6 +11100,7 @@ teardownAll = function()
     extState.cpuSaverEnabled = false
     extState.remotePaused = false
     extState.stopOnGoal = false
+    extState.smartBTAuto = false
     pcall(function() game:GetService("RunService"):Set3dRenderingEnabled(true) end)
     local ch = LocalPlayer.Character
     local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
