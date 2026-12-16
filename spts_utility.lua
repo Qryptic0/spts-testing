@@ -211,6 +211,7 @@ local extState = {
     goalUserSet = false,
     smartFarmSwapTools = true,
     smartBTAuto = false,
+    smartProbe = nil,
     lastGoalAlert = nil,
     goalPendingTag = nil,
     goalReachedAt = nil,
@@ -1484,7 +1485,7 @@ local farmGroup = createGroup(pageZones, 3, "BT + Mob Farm & 10T Hop", true)
 createToggle(farmGroup, "BT + Mob Farm", "Trains BT until Escape HP%, then farms mobs to 100%.", smartBTFarm, function(v)
     smartBTFarm = v
     smartFarmState = "BT"
-    GH.smartProbe = nil
+    extState.smartProbe = nil
     if not v and not activeZoneStat then
         stopActiveZoneTools("BT")
         stopActiveZoneTools("FS")
@@ -1492,7 +1493,7 @@ createToggle(farmGroup, "BT + Mob Farm", "Trains BT until Escape HP%, then farms
 end, "smartBTFarm")
 createToggle(farmGroup, "Super Smart BT (Auto Zone)", "Calculates MaxHP & Chains to pick the highest BT zone you survive (keeps selected targets).", extState.smartBTAuto, function(v)
     extState.smartBTAuto = v
-    GH.smartProbe = nil
+    extState.smartProbe = nil
     if v and smartBTFarm then
         smartFarmState = "BT"
     end
@@ -5432,12 +5433,12 @@ task.spawn(function()
                 local use10THopInstead = extState.hopOn10TLowHP and activePart == "LavaPart2"
                 if not use10THopInstead and smartFarmState == "BT" and hpPct <= (activeEscapePct / 100) then
                     smartFarmState = "BULLY"
-                    GH.smartProbe = nil
+                    extState.smartProbe = nil
                     GH.smartMobArrive = tick()
                     tpTo(getMobAreaCFrame(mobKeys[GH.smartMobIdx]))
                 elseif smartFarmState == "BULLY" and hpPct >= 0.99 then
                     smartFarmState = "BT"
-                    GH.smartProbe = nil
+                    extState.smartProbe = nil
                     stopSoulAttackNPC()
                 end
 
@@ -5449,10 +5450,10 @@ task.spawn(function()
                     end
                     -- Live zero-gain & tick-damage self-calibration in Super Smart BT
                     if extState.smartBTAuto and data and btPart and isInsidePart(root.Position, btPart) and activePlan.lockKey then
-                        local pr = GH.smartProbe
+                        local pr = extState.smartProbe
                         local curBT = data.BodyToughness or 0
                         if not pr or pr.lockKey ~= activePlan.lockKey then
-                            GH.smartProbe = { lockKey = activePlan.lockKey, enterBT = curBT, lastHP = hum.Health, zeroHits = 0 }
+                            extState.smartProbe = { lockKey = activePlan.lockKey, enterBT = curBT, lastHP = hum.Health, zeroHits = 0 }
                         else
                             local dHP = pr.lastHP - hum.Health
                             if dHP > 0.5 then
@@ -5463,7 +5464,7 @@ task.spawn(function()
                                         pr.zeroHits += 1
                                         if pr.zeroHits >= ((hitPct >= 15) and 1 or 2) then
                                             GH.smartZoneLocks[activePlan.lockKey] = activePlan.minReq
-                                            GH.smartProbe = nil
+                                            extState.smartProbe = nil
                                             GH.computeSmartBTPlan(data)
                                         end
                                     else
@@ -5532,7 +5533,7 @@ task.spawn(function()
             task.wait((activePart == "LavaPart2" and smartFarmState == "BT") and 0.05 or 0.15)
         else
             GH.smartActiveMobKey = nil
-            GH.smartProbe = nil
+            extState.smartProbe = nil
             task.wait((extState.hopOn10TLowHP and targeting10T) and 0.05 or 0.3)
         end
     end
