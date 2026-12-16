@@ -3030,12 +3030,13 @@ function GH.computeSmartBTPlan(data)
 
     GH.smartZoneLocks = GH.smartZoneLocks or {}
     GH.smartZoneObsPct = GH.smartZoneObsPct or {}
+    local maxTickPct = (btVal < 1e4) and 75 or 82
 
     local best = nil
     for zIdx, zEntry in ipairs(smartBTZones) do
         local zPart = findZonePart("BodyToughness", zEntry.part)
         if zPart then
-            -- 1) Bare zone candidate (supports 1-tick survival when MaxHP covers <= 82% tick damage)
+            -- 1) Bare zone candidate (supports 1-tick survival when MaxHP covers <= maxTickPct% tick damage)
             local tEntry = type(btTrain) == "table" and btTrain[zIdx] or nil
             local rawDmg = (tEntry and tEntry.Damage) or GH.BT_FALLBACK_DMG[zIdx] or 50
             local minReq = rawDmg * 2
@@ -3049,7 +3050,7 @@ function GH.computeSmartBTPlan(data)
                 local estPct = (effMaxHP > 0) and ((estDmg / effMaxHP) * 100) or 100
                 local obsPct = GH.smartZoneObsPct[bareKey] or 0
                 local worstPct = math.max(estPct, obsPct)
-                if worstPct <= 82 then
+                if worstPct <= maxTickPct then
                     local btTick = giveBase * btMult
                     if not best or btTick > best.btPerTick or (btTick == best.btPerTick and worstPct < best.worstPct) then
                         best = {
@@ -3077,7 +3078,7 @@ function GH.computeSmartBTPlan(data)
                             local estPct = (effMaxHP > 0) and ((estDmg / effMaxHP) * 100) or 100
                             local obsPct = GH.smartZoneObsPct[cKey] or 0
                             local worstPct = math.max(estPct, obsPct)
-                            if worstPct <= 82 then
+                            if worstPct <= maxTickPct then
                                 local btTick = giveMulti * (2 ^ (zIdx - 1)) * btMult
                                 if not best or btTick > best.btPerTick or (btTick == best.btPerTick and worstPct < best.worstPct) then
                                     best = {
@@ -3143,7 +3144,7 @@ function GH.getSafeHealBTZone(data, activeZIdx, activeChain)
                     if not best or btTick > best.btPerTick or (btTick == best.btPerTick and worstPct < best.worstPct) then
                         best = {
                             zIdx = zIdx, label = zEntry.label, short = GH.BT_SHORT_LABELS[zIdx] or zEntry.label,
-                            part = zEntry.part, chain = 0, worstPct = worstPct, btPerTick = btTick,
+                            part = zEntry.part, chain = 0, key = bareKey, worstPct = worstPct, btPerTick = btTick,
                         }
                     end
                 end
@@ -3165,7 +3166,7 @@ function GH.getSafeHealBTZone(data, activeZIdx, activeChain)
                                 if not best or btTick > best.btPerTick or (btTick == best.btPerTick and worstPct < best.worstPct) then
                                     best = {
                                         zIdx = zIdx, label = zEntry.label, short = GH.BT_SHORT_LABELS[zIdx] or zEntry.label,
-                                        part = zEntry.part, chain = cIdx, worstPct = worstPct, btPerTick = btTick,
+                                        part = zEntry.part, chain = cIdx, key = cKey, worstPct = worstPct, btPerTick = btTick,
                                     }
                                 end
                             end
@@ -3185,6 +3186,10 @@ function GH.getActiveBTFarmZone(data)
             plan = GH.computeSmartBTPlan(data)
         end
         if plan then return plan end
+        return {
+            zIdx = 0, label = "Push Up (Safe)", short = "PushUp",
+            part = nil, chain = 0, effEscapePct = smartEscapePct, summary = "PushUp [Safe Starter]",
+        }
     end
     local btCfg = smartBTZones[smartBTZoneIdx] or smartBTZones[1]
     return {
@@ -5628,6 +5633,16 @@ task.spawn(function()
 
                 if smartFarmState == "BT" then
                     GH.smartActiveMobKey = nil
+                    if (activePlan.zIdx or 0) == 0 or not activePart then
+                        local safeCF = get10THopSafeCFrame()
+                        if (root.Position - safeCF.Position).Magnitude > 60 then
+                            tpTo(safeCF)
+                        end
+                        if (tick() - (GH.lastSmartSwapTick or 0)) >= 0.65 then
+                            GH.lastSmartSwapTick = tick()
+                            task.spawn(equipToolByName, "Push Up", true)
+                        end
+                    else
                     local btPart = findZonePart("BodyToughness", activePart)
                     if btPart and not isInsidePart(root.Position, btPart) then
                         tpTo(CFrame.new(btPart.Position + Vector3.new(0, 2, 0)))
@@ -5655,6 +5670,14 @@ task.spawn(function()
                                         pr.enterBT = curBT
                                         pr.zeroHits = 0
                                     end
+                                end
+                                if (hum.Health <= dHP * 1.15 or hitPct > 82) and not use10THopInstead then
+                                    extState.smartProbe = nil
+                                    GH.computeSmartBTPlan(data)
+                                    smartFarmState = healOpt.state
+                                    GH.smartSafeBTPlan = nil
+                                    GH.safeBTProbe = nil
+                                    clearZonePlatform()
                                 end
                             end
                             pr.lastHP = hum.Health
@@ -5689,6 +5712,7 @@ task.spawn(function()
                             GH.lastSmartSwapTick = tick()
                             task.spawn(equipToolByName, "BTWeight", true)
                         end
+                    end
                     end
                 elseif smartFarmState == "BULLY" then
                     local activeKey = mobKeys[GH.smartMobIdx]
@@ -5778,7 +5802,25 @@ task.spawn(function()
                     local safePart = safePlan and findZonePart("BodyToughness", safePlan.part) or nil
                     if safePart then
                         if not isInsidePart(root.Position, safePart) then
+                            GH.safeBTProbe = nil
                             tpTo(CFrame.new(safePart.Position + Vector3.new(0, 2, 0)))
+                        elseif safePlan.key then
+                            local spr = GH.safeBTProbe
+                            if not spr or spr.key ~= safePlan.key then
+                                GH.safeBTProbe = { key = safePlan.key, lastHP = hum.Health, enterHP = hum.Health, enterTs = tick() }
+                            else
+                                local dHP = spr.lastHP - hum.Health
+                                if dHP > 0.5 then
+                                    local hitPct = (dHP / hum.MaxHealth) * 100
+                                    GH.smartZoneObsPct[safePlan.key] = math.max(GH.smartZoneObsPct[safePlan.key] or 0, math.max(0.6, hitPct))
+                                    GH.safeBTProbe = nil
+                                elseif (tick() - spr.enterTs) >= 3.0 and hum.Health <= spr.enterHP then
+                                    GH.smartZoneObsPct[safePlan.key] = math.max(GH.smartZoneObsPct[safePlan.key] or 0, 0.6)
+                                    GH.safeBTProbe = nil
+                                else
+                                    spr.lastHP = hum.Health
+                                end
+                            end
                         end
                         if (safePlan.chain or 0) > 0 then
                             if (tick() - (GH.lastSmartSwapTick or 0)) >= 0.45 then
@@ -5804,6 +5846,7 @@ task.spawn(function()
                             GH.lastBTW = nil
                         end
                     else
+                        GH.safeBTProbe = nil
                         if char:FindFirstChild("BTWeight") then
                             pcall(function() hum:UnequipTools() end)
                             GH.lastBTW = nil
@@ -5811,6 +5854,10 @@ task.spawn(function()
                         local safeCF = get10THopSafeCFrame()
                         if (root.Position - safeCF.Position).Magnitude > 60 then
                             tpTo(safeCF)
+                        end
+                        if (tick() - (GH.lastSmartSwapTick or 0)) >= 0.65 then
+                            GH.lastSmartSwapTick = tick()
+                            task.spawn(equipToolByName, "Push Up", true)
                         end
                     end
                 end
@@ -6174,7 +6221,7 @@ task.spawn(function()
                     zoneStatus = zoneStatus .. " (Healing FS -> " .. (bestFS and bestFS.name or "Starter") .. ")"
                 elseif smartFarmState == "BT_SAFE" then
                     local sp = extState.smartSafeBTPlan
-                    zoneStatus = zoneStatus .. " (Safe BT -> " .. (sp and (sp.short .. (sp.chain > 0 and (" C" .. tostring(sp.chain)) or "")) or "SafeSpot") .. ")"
+                    zoneStatus = zoneStatus .. " (Safe BT -> " .. (sp and (sp.short .. (sp.chain > 0 and (" C" .. tostring(sp.chain)) or "")) or "PushUp Safe") .. ")"
                 else
                     zoneStatus = zoneStatus .. " (" .. smartFarmState .. ")"
                 end
