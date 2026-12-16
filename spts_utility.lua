@@ -2848,6 +2848,162 @@ local function getMainEnv()
     return nil
 end
 
+-- === STATS TAB: Token Multiplier Upgrades (ETA per stat + Auto-Buy) ===
+-- Game buy call (decompiled shop): RemoteEvent:FireServer({ "StatMultiplier", "<BT|FS|MS|JF|PP>" }),
+-- only sent when Token >= Next_<code>Multiplier_Price. Runs in its own closure: no new top-level locals.
+extState.multStats = {
+    { code = "PP", key = "PS", label = "Psychic Power (PS)" },
+    { code = "BT", key = "BT", label = "Body Toughness (BT)" },
+    { code = "FS", key = "FS", label = "Fist Strength (FS)" },
+    { code = "MS", key = "MS", label = "Movement Speed (MS)" },
+    { code = "JF", key = "JF", label = "Jump Force (JF)" },
+}
+extState.multEtaStat = extState.multEtaStat or "PP"
+extState.autoBuyStats = extState.autoBuyStats or { PP = true }
+extState.autoBuyMult = extState.autoBuyMult or false
+;(function()
+    local ms = extState.multStats
+    local function findSpec(code)
+        for _, s in ipairs(ms) do if s.code == code then return s end end
+        return ms[1]
+    end
+    local function multInfo(data, code)
+        local inv = type(data.Inventory) == "table" and data.Inventory or {}
+        return tonumber(inv[code .. "Multiplier"]) or 1,
+            tonumber(data["Next_" .. code .. "Multiplier_Multi"]),
+            tonumber(data["Next_" .. code .. "Multiplier_Price"])
+    end
+    local function fmtMultX(m)
+        if type(m) ~= "number" then return "--" end
+        return (m < 1e5) and (tostring(math.floor(m)) .. "x") or (fmtNum(m) .. "x")
+    end
+
+    local grp = createGroup(pageStats, 3, "Token Multiplier Upgrades", true)
+
+    local etaRow = grp.makeRowBase("ETA For Stat", "Which multiplier upgrade to show the token ETA for.", 152, 58)
+    local EtaBtn = createDropdownPill(etaRow, UDim2.new(0, 132, 0, 30), UDim2.new(1, -146, 0.5, -15), findSpec(extState.multEtaStat).key)
+    cfgApi.btns.MultEtaBtn = EtaBtn
+    EtaBtn.Activated:Connect(function()
+        openDropdown(EtaBtn, ms, function(_, opt) return opt.code == extState.multEtaStat end, function(_, opt)
+            extState.multEtaStat = opt.code
+            EtaBtn.Text = opt.key
+            if extState.fn.refreshMultPanel then extState.fn.refreshMultPanel() end
+        end, 168)
+    end)
+
+    local function autoBuyLabel()
+        local parts = {}
+        for _, s in ipairs(ms) do
+            if extState.autoBuyStats[s.code] then table.insert(parts, s.key) end
+        end
+        return #parts == 0 and "None" or table.concat(parts, ", ")
+    end
+    local buyRow = grp.makeRowBase("Auto-Buy Stats", "Multipliers Auto-Buy may purchase (multi-select).", 152, 58)
+    local BuyStatsBtn = createDropdownPill(buyRow, UDim2.new(0, 132, 0, 30), UDim2.new(1, -146, 0.5, -15), autoBuyLabel())
+    cfgApi.btns.AutoBuyStatsBtn = BuyStatsBtn
+    extState.fn.autoBuyLabel = autoBuyLabel
+    BuyStatsBtn.Activated:Connect(function()
+        openDropdown(BuyStatsBtn, ms, function(_, opt) return extState.autoBuyStats[opt.code] == true end, function(_, opt)
+            extState.autoBuyStats[opt.code] = (not extState.autoBuyStats[opt.code]) or nil
+            BuyStatsBtn.Text = autoBuyLabel()
+        end, 168, true)
+    end)
+
+    createToggle(grp, "Auto-Buy Multipliers", "Buys the cheapest selected multiplier whenever you have enough tokens.", extState.autoBuyMult, function(v)
+        extState.autoBuyMult = v
+    end, "autoBuyMult")
+
+    local outWrap = Instance.new("Frame")
+    outWrap.Size = UDim2.new(1, 0, 0, 0)
+    outWrap.AutomaticSize = Enum.AutomaticSize.Y
+    outWrap.BackgroundTransparency = 1
+    outWrap.LayoutOrder = grp.nextOrder()
+    outWrap.Parent = grp.frame
+    addPad(outWrap, 10, 14, 12, 14)
+
+    local Out = Instance.new("TextLabel")
+    Out.Size = UDim2.new(1, 0, 0, 0)
+    Out.AutomaticSize = Enum.AutomaticSize.Y
+    Out.BackgroundTransparency = 1
+    Out.TextXAlignment = Enum.TextXAlignment.Left
+    Out.TextYAlignment = Enum.TextYAlignment.Top
+    Out.TextWrapped = true
+    Out.TextColor3 = THEME.AccentBright
+    Out.Font = Enum.Font.BuilderSansMedium
+    Out.TextSize = 12
+    Out.Text = "Tokens: --\nNext: --\nETA: ---"
+    Out.Parent = outWrap
+
+    local lastBuyTs, lastBuyMsg = 0, nil
+
+    local function refresh()
+        local env = getMainEnv()
+        local data = env and env._G and env._G.ClientPlrData
+        if not data then
+            Out.Text = "Waiting for player data..."
+            return
+        end
+        local tok = tonumber(data.Token) or 0
+        local tokRate = getRate("TOK", 10, true) or 0
+
+        -- Auto-Buy: cheapest affordable selected stat, at most one purchase per 2.5s (lets data refresh)
+        if extState.autoBuyMult and (tick() - lastBuyTs) >= 2.5 then
+            local pick, pickPrice = nil, math.huge
+            for _, s in ipairs(ms) do
+                if extState.autoBuyStats[s.code] then
+                    local _, nx, price = multInfo(data, s.code)
+                    if nx and price and price > 0 and tok >= price and price < pickPrice then
+                        pick, pickPrice = s, price
+                    end
+                end
+            end
+            if pick then
+                lastBuyTs = tick()
+                local _, nx = multInfo(data, pick.code)
+                RemoteEvent:FireServer({ "StatMultiplier", pick.code })
+                lastBuyMsg = string.format("Bought %s %s for %s tokens", pick.key, fmtMultX(nx), fmtNum(pickPrice))
+                if extState.fn.sendDiscordAlert and extState.discord and extState.discord.alertsEnabled then
+                    pcall(extState.fn.sendDiscordAlert, "Multiplier Bought", lastBuyMsg, 0x22C55E)
+                end
+            end
+        end
+
+        local spec = findSpec(extState.multEtaStat)
+        local cur, nx, price = multInfo(data, spec.code)
+        local lines = {}
+        if not (nx and price and price > 0) then
+            table.insert(lines, string.format("%s: %s (no further upgrade)", spec.key, fmtMultX(cur)))
+            table.insert(lines, string.format("Tokens: %s", fmtNum(tok)))
+        else
+            local pct = math.min(100, tok / price * 100)
+            local need = math.max(0, price - tok)
+            table.insert(lines, string.format("%s: %s -> %s for %s tokens", spec.key, fmtMultX(cur), fmtMultX(nx), fmtNum(price)))
+            table.insert(lines, string.format("Tokens: %s (%.1f%%) | Need: %s", fmtNum(tok), pct, fmtNum(need)))
+            if need == 0 then
+                table.insert(lines, "ETA: Ready to buy now")
+            elseif tokRate > 0 then
+                table.insert(lines, string.format("Rate: %s/hr | ETA: %s", fmtNum(tokRate * 3600), fmtTime(need / tokRate)))
+            else
+                table.insert(lines, "ETA: --- (not earning tokens right now)")
+            end
+        end
+        if lastBuyMsg and (tick() - lastBuyTs) < 30 then
+            table.insert(lines, lastBuyMsg)
+        end
+        Out.Text = table.concat(lines, "\n")
+    end
+    extState.fn.refreshMultPanel = refresh
+
+    task.spawn(function()
+        while ScreenGui.Parent do
+            -- Auto-Buy keeps running while hidden; the label refresh is cheap (1 Hz)
+            local okR, errR = pcall(refresh)
+            if not okR then warn("[SPTS] Multiplier panel: " .. tostring(errR)) end
+            task.wait(1)
+        end
+    end)
+end)()
+
 function GH.hasOwnedTool(toolName)
     local char = LocalPlayer.Character
     local bp = LocalPlayer:FindFirstChild("Backpack")
@@ -7843,6 +7999,7 @@ local function initExtendedModules()
         "revealInvis", "playerESP", "espChams", "fullbright", "eyeDarkMode",
         "lowRender", "clearTrees", "unlockZoom", "ctrlClickTP", "noclip",
         "safeEscapeEnabled", "proxGuardEnabled", "autoExecOnHop", "autoPopHopEnabled",
+        "autoBuyMult",
     }
 
     local function copySelectedKeys(setTbl)
@@ -7896,7 +8053,16 @@ local function initExtendedModules()
                 proxGuardEnabled = extState.proxGuardEnabled,
                 autoExecOnHop = extState.autoExecOnHop,
                 autoPopHopEnabled = extState.autoPopHopEnabled,
+                autoBuyMult = extState.autoBuyMult,
             },
+            autoBuyStats = (function()
+                local list = {}
+                for _, s in ipairs(extState.multStats or {}) do
+                    if extState.autoBuyStats and extState.autoBuyStats[s.code] then table.insert(list, s.code) end
+                end
+                return list
+            end)(),
+            multEtaStat = extState.multEtaStat,
             activeZoneStat = activeZoneStat,
             smartBTZoneIdx = smartBTZoneIdx,
             smartEscapePct = smartEscapePct,
@@ -8064,6 +8230,25 @@ local function initExtendedModules()
             if cfgApi.btns.HopSourceBtn then cfgApi.btns.HopSourceBtn.Text = extState.hopSourceOptions[extState.hopSourceIdx].label end
         end
 
+        if type(data.autoBuyStats) == "table" then
+            local valid, set = {}, {}
+            for _, s in ipairs(extState.multStats or {}) do valid[s.code] = s end
+            for _, c in ipairs(data.autoBuyStats) do
+                if valid[tostring(c)] then set[tostring(c)] = true end
+            end
+            extState.autoBuyStats = set
+            if cfgApi.btns.AutoBuyStatsBtn and extState.fn.autoBuyLabel then
+                cfgApi.btns.AutoBuyStatsBtn.Text = extState.fn.autoBuyLabel()
+            end
+        end
+        if type(data.multEtaStat) == "string" then
+            for _, s in ipairs(extState.multStats or {}) do
+                if s.code == data.multEtaStat then
+                    extState.multEtaStat = s.code
+                    if cfgApi.btns.MultEtaBtn then cfgApi.btns.MultEtaBtn.Text = s.key end
+                end
+            end
+        end
         if type(data.toggles) == "table" then
             for _, key in ipairs(toggleKeys) do
                 local val = data.toggles[key]
