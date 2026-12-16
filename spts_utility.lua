@@ -2832,21 +2832,32 @@ function GH.getTargetFistWeightTier(data)
     return bestTier, nextEntry
 end
 
-function GH.equipBestFistWeight(data)
-    if not autoBestFistWeight then return 0 end
+function GH.equipBestFistWeight(data, forceApply)
+    if not (autoBestFistWeight or forceApply) then return 0 end
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not (char and hum and hum.Health > 0 and data and GH.hasOwnedTool("Fist Training2")) then return 0 end
 
+    if not char:FindFirstChild("Fist Training2") then
+        GH.lastFistW = nil
+        return 0
+    end
+
     local bestTier = GH.getTargetFistWeightTier(data)
-    if GH.lastFistW ~= bestTier then
+    if bestTier > 0 and GH.lastFistW ~= bestTier then
         RemoteEvent:FireServer({ "FistWeight_Request", bestTier })
         GH.lastFistW = bestTier
+    end
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    local fwf = sg and sg:FindFirstChild("FistUpgradeFrame")
+    if fwf and fwf.Visible then
+        fwf.Visible = false
     end
     return bestTier
 end
 
-function GH.getBestBTChainSetup(data)
+function GH.getBestBTChainSetup(data, ignoreToggle)
     local btTrain = ClientDataStorage and ClientDataStorage.BT_Training
     local btChains = ClientDataStorage and ClientDataStorage.BT_Weight
     if not (data and type(btTrain) == "table") then return 0, nil, 0 end
@@ -2866,7 +2877,7 @@ function GH.getBestBTChainSetup(data)
         end
     end
 
-    if not autoBestBTWeight or not GH.hasOwnedTool("BTWeight") or type(btChains) ~= "table" then
+    if not (autoBestBTWeight or ignoreToggle) or not GH.hasOwnedTool("BTWeight") or type(btChains) ~= "table" then
         return 0, bestNoChainIdx, bestNoChainGain
     end
 
@@ -2894,16 +2905,27 @@ function GH.getBestBTChainSetup(data)
     return bestChain, bestZoneIdx, bestGain
 end
 
-function GH.equipBestBTWeight(data)
-    if not autoBestBTWeight then return 0 end
+function GH.equipBestBTWeight(data, forceApply)
+    if not (autoBestBTWeight or forceApply) then return 0 end
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not (char and hum and hum.Health > 0 and data and GH.hasOwnedTool("BTWeight")) then return 0 end
 
-    local bestChain = GH.getBestBTChainSetup(data)
-    if GH.lastBTW ~= bestChain then
+    if not char:FindFirstChild("BTWeight") then
+        GH.lastBTW = nil
+        return 0
+    end
+
+    local bestChain = GH.getBestBTChainSetup(data, forceApply)
+    if bestChain > 0 and (GH.lastBTW ~= bestChain or not char:FindFirstChild("SPTS_BT_Weight")) then
         RemoteEvent:FireServer({ "BTWeight_Request", bestChain })
         GH.lastBTW = bestChain
+    end
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    local btwf = sg and sg:FindFirstChild("BTWeightFrame")
+    if btwf and btwf.Visible then
+        btwf.Visible = false
     end
     return bestChain
 end
@@ -3176,11 +3198,23 @@ local function equipToolByName(toolName, activate)
 
     local tool = char:FindFirstChild(toolName) or (bp and bp:FindFirstChild(toolName))
     if tool and tool:IsA("Tool") then
+        local newlyEquipped = false
         if tool.Parent ~= char then
             hum:EquipTool(tool)
-            task.wait(0.1)
+            newlyEquipped = true
+            task.wait(0.12)
         end
-        if activate then
+        if toolName == "BTWeight" then
+            if newlyEquipped then GH.lastBTW = nil end
+            local env = getMainEnv()
+            local data = env and env._G and env._G.ClientPlrData
+            if data then GH.equipBestBTWeight(data, true) end
+        elseif toolName == "Fist Training2" then
+            if newlyEquipped then GH.lastFistW = nil end
+            local env = getMainEnv()
+            local data = env and env._G and env._G.ClientPlrData
+            if data then GH.equipBestFistWeight(data, true) end
+        elseif activate then
             pcall(function() tool:Activate() end)
         end
         return true
@@ -5228,8 +5262,8 @@ task.spawn(function()
                         tpTo(CFrame.new(btPart.Position + Vector3.new(0, 2, 0)))
                     end
                     if extState.smartFarmSwapTools and (tick() - (GH.lastSmartSwapTick or 0)) >= 0.45 then
-                        GH.lastSmartSwapTick = tick()
-                        if GH.hasOwnedTool("BTWeight") then
+                        if (not char:FindFirstChild("BTWeight") or not char:FindFirstChild("SPTS_BT_Weight")) and GH.hasOwnedTool("BTWeight") then
+                            GH.lastSmartSwapTick = tick()
                             task.spawn(equipToolByName, "BTWeight", true)
                         end
                     end
@@ -5250,8 +5284,8 @@ task.spawn(function()
                         tpTo(mobCF)
                     end
                     if extState.smartFarmSwapTools and (tick() - (GH.lastSmartSwapTick or 0)) >= 0.45 then
-                        GH.lastSmartSwapTick = tick()
-                        if GH.hasOwnedTool("Fist Training2") then
+                        if (not char:FindFirstChild("Fist Training2") or not GH.lastFistW) and GH.hasOwnedTool("Fist Training2") then
+                            GH.lastSmartSwapTick = tick()
                             task.spawn(equipToolByName, "Fist Training2", true)
                         end
                     end
