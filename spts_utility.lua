@@ -35,7 +35,7 @@ local npcMaxRange = 80
 local combatTargetIdx = 1
 
 local smartBTFarm = false
-local smartFarmState = "BT" -- "BT" | "BULLY"
+local smartFarmState = "BT" -- "BT" | "BULLY" | "PS"
 local smartBTZones = {
     { label = "100 Water",     part = "Water" },
     { label = "10K Fire",      part = "FirePart" },
@@ -210,6 +210,7 @@ local extState = {
     stopOnGoal = false,
     goalUserSet = false,
     smartFarmSwapTools = true,
+    smartFarmHealPS = false,
     smartBTAuto = false,
     smartProbe = nil,
     lastGoalAlert = nil,
@@ -1482,13 +1483,14 @@ ZoneStatusLbl.TextSize = 12
 ZoneStatusLbl.Parent = zoneReadoutWrap
 
 local farmGroup = createGroup(pageZones, 3, "BT + Mob Farm & 10T Hop", true)
-createToggle(farmGroup, "BT + Mob Farm", "Trains BT until Escape HP%, then farms mobs to 100%.", smartBTFarm, function(v)
+createToggle(farmGroup, "BT + Mob Farm", "Trains BT until Escape HP%, then farms mobs or heals in PS.", smartBTFarm, function(v)
     smartBTFarm = v
     smartFarmState = "BT"
     extState.smartProbe = nil
     if not v and not activeZoneStat then
         stopActiveZoneTools("BT")
         stopActiveZoneTools("FS")
+        stopActiveZoneTools("PS")
     end
 end, "smartBTFarm")
 createToggle(farmGroup, "Super Smart BT (Auto Zone)", "Calculates MaxHP & Chains to pick the highest BT zone you survive (keeps selected targets).", extState.smartBTAuto, function(v)
@@ -1498,6 +1500,20 @@ createToggle(farmGroup, "Super Smart BT (Auto Zone)", "Calculates MaxHP & Chains
         smartFarmState = "BT"
     end
 end, "smartBTAuto")
+createToggle(farmGroup, "Heal in PS Zone (No Mobs)", "Instead of mobs, heals to 100% HP in best unlocked Psychic zone while meditating.", extState.smartFarmHealPS, function(v)
+    extState.smartFarmHealPS = v
+    if not v and smartFarmState == "PS" then
+        smartFarmState = "BT"
+        extState.smartProbe = nil
+        if not activeZoneStat then
+            stopActiveZoneTools("PS")
+        end
+    elseif v and smartBTFarm and smartFarmState == "BULLY" then
+        smartFarmState = "PS"
+        extState.smartProbe = nil
+        stopSoulAttackNPC()
+    end
+end, "smartFarmHealPS")
 createToggle(farmGroup, "Swap Chain / Dumbbell", "Equips BT Chains in BT zone and Dumbbells while healing on mobs.", extState.smartFarmSwapTools, function(v)
     extState.smartFarmSwapTools = v
 end, "smartFarmSwapTools")
@@ -1735,7 +1751,7 @@ addPad(GoalBox, 0, 10, 0, 10)
 createToggle(calcGroup, "Stop Farm on Goal", "Stops zones, farms, quests & combat and teleports to SafeZone when reached.", extState.stopOnGoal, function(v)
     if not v then
         extState.stopOnGoal = false
-    extState.smartBTAuto = false
+        extState.smartBTAuto = false
         if extState.fn.saveDiscordSession then extState.fn.saveDiscordSession() end
         return
     end
@@ -1747,14 +1763,12 @@ createToggle(calcGroup, "Stop Farm on Goal", "Stops zones, farms, quests & comba
     local curVal = tonumber(curMap[statKey])
     if not gv or gv <= 0 then
         extState.stopOnGoal = false
-    extState.smartBTAuto = false
         if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
         extState.goalMsgUntil = tick() + 3
         if cfgApi.btns.CalcOutput then cfgApi.btns.CalcOutput.Text = "Enter a valid positive Goal Target before enabling Auto-Stop." end
         return
     elseif curVal and curVal >= gv then
         extState.stopOnGoal = false
-    extState.smartBTAuto = false
         if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
         extState.goalMsgUntil = tick() + 3
         if cfgApi.btns.CalcOutput then cfgApi.btns.CalcOutput.Text = string.format("Already at/above %s %s (%s) — enter a higher target first.", statKey, fmtNum(gv), fmtNum(curVal)) end
@@ -1802,7 +1816,6 @@ GoalBox.FocusLost:Connect(function()
         local curVal = tonumber(curMap[statKey])
         if not gv or gv <= 0 or (curVal and curVal >= gv) then
             extState.stopOnGoal = false
-    extState.smartBTAuto = false
             if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
         end
     end
@@ -1826,7 +1839,6 @@ end)
 
 extState.fn.stopAllForGoal = function()
     extState.stopOnGoal = false
-    extState.smartBTAuto = false
     if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
     if extState.fn.setZone then extState.fn.setZone(nil) end
     for _, k in ipairs({
@@ -1900,12 +1912,10 @@ extState.fn.setGoal = function(statKey, valStr, stopWhenDone)
         local curVal = tonumber(curMap[canonicalKey])
         if not gv or gv <= 0 then
             extState.stopOnGoal = false
-    extState.smartBTAuto = false
             if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
             return false, "Target `" .. tostring(GoalBox.Text) .. "` is invalid.", canonicalKey, GoalBox.Text
         elseif curVal and curVal >= gv then
             extState.stopOnGoal = false
-    extState.smartBTAuto = false
             if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
             return false, string.format("**%s** is already `%s` (target `%s`) — set a higher target first.", canonicalKey, fmtNum(curVal), fmtNum(gv)), canonicalKey, GoalBox.Text
         end
@@ -1916,7 +1926,6 @@ extState.fn.setGoal = function(statKey, valStr, stopWhenDone)
         extState.goalPendingTag = canonicalKey .. ":" .. tostring(gv)
     elseif stopWhenDone == false then
         extState.stopOnGoal = false
-    extState.smartBTAuto = false
         if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
     end
     if extState.fn.saveDiscordSession then extState.fn.saveDiscordSession() end
@@ -4951,6 +4960,10 @@ local lastSoulTarget = nil
 local lastSoulTick = 0
 extState.fn.resetLoopTransientState = function()
     mqHealingWait = false
+    if smartFarmState == "PS" then
+        smartFarmState = "BT"
+        pcall(clearZonePlatform)
+    end
 end
 stopSoulAttackNPC = function()
     if lastSoulTarget then
@@ -5394,6 +5407,10 @@ task.spawn(function()
         end
 
         if extState.remotePaused then
+            if smartFarmState == "PS" then
+                smartFarmState = "BT"
+                if not activeZoneStat then stopActiveZoneTools("PS") end
+            end
             task.wait(0.35)
             continue
         end
@@ -5431,15 +5448,35 @@ task.spawn(function()
                 if GH.smartMobIdx > #mobKeys then GH.smartMobIdx = 1 end
 
                 local use10THopInstead = extState.hopOn10TLowHP and activePart == "LavaPart2"
+                local healMode = extState.smartFarmHealPS and "PS" or "BULLY"
                 if not use10THopInstead and smartFarmState == "BT" and hpPct <= (activeEscapePct / 100) then
-                    smartFarmState = "BULLY"
+                    smartFarmState = healMode
                     extState.smartProbe = nil
-                    GH.smartMobArrive = tick()
-                    tpTo(getMobAreaCFrame(mobKeys[GH.smartMobIdx]))
-                elseif smartFarmState == "BULLY" and hpPct >= 0.99 then
+                    clearZonePlatform()
+                    if healMode == "BULLY" then
+                        GH.smartMobArrive = tick()
+                        tpTo(getMobAreaCFrame(mobKeys[GH.smartMobIdx]))
+                    else
+                        GH.lastPsHealTick = 0
+                        GH.lastPsPlatCheck = 0
+                        if char:FindFirstChild("BTWeight") or char:FindFirstChild("Push Up") then
+                            pcall(function() hum:UnequipTools() end)
+                        end
+                    end
+                elseif (smartFarmState == "BULLY" or smartFarmState == "PS") and hpPct >= 0.99 then
+                    local wasPS = (smartFarmState == "PS")
                     smartFarmState = "BT"
                     extState.smartProbe = nil
                     stopSoulAttackNPC()
+                    if wasPS then
+                        clearZonePlatform()
+                        if not autoMed and not activeZoneStat then
+                            if char:FindFirstChild("Meditate") then
+                                pcall(function() hum:UnequipTools() end)
+                            end
+                            RemoteEvent:FireServer({ "Meditation_Request", false })
+                        end
+                    end
                 end
 
                 if smartFarmState == "BT" then
@@ -5528,10 +5565,41 @@ task.spawn(function()
                             task.spawn(equipToolByName, "Fist Training2", true)
                         end
                     end
+                elseif smartFarmState == "PS" then
+                    GH.smartActiveMobKey = nil
+                    local bestPS = data and getBestZone("PS", data) or nil
+                    if bestPS and bestPS.part and bestPS.part.Parent then
+                        if not isInsidePart(root.Position, bestPS.part) then
+                            if char:FindFirstChild("Meditate") then
+                                pcall(function() hum:UnequipTools() end)
+                                task.wait(0.05)
+                            end
+                            ensureAirPlatform(bestPS.part)
+                            tpTo(CFrame.new(bestPS.part.Position + Vector3.new(0, 2, 0)))
+                            task.wait(0.06)
+                        elseif (tick() - (GH.lastPsPlatCheck or 0)) >= 1.0 then
+                            GH.lastPsPlatCheck = tick()
+                            ensureAirPlatform(bestPS.part)
+                        end
+                    else
+                        clearZonePlatform()
+                        local safeCF = get10THopSafeCFrame()
+                        if (root.Position - safeCF.Position).Magnitude > 60 then
+                            tpTo(safeCF)
+                        end
+                    end
+                    if not char:FindFirstChild("Meditate") and (tick() - (GH.lastPsHealTick or 0)) >= 0.6 then
+                        GH.lastPsHealTick = tick()
+                        task.spawn(applyMeditation, true)
+                    end
                 end
             end
             task.wait((activePart == "LavaPart2" and smartFarmState == "BT") and 0.05 or 0.15)
         else
+            if smartFarmState == "PS" then
+                smartFarmState = "BT"
+                if not activeZoneStat then stopActiveZoneTools("PS") end
+            end
             GH.smartActiveMobKey = nil
             extState.smartProbe = nil
             task.wait((extState.hopOn10TLowHP and targeting10T) and 0.05 or 0.3)
@@ -5619,7 +5687,9 @@ function GH.updateShardTracker(data, nowTs)
     local fLbl = cfgApi.btns.FarmStatusLbl
     if fLbl then
         if smartBTFarm then
-            local phaseTxt = paused and "Paused (Guard)" or (smartFarmState == "BULLY" and "Healing on Mobs" or "Training BT")
+            local phaseTxt = paused and "Paused (Guard)"
+                or (smartFarmState == "PS" and "Healing + Training PS"
+                or (smartFarmState == "BULLY" and "Healing on Mobs" or "Training BT"))
             local planLine = (extState.smartBTAuto and GH.lastSmartPlan and GH.lastSmartPlan.summary)
                 and ("\nSuper Smart: " .. GH.lastSmartPlan.summary .. " (Esc " .. tostring(GH.lastSmartPlan.effEscapePct or smartEscapePct) .. "%)")
                 or ""
@@ -5855,7 +5925,12 @@ task.spawn(function()
                 local az = GH.getActiveBTFarmZone(data)
                 zoneStatus = (extState.smartBTAuto and ("Farm: Auto -> " .. (az.short or az.label)))
                     or ("Farm: " .. smartBTZones[smartBTZoneIdx].label)
-                zoneStatus = zoneStatus .. " (" .. smartFarmState .. ")"
+                if smartFarmState == "PS" then
+                    local bestPS = getBestZone("PS", data)
+                    zoneStatus = zoneStatus .. " (Healing PS -> " .. (bestPS and bestPS.name or "Starter") .. ")"
+                else
+                    zoneStatus = zoneStatus .. " (" .. smartFarmState .. ")"
+                end
             else
                 clearZonePlatform()
             end
@@ -7327,7 +7402,7 @@ local function initExtendedModules()
     local toggleKeys = {
         "autoTP", "autoFly", "autoRespawn", "tpBackOnRespawn", "antiIdle",
         "autoMS", "autoJF", "autoMed", "autoBestWeight", "autoBestBTWeight", "autoBestFistWeight", "autoConcealAura", "autoInvis",
-        "autoMainQuest", "autoQuestClaim", "smartBTFarm", "smartBTAuto", "smartFarmSwapTools", "hopOn10TLowHP",
+        "autoMainQuest", "autoQuestClaim", "smartBTFarm", "smartBTAuto", "smartFarmHealPS", "smartFarmSwapTools", "hopOn10TLowHP",
         "autoHitNPC", "tpToNPC", "useExtraSkills", "smartCombatLOS", "smartRepositionLOS", "splitAttacks", "combatCycleEnabled",
         "revealInvis", "playerESP", "espChams", "fullbright", "eyeDarkMode", "noFogBlur",
         "lowRender", "clearTrees", "hideBuildings", "hideAttackVFX", "hideClutter", "unlockZoom", "ctrlClickTP", "noclip",
@@ -9952,9 +10027,15 @@ local function initExtendedModules()
             if smartBTFarm then
                 local az = GH.getActiveBTFarmZone(nil)
                 local btz = extState.smartBTAuto and ("Auto: " .. (az.short or az.label)) or (smartBTZones[smartBTZoneIdx] and smartBTZones[smartBTZoneIdx].label or "BT")
-                table.insert(modeList, "BT+Mob (" .. btz .. ")")
-                primaryLabel = "BT Farm (" .. btz .. ")"
-                focusStats.BT = true; focusStats.SHD = true; primaryZoneStats.BT = true
+                local healTag = extState.smartFarmHealPS and "BT+PS" or "BT+Mob"
+                table.insert(modeList, healTag .. " (" .. btz .. ")")
+                primaryLabel = (extState.smartFarmHealPS and "BT+PS Farm (" or "BT Farm (") .. btz .. ")"
+                focusStats.BT = true; primaryZoneStats.BT = true
+                if extState.smartFarmHealPS then
+                    focusStats.PS = true; primaryZoneStats.PS = true
+                else
+                    focusStats.SHD = true
+                end
             end
             if activeZoneStat then
                 table.insert(modeList, "Zone " .. activeZoneStat)
@@ -10401,6 +10482,8 @@ local function initExtendedModules()
                 ["!farm"]      = { key = "smartBTFarm",        label = "BT + Mob Farm",     cur = function() return smartBTFarm end },
                 ["!btfarm"]    = { key = "smartBTFarm",        label = "BT + Mob Farm",     cur = function() return smartBTFarm end },
                 ["!smartbt"]   = { key = "smartBTAuto",        label = "Super Smart BT",    cur = function() return extState.smartBTAuto end },
+                ["!btps"]      = { key = "smartFarmHealPS",    label = "BT+PS Heal Mode",   cur = function() return extState.smartFarmHealPS end },
+                ["!healps"]    = { key = "smartFarmHealPS",    label = "BT+PS Heal Mode",   cur = function() return extState.smartFarmHealPS end },
                 ["!10thop"]    = { key = "hopOn10TLowHP",      label = "10T Low-HP Hop",    cur = function() return extState.hopOn10TLowHP end },
                 ["!mq"]        = { key = "autoMainQuest",      label = "Auto Main Quest",   cur = function() return autoMainQuest end, alsoOn = "autoQuestClaim" },
                 ["!mainquest"] = { key = "autoMainQuest",      label = "Auto Main Quest",   cur = function() return autoMainQuest end, alsoOn = "autoQuestClaim" },
@@ -10445,6 +10528,7 @@ local function initExtendedModules()
                         key = "combat",
                         name = "Combat, Farm & Quests",
                         value = "`!farm [on|off]` Toggle BT + Mob Farm | `!smartbt [on|off]` Auto-zone\n"
+                            .. "`!btps [on|off]` Heal in PS zone instead of farming mobs\n"
                             .. "`!mob <name|all> [add]` Target mob(s) (e.g. `!mob crusher`)\n"
                             .. "`!autohit [on|off]` | `!tpnpc [on|off]` | `!split [on|off]` | `!cycle [on|off]`\n"
                             .. "`!mq [on|off]` / `!mainquest` Auto Main Quest (+Auto Claim) | `!mqeta` | `!quest`\n"
@@ -10869,8 +10953,14 @@ local function initExtendedModules()
 
             elseif cmd == "!pause" then
                 extState.remotePaused = true
+                if smartFarmState == "PS" then
+                    smartFarmState = "BT"
+                end
                 zoneGeneration += 1
                 clearZonePlatform()
+                if not autoMed and activeZoneStat ~= "PS" then
+                    task.spawn(applyMeditation, false)
+                end
                 pcall(stopSoulAttackNPC)
                 local safeOpt = extState.safeDestOptions[extState.safeEscapeDestIdx] or extState.safeDestOptions[1]
                 local safeCF = (safeOpt and resolveMapLocCFrame(safeOpt)) or CFrame.new(445, 251, 882)
@@ -11102,6 +11192,7 @@ teardownAll = function()
     extState.remotePaused = false
     extState.stopOnGoal = false
     extState.smartBTAuto = false
+    extState.smartFarmHealPS = false
     pcall(function() game:GetService("RunService"):Set3dRenderingEnabled(true) end)
     local ch = LocalPlayer.Character
     local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
