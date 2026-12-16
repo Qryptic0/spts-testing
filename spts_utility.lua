@@ -2862,7 +2862,7 @@ function GH.equipBestFistWeight(data, forceApply)
     end
 
     local bestTier = GH.getTargetFistWeightTier(data)
-    if bestTier > 0 and GH.lastFistW ~= bestTier then
+    if bestTier > 0 and (GH.lastFistW ~= bestTier or not char:FindFirstChild("SPTS_Dumbell_Weight")) then
         RemoteEvent:FireServer({ "FistWeight_Request", bestTier })
         GH.lastFistW = bestTier
     end
@@ -3376,7 +3376,7 @@ local function equipToolByName(toolName, activate)
         if tool.Parent ~= char then
             hum:EquipTool(tool)
             newlyEquipped = true
-            task.wait(0.12)
+            task.wait((toolName == "BTWeight" or toolName == "Fist Training2") and 0.28 or 0.12)
         end
         if toolName == "BTWeight" then
             if newlyEquipped then GH.lastBTW = nil end
@@ -5484,7 +5484,7 @@ task.spawn(function()
                                     task.spawn(function()
                                         local tool = char:FindFirstChild("BTWeight") or (LocalPlayer:FindFirstChild("Backpack") and LocalPlayer.Backpack:FindFirstChild("BTWeight"))
                                         if tool and tool:IsA("Tool") then
-                                            if tool.Parent ~= char then hum:EquipTool(tool); task.wait(0.12) end
+                                            if tool.Parent ~= char then hum:EquipTool(tool); task.wait(0.28) end
                                             if GH.lastBTW ~= activePlan.chain or not char:FindFirstChild("SPTS_BT_Weight") then
                                                 RemoteEvent:FireServer({ "BTWeight_Request", activePlan.chain })
                                                 GH.lastBTW = activePlan.chain
@@ -5523,7 +5523,7 @@ task.spawn(function()
                         tpTo(mobCF)
                     end
                     if extState.smartFarmSwapTools and (tick() - (GH.lastSmartSwapTick or 0)) >= 0.45 then
-                        if (not char:FindFirstChild("Fist Training2") or not GH.lastFistW) and GH.hasOwnedTool("Fist Training2") then
+                        if (not char:FindFirstChild("Fist Training2") or not char:FindFirstChild("SPTS_Dumbell_Weight") or not GH.lastFistW) and GH.hasOwnedTool("Fist Training2") then
                             GH.lastSmartSwapTick = tick()
                             task.spawn(equipToolByName, "Fist Training2", true)
                         end
