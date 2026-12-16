@@ -211,6 +211,7 @@ local extState = {
     goalUserSet = false,
     smartFarmSwapTools = true,
     smartHealModeIdx = 1,
+    mqBTActive = false,
     healPhaseOptions = {
         { label = "Mobs (Default)",     mode = "mobs",    state = "BULLY" },
         { label = "PS Zone (Meditate)", mode = "ps",      state = "PS" },
@@ -1441,6 +1442,12 @@ local questGroup = createGroup(pageZones, 1, "Quests & Rewards", true)
 createToggle(questGroup, "Auto Main Quest", "Auto trains required stats, kills Bullies & turns in.", autoMainQuest, function(v)
     autoMainQuest = v
     if not v then
+        extState.mqBTActive = false
+        if not smartBTFarm then
+            smartFarmState = "BT"
+            extState.smartProbe = nil
+            extState.smartSafeBTPlan = nil
+        end
         if activeZoneStat ~= "PS" then stopActiveZoneTools("PS") end
         if activeZoneStat ~= "FS" then stopActiveZoneTools("FS") end
         if activeZoneStat ~= "BT" then stopActiveZoneTools("BT") end
@@ -3172,7 +3179,7 @@ function GH.getSafeHealBTZone(data, activeZIdx, activeChain)
 end
 
 function GH.getActiveBTFarmZone(data)
-    if extState.smartBTAuto then
+    if extState.smartBTAuto or extState.mqBTActive then
         local plan = GH.lastSmartPlan
         if not plan and data then
             plan = GH.computeSmartBTPlan(data)
@@ -5504,7 +5511,10 @@ task.spawn(function()
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         local root = char and char:FindFirstChild("HumanoidRootPart")
-        if extState.smartBTAuto and data and ((tick() - (GH.lastPlanCalcTick or 0)) >= 1.0 or not GH.lastSmartPlan) then
+        local mqDrivingBT = (extState.mqBTActive == true) and (not smartBTFarm)
+        local effectiveBTFarm = (smartBTFarm == true) or (extState.mqBTActive == true)
+        local useSmartPlan = (extState.smartBTAuto == true) or mqDrivingBT
+        if useSmartPlan and data and ((tick() - (GH.lastPlanCalcTick or 0)) >= 1.0 or not GH.lastSmartPlan) then
             GH.lastPlanCalcTick = tick()
             GH.computeSmartBTPlan(data)
         end
@@ -5513,7 +5523,7 @@ task.spawn(function()
         local activeEscapePct = activePlan.effEscapePct or smartEscapePct
         local lava2Part = (extState.hopOn10TLowHP or extState.hop10THolding) and findZonePart("BodyToughness", "LavaPart2") or nil
         local insideLava2 = (lava2Part and root and isInsidePart(root.Position, lava2Part)) or false
-        local targeting10T = (activePart == "LavaPart2" and smartBTFarm and smartFarmState == "BT") or insideLava2
+        local targeting10T = (activePart == "LavaPart2" and effectiveBTFarm and smartFarmState == "BT") or insideLava2
 
         if extState.hop10THolding then
             local safeCF = get10THopSafeCFrame()
@@ -5566,7 +5576,7 @@ task.spawn(function()
             end
         end
 
-        if smartBTFarm and not guardHolding then
+        if effectiveBTFarm and not guardHolding then
             if hum and root and hum.Health > 0 and hum.MaxHealth > 0 then
                 local hpPct = hum.Health / hum.MaxHealth
                 local mobKeys = GH.getOrderedMobKeys(extState.smartFarmMobSet)
@@ -5574,7 +5584,7 @@ task.spawn(function()
                 if GH.smartMobIdx > #mobKeys then GH.smartMobIdx = 1 end
 
                 local use10THopInstead = extState.hopOn10TLowHP and activePart == "LavaPart2"
-                local healOpt = GH.getHealModeOpt()
+                local healOpt = mqDrivingBT and extState.healPhaseOptions[4] or GH.getHealModeOpt()
                 if not use10THopInstead and smartFarmState == "BT" and hpPct <= (activeEscapePct / 100) then
                     smartFarmState = healOpt.state
                     extState.smartProbe = nil
@@ -5623,7 +5633,7 @@ task.spawn(function()
                         tpTo(CFrame.new(btPart.Position + Vector3.new(0, 2, 0)))
                     end
                     -- Live zero-gain & tick-damage self-calibration in Super Smart BT
-                    if extState.smartBTAuto and data and btPart and isInsidePart(root.Position, btPart) and activePlan.lockKey then
+                    if useSmartPlan and data and btPart and isInsidePart(root.Position, btPart) and activePlan.lockKey then
                         local pr = extState.smartProbe
                         local curBT = data.BodyToughness or 0
                         if not pr or pr.lockKey ~= activePlan.lockKey then
@@ -5650,7 +5660,7 @@ task.spawn(function()
                             pr.lastHP = hum.Health
                         end
                     end
-                    if extState.smartBTAuto then
+                    if useSmartPlan then
                         if (activePlan.chain or 0) > 0 then
                             if (tick() - (GH.lastSmartSwapTick or 0)) >= 0.45 then
                                 if not char:FindFirstChild("BTWeight") or not char:FindFirstChild("SPTS_BT_Weight") or GH.lastBTW ~= activePlan.chain then
@@ -5901,17 +5911,19 @@ function GH.updateShardTracker(data, nowTs)
 
     local fLbl = cfgApi.btns.FarmStatusLbl
     if fLbl then
-        if smartBTFarm then
+        if smartBTFarm or extState.mqBTActive then
+            local mqDriving = (extState.mqBTActive == true) and (not smartBTFarm)
             local phaseTxt = paused and "Paused (Guard)"
                 or (smartFarmState == "PS" and "Healing + Training PS"
                 or (smartFarmState == "FS" and "Healing + Training FS"
                 or (smartFarmState == "BT_SAFE" and "Healing in Safe BT"
                 or (smartFarmState == "BULLY" and "Healing on Mobs" or "Training BT"))))
-            local planLine = (extState.smartBTAuto and GH.lastSmartPlan and GH.lastSmartPlan.summary)
+            local planLine = ((extState.smartBTAuto or mqDriving) and GH.lastSmartPlan and GH.lastSmartPlan.summary)
                 and ("\nSuper Smart: " .. GH.lastSmartPlan.summary .. " (Esc " .. tostring(GH.lastSmartPlan.effEscapePct or smartEscapePct) .. "%)")
                 or ""
+            local farmTitle = mqDriving and "MQ BT+SafeBT" or "BT+Mob Farm"
             fLbl.TextColor3 = paused and THEME.WarningBorder or THEME.SuccessText
-            fLbl.Text = string.format("BT+Mob Farm: %s%s\n%s", phaseTxt, planLine, GH.shardRateLine)
+            fLbl.Text = string.format("%s: %s%s\n%s", farmTitle, phaseTxt, planLine, GH.shardRateLine)
         elseif extState.smartBTAuto and GH.lastSmartPlan and GH.lastSmartPlan.summary then
             fLbl.TextColor3 = THEME.TextSecondary
             fLbl.Text = string.format("BT+Mob Farm: Off\nSuper Smart Ready: %s\n%s", GH.lastSmartPlan.summary, GH.shardRateLine)
@@ -5976,6 +5988,8 @@ task.spawn(function()
             mqTrainMS, mqTrainJF = false, false
             mqKillBully = false
             local mqMed = false
+            local prevMqBT = (extState.mqBTActive == true)
+            extState.mqBTActive = false
             local desiredZone = activeZoneStat
 
             if mqTask then
@@ -6036,7 +6050,7 @@ task.spawn(function()
                             mqTrainJF = true
                         elseif not pickedZoneTask then
                             if tItem.stat == "BodyToughness" then
-                                desiredZone = "BT"
+                                extState.mqBTActive = true
                                 pickedZoneTask = true
                             elseif tItem.stat == "FistStrength" then
                                 desiredZone = "FS"
@@ -6052,6 +6066,14 @@ task.spawn(function()
                             end
                         end
                     end
+                end
+            end
+            if prevMqBT and not extState.mqBTActive and not smartBTFarm then
+                smartFarmState = "BT"
+                extState.smartProbe = nil
+                extState.smartSafeBTPlan = nil
+                if not activeZoneStat then
+                    stopActiveZoneTools("BT")
                 end
             end
 
@@ -6078,7 +6100,7 @@ task.spawn(function()
                 clearZonePlatform()
                 zoneStatus = extState.remotePaused and "Zone: Paused (Discord)"
                     or (extState.hop10THolding and "Zone: Hopping (10T Low HP)" or "Zone: Paused (Safe Guard)")
-            elseif desiredZone and not smartBTFarm then
+            elseif desiredZone and not (smartBTFarm or extState.mqBTActive) then
                 local bestZ, nextZ = getBestZone(desiredZone, data)
                 if desiredZone == "BT" and bestBTChain > 0 and bestBTZoneIdx then
                     local cfgEntry = zoneData.BT.zones[bestBTZoneIdx]
@@ -6138,9 +6160,11 @@ task.spawn(function()
                     local zProg = GH.getZoneProgress(desiredZone, data, statRate)
                     zoneStatus = string.format("Zone (%s): Starter Tool  |  Next: %s", desiredZone, zProg and zProg.shortNext or "Unlocked")
                 end
-            elseif smartBTFarm then
+            elseif smartBTFarm or extState.mqBTActive then
                 local az = GH.getActiveBTFarmZone(data)
-                zoneStatus = (extState.smartBTAuto and ("Farm: Auto -> " .. (az.short or az.label)))
+                local prefix = (extState.mqBTActive and not smartBTFarm) and "MQ BT: Auto -> "
+                    or ((extState.smartBTAuto and "Farm: Auto -> ") or "Farm: ")
+                zoneStatus = ((extState.smartBTAuto or extState.mqBTActive) and (prefix .. (az.short or az.label)))
                     or ("Farm: " .. smartBTZones[smartBTZoneIdx].label)
                 if smartFarmState == "PS" then
                     local bestPS = getBestZone("PS", data)
@@ -11453,6 +11477,7 @@ teardownAll = function()
     extState.stopOnGoal = false
     extState.smartBTAuto = false
     extState.smartHealModeIdx = 1
+    extState.mqBTActive = false
     pcall(function() game:GetService("RunService"):Set3dRenderingEnabled(true) end)
     local ch = LocalPlayer.Character
     local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
