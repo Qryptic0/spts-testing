@@ -10094,8 +10094,8 @@ local function initExtendedModules()
                 ["!farm"]      = { key = "smartBTFarm",        label = "BT + Mob Farm",     cur = function() return smartBTFarm end },
                 ["!btfarm"]    = { key = "smartBTFarm",        label = "BT + Mob Farm",     cur = function() return smartBTFarm end },
                 ["!10thop"]    = { key = "hopOn10TLowHP",      label = "10T Low-HP Hop",    cur = function() return extState.hopOn10TLowHP end },
-                ["!mq"]        = { key = "autoMainQuest",      label = "Auto Main Quest",   cur = function() return autoMainQuest end },
-                ["!mainquest"] = { key = "autoMainQuest",      label = "Auto Main Quest",   cur = function() return autoMainQuest end },
+                ["!mq"]        = { key = "autoMainQuest",      label = "Auto Main Quest",   cur = function() return autoMainQuest end, alsoOn = "autoQuestClaim" },
+                ["!mainquest"] = { key = "autoMainQuest",      label = "Auto Main Quest",   cur = function() return autoMainQuest end, alsoOn = "autoQuestClaim" },
                 ["!autohit"]   = { key = "autoHitNPC",         label = "Auto Hit NPCs",     cur = function() return autoHitNPC end },
                 ["!hit"]       = { key = "autoHitNPC",         label = "Auto Hit NPCs",     cur = function() return autoHitNPC end },
                 ["!tpnpc"]     = { key = "tpToNPC",            label = "TP to NPC",         cur = function() return tpToNPC end },
@@ -10111,8 +10111,13 @@ local function initExtendedModules()
                 local spec = toggleCmds[cmd]
                 local on = parseToggleArg(a1, spec.cur())
                 setToggleRemote(spec.key, on)
+                local extraNote = ""
+                if on and spec.alsoOn then
+                    setToggleRemote(spec.alsoOn, true)
+                    extraNote = "\n**Auto Claim Quests:** **ON**"
+                end
                 reactDiscordAck(replyMsgId)
-                return replyRemote(spec.label, "State -> **" .. (on and "ON" or "OFF") .. "**", on and 0x22C55E or 0xF59E0B, replyMsgId)
+                return replyRemote(spec.label, "State -> **" .. (on and "ON" or "OFF") .. "**" .. extraNote, on and 0x22C55E or 0xF59E0B, replyMsgId)
             end
 
             if cmd == "!commands" or cmd == "!cmds" or cmd == "!help" then
@@ -10134,7 +10139,7 @@ local function initExtendedModules()
                         value = "`!farm [on|off]` Toggle BT + Mob Farm\n"
                             .. "`!mob <name|all> [add]` Target mob(s) (e.g. `!mob crusher`)\n"
                             .. "`!autohit [on|off]` | `!tpnpc [on|off]` | `!split [on|off]` | `!cycle [on|off]`\n"
-                            .. "`!mq [on|off]` Auto Main Quest | `!quest` Quest & Daily/Weekly status\n"
+                            .. "`!mq [on|off]` / `!mainquest` Auto Main Quest (+Auto Claim) | `!mqeta` | `!quest`\n"
                             .. "`!claim` Claim all Daily/Weekly & Compendium rewards",
                         inline = false,
                     },
@@ -10193,6 +10198,20 @@ local function initExtendedModules()
                 )
                 reactDiscordAck(replyMsgId)
                 return replyRemote("Zones & Upgrade ETA", msg, 0x3B82F6, replyMsgId)
+
+            elseif cmd == "!mqeta" or cmd == "!mainquesteta" then
+                local lt = extState.liveTelemetry or {}
+                local extraLine = lt.mqExtra and ("\n**Other Tasks:** " .. tostring(lt.mqExtra)) or ""
+                local pctLine = lt.mqPct and string.format(" (`%.0f%%`)", lt.mqPct) or ""
+                local msg = string.format("**%s**%s%s\n**Auto Main Quest:** %s | **Auto Claim:** %s",
+                    tostring(lt.mqStatus or "Main Quest: --"),
+                    pctLine,
+                    extraLine,
+                    autoMainQuest and "ON" or "OFF",
+                    autoQuestClaim and "ON" or "OFF"
+                )
+                reactDiscordAck(replyMsgId)
+                return replyRemote("Main Quest ETA", msg, 0x3B82F6, replyMsgId)
 
             elseif cmd == "!quest" then
                 local env = getMainEnv()
