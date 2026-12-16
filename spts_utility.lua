@@ -2196,7 +2196,7 @@ do
         if extState.fn.setHideBuildings then extState.fn.setHideBuildings(v) else extState.hideBuildings = v end
         if extState.fn.setHideClutter then extState.fn.setHideClutter(v) else extState.hideClutter = v end
     end, "clearTrees")
-    createToggle(perfGroup, "AFK CPU Saver (3D Off)", "Pauses 3D viewport rendering while AFK farms & webhooks keep running.", extState.cpuSaverEnabled, function(v)
+    createToggle(perfGroup, "AFK CPU Saver (3D Off)", "Black screen, no 3D & 30 FPS cap while AFK farms & webhooks keep running.", extState.cpuSaverEnabled, function(v)
         if extState.fn.setCpuSaver then extState.fn.setCpuSaver(v) else extState.cpuSaverEnabled = v end
     end, "cpuSaverEnabled")
 
@@ -10071,10 +10071,53 @@ local function initExtendedModules()
     end
 
     extState.fn.setCpuSaver = function(val)
-        extState.cpuSaverEnabled = (val == true)
+        local on = (val == true)
+        extState.cpuSaverEnabled = on
         pcall(function()
-            perfRunService:Set3dRenderingEnabled(not extState.cpuSaverEnabled)
+            perfRunService:Set3dRenderingEnabled(not on)
         end)
+
+        -- Black backdrop instead of Roblox's white empty viewport (one static 2D frame, ~0 cost).
+        -- Sits below the hub (DisplayOrder -10) so the menu stays usable.
+        local bo = extState.cpuBlackout
+        if on then
+            if not (bo and bo.Parent) then
+                bo = Instance.new("ScreenGui")
+                bo.Name = "SPTS_CpuSaverBlackout"
+                bo.ResetOnSpawn = false
+                bo.IgnoreGuiInset = true
+                bo.DisplayOrder = -10
+                local f = Instance.new("Frame")
+                f.Size = UDim2.fromScale(1, 1)
+                f.BackgroundColor3 = Color3.new(0, 0, 0)
+                f.BorderSizePixel = 0
+                f.Parent = bo
+                bo.Parent = ScreenGui.Parent
+                extState.cpuBlackout = bo
+            end
+            bo.Enabled = true
+        elseif bo then
+            bo.Enabled = false
+        end
+
+        -- FPS cap while 3D is off: the 2D UI otherwise still redraws at full frame rate.
+        -- 30 FPS keeps every loop wait (>= 0.05s) accurate to within one frame.
+        local capFn = setfpscap or (getgenv and getgenv().setfpscap)
+        if type(capFn) == "function" then
+            if on then
+                if extState.cpuFpsPrev == nil then
+                    local getCap = getfpscap or (getgenv and getgenv().getfpscap)
+                    local okG, prev = false, nil
+                    if type(getCap) == "function" then okG, prev = pcall(getCap) end
+                    local prevN = okG and tonumber(prev) or nil
+                    extState.cpuFpsPrev = (prevN and prevN > 0) and prevN or 60
+                end
+                pcall(capFn, 30)
+            elseif extState.cpuFpsPrev ~= nil then
+                pcall(capFn, extState.cpuFpsPrev)
+                extState.cpuFpsPrev = nil
+            end
+        end
         updatePerfStatus()
     end
     end
@@ -11601,6 +11644,13 @@ teardownAll = function()
     extState.smartHealModeIdx = 1
     extState.mqBTActive = false
     pcall(function() game:GetService("RunService"):Set3dRenderingEnabled(true) end)
+    if extState.cpuBlackout then pcall(function() extState.cpuBlackout:Destroy() end) end
+    extState.cpuBlackout = nil
+    if extState.cpuFpsPrev ~= nil then
+        local capFn = setfpscap or (getgenv and getgenv().setfpscap)
+        if type(capFn) == "function" then pcall(capFn, extState.cpuFpsPrev) end
+        extState.cpuFpsPrev = nil
+    end
     local ch = LocalPlayer.Character
     local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
     if hrp and hrp.Anchored then pcall(function() hrp.Anchored = false end) end
