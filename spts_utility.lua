@@ -10433,7 +10433,7 @@ local function initExtendedModules()
                     local sdLine = ""
                     if type(lt.goalEtaSec) == "number" and lt.goalEtaSec > 0 and lt.goalEtaSec < 315360000 then
                         local bufSec = math.ceil(lt.goalEtaSec * 1.02 + 60)
-                        sdLine = string.format("\n**PC Shutdown:** `shutdown /s /t %d` (~%s)", bufSec, fmtDuration(bufSec))
+                        sdLine = string.format("\n**PC Shutdown (~%s):**\n```bat\nshutdown /s /t %d\n```", fmtDuration(bufSec), bufSec)
                     end
                     local msg = string.format(
                         "**Stat:** `%s`\n**Progress:** `%.2f%%` (`%s` / `%s`)\n**Remaining:** `%s`\n**Estimated ETA:** **%s**\n**Auto-Stop:** **%s**%s",
