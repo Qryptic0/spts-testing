@@ -251,6 +251,62 @@ local extState = {
     fn = {},
 }
 
+extState.arb = {
+    P0 = 0, P1 = 10, P2 = 20, P3 = 30, P4 = 40, P5 = 50, P6 = 60,
+    move = { prio = 999, owner = nil, exp = 0, gen = 0 },
+    tool = { prio = 999, owner = nil, exp = 0, gen = 0 },
+    suspendUntil = 0,
+    suspendReason = nil,
+}
+function extState.arb:isSuspended()
+    return extState.remotePaused == true or tick() < (self.suspendUntil or 0)
+end
+function extState.arb:suspend(sec, reason)
+    self.suspendUntil = math.max(self.suspendUntil or 0, tick() + (sec or 2.0))
+    self.suspendReason = reason
+    self.move.prio, self.move.owner, self.move.exp = 999, nil, 0
+    self.tool.prio, self.tool.owner, self.tool.exp = 999, nil, 0
+    self.move.gen += 1
+    self.tool.gen += 1
+    zoneGeneration += 1
+end
+function extState.arb:canUse(chan, prio, owner)
+    if prio > 0 and self:isSuspended() then return false end
+    if prio > 10 and (guardHolding or extState.hop10THolding) then return false end
+    local s = self[chan]
+    if not s then return true end
+    if tick() >= s.exp or s.owner == nil or s.owner == owner then return true end
+    return prio <= s.prio
+end
+function extState.arb:claim(chan, prio, owner, ttl)
+    if not self:canUse(chan, prio, owner) then return false end
+    local s = self[chan]
+    if not s then return true end
+    if s.owner ~= owner then
+        s.gen += 1
+    end
+    s.prio = prio
+    s.owner = owner
+    s.exp = tick() + (ttl or 2.0)
+    return true
+end
+function extState.arb:release(chan, owner)
+    local s = self[chan]
+    if s and (owner == nil or s.owner == owner) then
+        s.prio, s.owner, s.exp = 999, nil, 0
+    end
+end
+function extState.arb:preempt(prio, owner, ttl)
+    local now = tick()
+    local exp = now + (ttl or 2.5)
+    for _, chan in ipairs({ "move", "tool" }) do
+        local s = self[chan]
+        if s.owner ~= owner then s.gen += 1 end
+        s.prio, s.owner, s.exp = prio, owner, exp
+    end
+    zoneGeneration += 1
+end
+
 local TP_DELAY = 1.5
 local TRAIN_DELAY = 0.2
 local SKILL_DELAY = 0.08
@@ -1842,6 +1898,7 @@ StatCycleBtn.Activated:Connect(function()
 end)
 
 extState.fn.stopAllForGoal = function()
+    extState.arb:suspend(3.0, "GoalReached")
     extState.stopOnGoal = false
     if cfgApi.toggles.stopOnGoal then cfgApi.toggles.stopOnGoal.set(false) end
     if extState.fn.setZone then extState.fn.setZone(nil) end
@@ -3036,7 +3093,8 @@ function GH.computeSmartBTPlan(data)
     for zIdx, zEntry in ipairs(smartBTZones) do
         local zPart = findZonePart("BodyToughness", zEntry.part)
         if zPart then
-            -- 1) Bare zone candidate (supports 1-tick survival when MaxHP covers <= maxTickPct% tick damage)
+            -- 1) Bare zone candidate (skip bare Water < 100 BT so starter characters use Push Up Safe instead of taking 50% hit for 0 BT)
+            if btVal < 100 and zIdx == 1 then continue end
             local tEntry = type(btTrain) == "table" and btTrain[zIdx] or nil
             local rawDmg = (tEntry and tEntry.Damage) or GH.BT_FALLBACK_DMG[zIdx] or 50
             local minReq = rawDmg * 2
@@ -3455,6 +3513,9 @@ tpTo = function(cf)
 end
 
 local function equipToolByName(toolName, activate)
+    local arb = extState.arb
+    if arb:isSuspended() or guardHolding or extState.hop10THolding then return false end
+    local startToolGen = arb.tool.gen
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     local bp = LocalPlayer:FindFirstChild("Backpack")
@@ -3467,6 +3528,9 @@ local function equipToolByName(toolName, activate)
             hum:EquipTool(tool)
             newlyEquipped = true
             task.wait((toolName == "BTWeight" or toolName == "Fist Training2") and 0.28 or 0.12)
+            if arb.tool.gen ~= startToolGen or arb:isSuspended() or guardHolding or extState.hop10THolding then
+                return false
+            end
         end
         if toolName == "BTWeight" then
             if newlyEquipped then GH.lastBTW = nil end
@@ -3552,8 +3616,14 @@ end
 
 local lastTalkTick = 0
 local function talkToSathopian()
-    if guardHolding then return end
-    if tick() - lastTalkTick < 3 then return end
+    local arb = extState.arb
+    if not arb:claim("move", arb.P2, "MQ_TURNIN", 2.5) then return end
+    arb:claim("tool", arb.P2, "MQ_TURNIN", 2.5)
+    if tick() - lastTalkTick < 3 then
+        arb:release("move", "MQ_TURNIN")
+        arb:release("tool", "MQ_TURNIN")
+        return
+    end
     lastTalkTick = tick()
     local map = workspace:FindFirstChild("Map")
     local qnpc = map and map:FindFirstChild("QuestNPC")
@@ -3563,13 +3633,22 @@ local function talkToSathopian()
         tpTo(sathRoot.CFrame * CFrame.new(0, 0, 4))
         task.wait(0.25)
     end
+    if not arb:canUse("move", arb.P2, "MQ_TURNIN") then
+        arb:release("move", "MQ_TURNIN")
+        arb:release("tool", "MQ_TURNIN")
+        return
+    end
     RemoteEvent:FireServer({ "QuestTalkStart" })
     task.wait(0.25)
-    RemoteEvent:FireServer({ "QuestTalkEnd", "Sath" })
+    if arb:canUse("move", arb.P2, "MQ_TURNIN") then
+        RemoteEvent:FireServer({ "QuestTalkEnd", "Sath" })
+    end
     local msgFrame = pGui:FindFirstChild("ScreenGui") and pGui.ScreenGui:FindFirstChild("QuestMsgFrame")
     if msgFrame then
         msgFrame.Visible = false
     end
+    arb:release("move", "MQ_TURNIN")
+    arb:release("tool", "MQ_TURNIN")
 end
 
 local function claimCompletedQuests(data)
@@ -4295,7 +4374,7 @@ track(LocalPlayer.CharacterAdded:Connect(function(char)
     hookCharacter(char)
     task.wait(1.0)
     if not ScreenGui.Parent or LocalPlayer.Character ~= char then return end
-    if autoRespawn and tpBackOnRespawn and lastDeathCFrame and not autoTP and not activeZoneStat and not autoMainQuest and not smartBTFarm then
+    if autoRespawn and tpBackOnRespawn and lastDeathCFrame and not autoTP and not activeZoneStat and not autoMainQuest and not smartBTFarm and not extState.mqBTActive and extState.arb:canUse("move", extState.arb.P6, "RESPAWN_BACK") then
         tpTo(lastDeathCFrame)
         lastDeathCFrame = nil
     end
@@ -4314,7 +4393,7 @@ track(LocalPlayer.CharacterAdded:Connect(function(char)
             if bp and not bp:FindFirstChild("Meditate") and not char:FindFirstChild("Meditate") then
                 bp:WaitForChild("Meditate", 4)
             end
-            if autoMed and LocalPlayer.Character == char and ScreenGui.Parent then
+            if autoMed and LocalPlayer.Character == char and ScreenGui.Parent and extState.arb:claim("tool", extState.arb.P6, "PASSIVE_MED", 2.0) then
                 applyMeditation(true)
             end
         end)
@@ -4331,16 +4410,18 @@ track(LocalPlayer.Idled:Connect(function()
 end))
 
 -- === LOOPS ===
--- Auto TP loop
+-- Auto TP loop (P6 Passive)
 task.spawn(function()
     while ScreenGui.Parent do
-        if autoTP and not guardHolding and #waypoints > 0 then
+        if autoTP and #waypoints > 0 and extState.arb:claim("move", extState.arb.P6, "AUTO_TP", TP_DELAY + 0.5) then
             for _, wp in ipairs(waypoints) do
-                if not autoTP or guardHolding or not ScreenGui.Parent then break end
+                if not autoTP or not ScreenGui.Parent or not extState.arb:claim("move", extState.arb.P6, "AUTO_TP", TP_DELAY + 0.5) then break end
                 tpTo(wp)
                 task.wait(TP_DELAY)
             end
+            extState.arb:release("move", "AUTO_TP")
         else
+            extState.arb:release("move", "AUTO_TP")
             task.wait(0.2)
         end
     end
@@ -4374,15 +4455,25 @@ task.spawn(function()
     end
 end)
 
--- Auto Train (MS / JF) loop
+-- Auto Train (MS / JF) loop (P6 remote-only + starter tool pulse, halts on P0 suspend)
 local mqTrainMS, mqTrainJF = false, false
 task.spawn(function()
     while ScreenGui.Parent do
-        if autoMS or mqTrainMS then
-            RemoteEvent:FireServer({ "Add_MS_Request" })
-        end
-        if autoJF or mqTrainJF then
-            RemoteEvent:FireServer({ "Add_JF_Request" })
+        if not extState.arb:isSuspended() then
+            if autoMS or mqTrainMS then
+                RemoteEvent:FireServer({ "Add_MS_Request" })
+            end
+            if autoJF or mqTrainJF then
+                RemoteEvent:FireServer({ "Add_JF_Request" })
+            end
+            if not guardHolding and not extState.hop10THolding and extState.arb:canUse("tool", extState.arb.P4, "AUTO_ZONE") then
+                local ch = LocalPlayer.Character
+                local starterTool = ch and (ch:FindFirstChild("Fist Training") or ch:FindFirstChild("Push Up"))
+                if starterTool and (tick() - (GH.lastStarterPulseTick or 0)) >= 0.35 then
+                    GH.lastStarterPulseTick = tick()
+                    pcall(function() starterTool:Activate() end)
+                end
+            end
         end
         task.wait(TRAIN_DELAY)
     end
@@ -5178,9 +5269,14 @@ task.spawn(function()
         end
     end
     while ScreenGui.Parent do
-        local inSmartFarm = (smartBTFarm and smartFarmState == "BULLY")
-        local inCycle = (extState.combatCycleEnabled and not guardHolding and not mqKillBully and not smartBTFarm and not activeZoneStat)
-        if (autoHitNPC or mqKillBully or inSmartFarm or inCycle) and not guardHolding and not extState.hop10THolding and not extState.remotePaused then
+        local arb = extState.arb
+        local inSmartFarm = (smartBTFarm and smartFarmState == "BULLY" and not mqKillBully)
+        local inCycle = (extState.combatCycleEnabled and not mqKillBully and not smartBTFarm and not extState.mqBTActive and not activeZoneStat and arb:canUse("move", arb.P5, "COMBAT"))
+        local combatActive = (autoHitNPC or mqKillBully or inSmartFarm or inCycle)
+        if combatActive and not arb:isSuspended() and not guardHolding and not extState.hop10THolding then
+            local combatPrio = mqKillBully and arb.P2 or (inSmartFarm and arb.P3 or arb.P5)
+            local combatOwner = mqKillBully and "MQ_COMBAT" or (inSmartFarm and "BT_FARM" or "COMBAT")
+            local hasMoveLease = arb:claim("move", combatPrio, combatOwner, 0.8)
             local char = LocalPlayer.Character
             local hum = char and char:FindFirstChildOfClass("Humanoid")
             local myRoot = char and char:FindFirstChild("HumanoidRootPart")
@@ -5252,14 +5348,23 @@ task.spawn(function()
             local cands = GH.collectMonsters(range, preferType)
             local primary = cands[1]
             if primary and myRoot then
-                if (tpToNPC or mqKillBully) and primary.dist > 7 then
+                if hasMoveLease and (tpToNPC or mqKillBully) and primary.dist > 7.5 then
                     local behindPos = (primary.root.CFrame * CFrame.new(0, 5.5, 4.5)).Position
                     if (not extState.smartCombatLOS) or (GH.isSpotOpen(behindPos) and GH.hasClearLOS(behindPos, primary.root.Position, primary.model, false)) then
                         tpTo(CFrame.new(behindPos, primary.root.Position))
                     elseif (tick() - (GH.lastVantageTpAt or 0)) >= 0.35 then
-                        local vCF = GH.findClearAttackVantage(primary.root)
+                        local envNow = getMainEnv()
+                        local dNow = envNow and envNow._G and envNow._G.ClientPlrData
+                        local curMq = (dNow and dNow.QuestData and dNow.QuestData.MainQuest and dNow.QuestData.MainQuest.No) or 0
+                        local curFs = (dNow and dNow.FistStrength) or 0
+                        local meleeOnly = (curMq < 5 or curFs < 1000)
                         GH.lastVantageTpAt = tick()
-                        tpTo(vCF)
+                        if meleeOnly then
+                            tpTo(CFrame.new(primary.root.Position + Vector3.new(0, 5.5, 0), primary.root.Position))
+                        else
+                            local vCF = GH.findClearAttackVantage(primary.root)
+                            tpTo(vCF)
+                        end
                     end
                 end
 
@@ -5299,6 +5404,7 @@ task.spawn(function()
                 end
 
                 local function faceHorizontal(aimPos)
+                    if not hasMoveLease then return end
                     local flat = Vector3.new(aimPos.X - myRoot.Position.X, 0, aimPos.Z - myRoot.Position.Z)
                     if flat.Magnitude > 1 then
                         myRoot.CFrame = CFrame.new(myRoot.Position, myRoot.Position + flat)
@@ -5407,7 +5513,7 @@ task.spawn(function()
                 end
 
                 local hasLOS, hitBlocker = checkCandLOS(primary)
-                local canReposition = extState.smartCombatLOS and (extState.smartRepositionLOS or tpToNPC or mqKillBully or inSmartFarm or inCycle)
+                local canReposition = hasMoveLease and extState.smartCombatLOS and (extState.smartRepositionLOS or tpToNPC or mqKillBully or inSmartFarm or inCycle)
                 -- In focus mode, reposition BEFORE skills fire if primary target is LOS-blocked (prevents SwordRain from skipping movement)
                 if not isSplit and not hasLOS and fistReady and canReposition and primary.dist <= range
                     and (now - (GH.lastVantageTpAt or 0)) >= 0.35 then
@@ -5435,7 +5541,8 @@ task.spawn(function()
 
                 -- Psychic channel runs independently of Fist debounce (simultaneous kill on another target!)
                 local soulLimit = math.min(500, pp / 10000)
-                if mqNo >= 12 and soulLimit > 2 then
+                local blockSoulForMed = (not hasMoveLease) and (char and char:FindFirstChild("Meditate") ~= nil)
+                if mqNo >= 12 and soulLimit > 2 and not blockSoulForMed then
                     local soulOneShot = isSplit and (splitPlan.skills.SoulAttack == true)
                     local soulInterval = soulOneShot and 0.42 or 0.55
                     local curSoulModel = lastSoulTarget and lastSoulTarget.Parent
@@ -5483,6 +5590,7 @@ task.spawn(function()
             end
             task.wait(SKILL_DELAY)
         else
+            arb:release("move", "COMBAT")
             mqHealingWait = false
             GH.cycleCurKey = nil
             local char = LocalPlayer.Character
@@ -5543,7 +5651,9 @@ task.spawn(function()
             continue
         end
 
-        if extState.remotePaused then
+        if extState.arb:isSuspended() then
+            extState.arb:release("move", "BT_FARM")
+            extState.arb:release("tool", "BT_FARM")
             if smartFarmState == "PS" or smartFarmState == "FS" or smartFarmState == "BT_SAFE" then
                 local prevState = smartFarmState
                 smartFarmState = "BT"
@@ -5560,7 +5670,7 @@ task.spawn(function()
             local hpPct = hum.Health / hum.MaxHealth
             if hpPct <= (activeEscapePct / 100) then
                 extState.hop10THolding = true
-                zoneGeneration += 1
+                extState.arb:preempt(extState.arb.P1, "HOP_10T", 4.0)
                 clearZonePlatform()
                 pcall(stopSoulAttackNPC)
                 tpTo(get10THopSafeCFrame())
@@ -5581,7 +5691,10 @@ task.spawn(function()
             end
         end
 
-        if effectiveBTFarm and not guardHolding then
+        local btPrio = mqDrivingBT and extState.arb.P2 or extState.arb.P3
+        local btOwner = mqDrivingBT and "MQ_BT" or "BT_FARM"
+        if effectiveBTFarm and not guardHolding and extState.arb:claim("move", btPrio, btOwner, 1.5) then
+            extState.arb:claim("tool", btPrio, btOwner, 1.5)
             if hum and root and hum.Health > 0 and hum.MaxHealth > 0 then
                 local hpPct = hum.Health / hum.MaxHealth
                 local mobKeys = GH.getOrderedMobKeys(extState.smartFarmMobSet)
@@ -5689,9 +5802,11 @@ task.spawn(function()
                                 if not char:FindFirstChild("BTWeight") or not char:FindFirstChild("SPTS_BT_Weight") or GH.lastBTW ~= activePlan.chain then
                                     GH.lastSmartSwapTick = tick()
                                     task.spawn(function()
+                                        local startGen = extState.arb.tool.gen
                                         local tool = char:FindFirstChild("BTWeight") or (LocalPlayer:FindFirstChild("Backpack") and LocalPlayer.Backpack:FindFirstChild("BTWeight"))
                                         if tool and tool:IsA("Tool") then
                                             if tool.Parent ~= char then hum:EquipTool(tool); task.wait(0.28) end
+                                            if extState.arb.tool.gen ~= startGen or smartFarmState ~= "BT" or extState.arb:isSuspended() or guardHolding then return end
                                             if GH.lastBTW ~= activePlan.chain or not char:FindFirstChild("SPTS_BT_Weight") then
                                                 RemoteEvent:FireServer({ "BTWeight_Request", activePlan.chain })
                                                 GH.lastBTW = activePlan.chain
@@ -5827,9 +5942,11 @@ task.spawn(function()
                                 if not char:FindFirstChild("BTWeight") or not char:FindFirstChild("SPTS_BT_Weight") or GH.lastBTW ~= safePlan.chain then
                                     GH.lastSmartSwapTick = tick()
                                     task.spawn(function()
+                                        local startGen = extState.arb.tool.gen
                                         local tool = char:FindFirstChild("BTWeight") or (LocalPlayer:FindFirstChild("Backpack") and LocalPlayer.Backpack:FindFirstChild("BTWeight"))
                                         if tool and tool:IsA("Tool") then
                                             if tool.Parent ~= char then hum:EquipTool(tool); task.wait(0.28) end
+                                            if extState.arb.tool.gen ~= startGen or smartFarmState ~= "BT_SAFE" or extState.arb:isSuspended() or guardHolding then return end
                                             if GH.lastBTW ~= safePlan.chain or not char:FindFirstChild("SPTS_BT_Weight") then
                                                 RemoteEvent:FireServer({ "BTWeight_Request", safePlan.chain })
                                                 GH.lastBTW = safePlan.chain
@@ -5864,6 +5981,12 @@ task.spawn(function()
             end
             task.wait((activePart == "LavaPart2" and smartFarmState == "BT") and 0.05 or 0.15)
         else
+            extState.arb:release("move", "BT_FARM")
+            extState.arb:release("tool", "BT_FARM")
+            if not extState.mqBTActive then
+                extState.arb:release("move", "MQ_BT")
+                extState.arb:release("tool", "MQ_BT")
+            end
             if smartFarmState == "PS" or smartFarmState == "FS" or smartFarmState == "BT_SAFE" then
                 local prevState = smartFarmState
                 smartFarmState = "BT"
@@ -6035,6 +6158,7 @@ task.spawn(function()
             mqTrainMS, mqTrainJF = false, false
             mqKillBully = false
             local mqMed = false
+            local mqZoneActive = false
             local prevMqBT = (extState.mqBTActive == true)
             extState.mqBTActive = false
             local desiredZone = activeZoneStat
@@ -6082,7 +6206,7 @@ task.spawn(function()
                 end
             end
 
-            if autoMainQuest and not guardHolding and not extState.remotePaused and mqTask then
+            if autoMainQuest and not guardHolding and not extState.arb:isSuspended() and mqTask then
                 if mqTask.done then
                     mqStatus = "MainQuest #" .. tostring(mqNo) .. " -> Turning in!"
                     task.spawn(talkToSathopian)
@@ -6098,22 +6222,38 @@ task.spawn(function()
                         elseif not pickedZoneTask then
                             if tItem.stat == "BodyToughness" then
                                 extState.mqBTActive = true
+                                extState.arb:claim("move", extState.arb.P2, "MQ_BT", 2.5)
+                                extState.arb:claim("tool", extState.arb.P2, "MQ_BT", 2.5)
                                 pickedZoneTask = true
                             elseif tItem.stat == "FistStrength" then
                                 desiredZone = "FS"
+                                mqZoneActive = true
+                                extState.arb:claim("move", extState.arb.P2, "MQ_ZONE", 2.5)
+                                extState.arb:claim("tool", extState.arb.P2, "MQ_ZONE", 2.5)
                                 pickedZoneTask = true
                             elseif tItem.stat == "PsychicPower" then
                                 desiredZone = "PS"
                                 mqMed = true
+                                mqZoneActive = true
+                                extState.arb:claim("move", extState.arb.P2, "MQ_ZONE", 2.5)
+                                extState.arb:claim("tool", extState.arb.P2, "MQ_ZONE", 2.5)
                                 pickedZoneTask = true
                             elseif tItem.label and tItem.label:find("Defeat") then
                                 mqKillBully = true
                                 mqKillSpawnKey = GH.resolveQuestMobKey(tItem.label)
+                                extState.arb:claim("move", extState.arb.P2, "MQ_COMBAT", 2.5)
                                 pickedZoneTask = true
                             end
                         end
                     end
                 end
+            end
+            if not mqZoneActive then
+                extState.arb:release("move", "MQ_ZONE")
+                extState.arb:release("tool", "MQ_ZONE")
+            end
+            if not mqKillBully then
+                extState.arb:release("move", "MQ_COMBAT")
             end
             if prevMqBT and not extState.mqBTActive and not smartBTFarm then
                 smartFarmState = "BT"
@@ -6143,11 +6283,15 @@ task.spawn(function()
             local bestFistTier = hasDumbbell and GH.getTargetFistWeightTier(data) or 0
             local bestBTChain, bestBTZoneIdx = GH.getBestBTChainSetup(data)
 
-            if guardHolding or extState.hop10THolding or extState.remotePaused then
+            if guardHolding or extState.hop10THolding or extState.arb:isSuspended() then
                 clearZonePlatform()
+                extState.arb:release("move", "AUTO_ZONE")
+                extState.arb:release("tool", "AUTO_ZONE")
                 zoneStatus = extState.remotePaused and "Zone: Paused (Discord)"
                     or (extState.hop10THolding and "Zone: Hopping (10T Low HP)" or "Zone: Paused (Safe Guard)")
-            elseif desiredZone and not (smartBTFarm or extState.mqBTActive) then
+            elseif desiredZone and (mqZoneActive or (not smartBTFarm and not extState.mqBTActive))
+                and extState.arb:claim("move", mqZoneActive and extState.arb.P2 or extState.arb.P4, mqZoneActive and "MQ_ZONE" or "AUTO_ZONE", 2.5) then
+                extState.arb:claim("tool", mqZoneActive and extState.arb.P2 or extState.arb.P4, mqZoneActive and "MQ_ZONE" or "AUTO_ZONE", 2.5)
                 local bestZ, nextZ = getBestZone(desiredZone, data)
                 if desiredZone == "BT" and bestBTChain > 0 and bestBTZoneIdx then
                     local cfgEntry = zoneData.BT.zones[bestBTZoneIdx]
@@ -6188,6 +6332,9 @@ task.spawn(function()
                 else
                     clearZonePlatform()
                     if char and hum and hum.Health > 0 then
+                        if root and not char:FindFirstChild("SafeZoneShield") then
+                            tpTo(CFrame.new(445, 251, 882))
+                        end
                         if desiredZone == "FS" then
                             local fsTool = (bestFistTier >= 1) and "Fist Training2" or "Fist Training"
                             task.spawn(function()
@@ -6226,11 +6373,19 @@ task.spawn(function()
                     zoneStatus = zoneStatus .. " (" .. smartFarmState .. ")"
                 end
             else
+                extState.arb:release("move", "AUTO_ZONE")
+                extState.arb:release("tool", "AUTO_ZONE")
                 clearZonePlatform()
             end
 
-            if (autoMed or mqMed) and not guardHolding and not extState.hop10THolding and not extState.remotePaused and char and hum and hum.Health > 0 and not char:FindFirstChild("Meditate") then
-                task.spawn(applyMeditation, true)
+            if (autoMed or mqMed) and not guardHolding and not extState.hop10THolding and not extState.arb:isSuspended() and char and hum and hum.Health > 0 and not char:FindFirstChild("Meditate") then
+                local medPrio = mqMed and extState.arb.P2 or extState.arb.P6
+                local medOwner = mqMed and "MQ_ZONE" or "PASSIVE_MED"
+                if extState.arb:claim("tool", medPrio, medOwner, 2.0) then
+                    task.spawn(applyMeditation, true)
+                end
+            elseif not autoMed and not mqMed then
+                extState.arb:release("tool", "PASSIVE_MED")
             end
 
             -- Side quest status summary
@@ -8316,6 +8471,8 @@ local function initExtendedModules()
         guardState = "ARMED"
         guardReturnCF = nil
         clearSince = nil
+        extState.arb:release("move", "SAFE_GUARD")
+        extState.arb:release("tool", "SAFE_GUARD")
     end
     extState.fn.onGuardRespawn = function()
         if guardState ~= "PAUSED" then
@@ -8459,11 +8616,15 @@ local function initExtendedModules()
                     end
                     if guardState == "PAUSED" then
                         guardHolding = true
+                        extState.arb:claim("move", extState.arb.P1, "SAFE_GUARD", 2.0)
+                        extState.arb:claim("tool", extState.arb.P1, "SAFE_GUARD", 2.0)
                         if safeCF and (root.Position - safeCF.Position).Magnitude > 60 then
                             tpTo(safeCF)
                         end
                     elseif guardState == "HOLDING" then
                         guardHolding = true
+                        extState.arb:claim("move", extState.arb.P1, "SAFE_GUARD", 2.0)
+                        extState.arb:claim("tool", extState.arb.P1, "SAFE_GUARD", 2.0)
                         local hpReady = (not extState.safeEscapeEnabled) or (hpPct >= 98)
                         local threat = nil
                         if extState.proxGuardEnabled and guardReturnCF then
@@ -8477,7 +8638,7 @@ local function initExtendedModules()
                                 local ret = guardReturnCF
                                 resetGuardHold()
                                 setGuardStatus("Guard: Area safe — Resuming (" .. guardReason .. " cleared)", THEME.SuccessText)
-                                if ret and not activeZoneStat and not autoMainQuest and not autoTP then
+                                if ret and not activeZoneStat and not autoMainQuest and not autoTP and not smartBTFarm and not extState.mqBTActive then
                                     tpTo(ret)
                                 end
                             else
@@ -8494,12 +8655,14 @@ local function initExtendedModules()
                     else -- "ARMED"
                         local safeThreshold = (extState.safePctOptions[extState.safeEscapePctIdx] or extState.safePctOptions[2]).val
                         local btEmergencyThreshold = math.max(4, math.min(safeThreshold, smartEscapePct - 6))
-                        local activeBt = GH.getActiveBTFarmZone(env and env._G and env._G.ClientPlrData)
-                        local handledBy10THop = extState.hopOn10TLowHP and (smartBTFarm and activeBt and activeBt.part == "LavaPart2")
+                        local guardEnv = getMainEnv()
+                        local activeBt = GH.getActiveBTFarmZone(guardEnv and guardEnv._G and guardEnv._G.ClientPlrData)
+                        local btLoopActive = (smartBTFarm == true) or (extState.mqBTActive == true)
+                        local handledBy10THop = extState.hopOn10TLowHP and (btLoopActive and activeBt and activeBt.part == "LavaPart2")
                         local lowHPTriggered = extState.safeEscapeEnabled
                             and not extState.hop10THolding
                             and not handledBy10THop
-                            and ((not smartBTFarm and hpPct <= safeThreshold) or (smartBTFarm and hpPct <= btEmergencyThreshold))
+                            and ((not btLoopActive and hpPct <= safeThreshold) or (btLoopActive and hpPct <= btEmergencyThreshold))
                             and not isAtSafeSpot(root.Position, char)
 
                         if lowHPTriggered and safeCF then
@@ -8508,7 +8671,7 @@ local function initExtendedModules()
                             guardState = "HOLDING"
                             guardReason = string.format("Low HP %.0f%%", hpPct)
                             clearSince = nil
-                            zoneGeneration += 1
+                            extState.arb:preempt(extState.arb.P1, "SAFE_GUARD", 3.0)
                             pcall(stopSoulAttackNPC)
                             tpTo(safeCF)
                             setGuardStatus(string.format("Guard: Escaped Low HP (%.0f%%) -> %s", hpPct, safeDestOpt.label), THEME.DangerText)
@@ -8520,7 +8683,7 @@ local function initExtendedModules()
                             if threat and safeCF then
                                 guardReturnCF = root.CFrame
                                 guardHolding = true
-                                zoneGeneration += 1
+                                extState.arb:preempt(extState.arb.P1, "SAFE_GUARD", 3.0)
                                 pcall(stopSoulAttackNPC)
                                 tpTo(safeCF)
                                 if extState.fn.sendDiscordAlert and extState.discord.alertsEnabled then
@@ -8593,6 +8756,7 @@ local function initExtendedModules()
                 local root = char and char:FindFirstChild("HumanoidRootPart")
                 if char and hum and root and hum.Health > 0 then
                     if root.Position.Y < 80 then
+                        extState.arb:suspend(2.5, "VoidRecovery")
                         root.AssemblyLinearVelocity = Vector3.zero
                         clearZonePlatform()
                         local safeDestOpt = extState.safeDestOptions[extState.safeEscapeDestIdx] or extState.safeDestOptions[1]
