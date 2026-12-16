@@ -2196,7 +2196,7 @@ do
         if extState.fn.setHideBuildings then extState.fn.setHideBuildings(v) else extState.hideBuildings = v end
         if extState.fn.setHideClutter then extState.fn.setHideClutter(v) else extState.hideClutter = v end
     end, "clearTrees")
-    createToggle(perfGroup, "AFK CPU Saver (3D Off)", "Black screen, no 3D & 30 FPS cap while AFK farms & webhooks keep running.", extState.cpuSaverEnabled, function(v)
+    createToggle(perfGroup, "AFK CPU Saver (3D Off)", "100% black screen (no 3D, game HUD hidden) & 30 FPS cap; farms & webhooks keep running. RightShift hides the hub.", extState.cpuSaverEnabled, function(v)
         if extState.fn.setCpuSaver then extState.fn.setCpuSaver(v) else extState.cpuSaverEnabled = v end
     end, "cpuSaverEnabled")
 
@@ -10148,7 +10148,6 @@ local function initExtendedModules()
         end)
 
         -- Black backdrop instead of Roblox's white empty viewport (one static 2D frame, ~0 cost).
-        -- Sits below the hub (DisplayOrder -10) so the menu stays usable.
         local bo = extState.cpuBlackout
         if on then
             if not (bo and bo.Parent) then
@@ -10156,7 +10155,7 @@ local function initExtendedModules()
                 bo.Name = "SPTS_CpuSaverBlackout"
                 bo.ResetOnSpawn = false
                 bo.IgnoreGuiInset = true
-                bo.DisplayOrder = -10
+                bo.DisplayOrder = 999
                 local f = Instance.new("Frame")
                 f.Size = UDim2.fromScale(1, 1)
                 f.BackgroundColor3 = Color3.new(0, 0, 0)
@@ -10168,6 +10167,43 @@ local function initExtendedModules()
             bo.Enabled = true
         elseif bo then
             bo.Enabled = false
+        end
+
+        -- 100% black: cover the game's HUD instead of disabling it (IntroGui.Enabled drives Auto Respawn
+        -- & the death-stall failsafe, so game GUIs are never touched). Blackout sits at DisplayOrder 999,
+        -- the hub at 1000 while on (RightShift hides the hub too). Roblox core UI (chat, player list,
+        -- backpack) draws above all ScreenGuis, so it is switched off and restored to its previous state.
+        local hud = extState.cpuHud
+        if not hud then
+            hud = { core = nil, hubOrder = nil }
+            extState.cpuHud = hud
+        end
+        local StarterGuiSvc = game:GetService("StarterGui")
+        if on then
+            if hud.hubOrder == nil then hud.hubOrder = ScreenGui.DisplayOrder end
+            ScreenGui.DisplayOrder = 1000
+            if bo then bo.DisplayOrder = 999 end
+            if hud.core == nil then
+                hud.core = {}
+                for _, ct in ipairs(Enum.CoreGuiType:GetEnumItems()) do
+                    if ct ~= Enum.CoreGuiType.All then
+                        local okC, en = pcall(function() return StarterGuiSvc:GetCoreGuiEnabled(ct) end)
+                        if okC then hud.core[ct] = en end
+                    end
+                end
+            end
+            pcall(function() StarterGuiSvc:SetCoreGuiEnabled(Enum.CoreGuiType.All, false) end)
+        else
+            if hud.hubOrder ~= nil then
+                ScreenGui.DisplayOrder = hud.hubOrder
+                hud.hubOrder = nil
+            end
+            if hud.core then
+                for ct, en in pairs(hud.core) do
+                    pcall(function() StarterGuiSvc:SetCoreGuiEnabled(ct, en) end)
+                end
+                hud.core = nil
+            end
         end
 
         -- FPS cap while 3D is off: the 2D UI otherwise still redraws at full frame rate.
