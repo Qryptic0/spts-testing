@@ -1493,7 +1493,7 @@ createToggle(farmGroup, "BT + Mob Farm", "Trains BT until Escape HP%, then runs 
     smartBTFarm = v
     smartFarmState = "BT"
     extState.smartProbe = nil
-    GH.smartSafeBTPlan = nil
+    extState.smartSafeBTPlan = nil
     if not v and not activeZoneStat then
         stopActiveZoneTools("BT")
         stopActiveZoneTools("FS")
@@ -3919,7 +3919,7 @@ extState.fn.setSmartHealMode = function(target)
         local prevState = smartFarmState
         smartFarmState = opt.state
         extState.smartProbe = nil
-        GH.smartSafeBTPlan = nil
+        extState.smartSafeBTPlan = nil
         if prevState == "BULLY" then
             stopSoulAttackNPC()
         elseif prevState == "PS" and not activeZoneStat then
@@ -5081,7 +5081,7 @@ local lastSoulTarget = nil
 local lastSoulTick = 0
 extState.fn.resetLoopTransientState = function()
     mqHealingWait = false
-    GH.smartSafeBTPlan = nil
+    extState.smartSafeBTPlan = nil
     if smartFarmState == "PS" or smartFarmState == "FS" or smartFarmState == "BT_SAFE" then
         smartFarmState = "BT"
         pcall(clearZonePlatform)
@@ -5532,7 +5532,7 @@ task.spawn(function()
             if smartFarmState == "PS" or smartFarmState == "FS" or smartFarmState == "BT_SAFE" then
                 local prevState = smartFarmState
                 smartFarmState = "BT"
-                GH.smartSafeBTPlan = nil
+                extState.smartSafeBTPlan = nil
                 if not activeZoneStat then
                     stopActiveZoneTools(prevState == "PS" and "PS" or (prevState == "FS" and "FS" or "BT"))
                 end
@@ -5578,7 +5578,7 @@ task.spawn(function()
                 if not use10THopInstead and smartFarmState == "BT" and hpPct <= (activeEscapePct / 100) then
                     smartFarmState = healOpt.state
                     extState.smartProbe = nil
-                    GH.smartSafeBTPlan = nil
+                    extState.smartSafeBTPlan = nil
                     clearZonePlatform()
                     if healOpt.state == "BULLY" then
                         GH.smartMobArrive = tick()
@@ -5596,7 +5596,7 @@ task.spawn(function()
                     local prevState = smartFarmState
                     smartFarmState = "BT"
                     extState.smartProbe = nil
-                    GH.smartSafeBTPlan = nil
+                    extState.smartSafeBTPlan = nil
                     stopSoulAttackNPC()
                     if prevState == "PS" then
                         clearZonePlatform()
@@ -5764,7 +5764,7 @@ task.spawn(function()
                 elseif smartFarmState == "BT_SAFE" then
                     GH.smartActiveMobKey = nil
                     local safePlan = data and GH.getSafeHealBTZone(data, activePlan.zIdx, activePlan.chain or 0) or nil
-                    GH.smartSafeBTPlan = safePlan
+                    extState.smartSafeBTPlan = safePlan
                     local safePart = safePlan and findZonePart("BodyToughness", safePlan.part) or nil
                     if safePart then
                         if not isInsidePart(root.Position, safePart) then
@@ -5810,7 +5810,7 @@ task.spawn(function()
             if smartFarmState == "PS" or smartFarmState == "FS" or smartFarmState == "BT_SAFE" then
                 local prevState = smartFarmState
                 smartFarmState = "BT"
-                GH.smartSafeBTPlan = nil
+                extState.smartSafeBTPlan = nil
                 if not activeZoneStat then
                     stopActiveZoneTools(prevState == "PS" and "PS" or (prevState == "FS" and "FS" or "BT"))
                 end
@@ -6149,7 +6149,7 @@ task.spawn(function()
                     local bestFS = getBestZone("FS", data)
                     zoneStatus = zoneStatus .. " (Healing FS -> " .. (bestFS and bestFS.name or "Starter") .. ")"
                 elseif smartFarmState == "BT_SAFE" then
-                    local sp = GH.smartSafeBTPlan
+                    local sp = extState.smartSafeBTPlan
                     zoneStatus = zoneStatus .. " (Safe BT -> " .. (sp and (sp.short .. (sp.chain > 0 and (" C" .. tostring(sp.chain)) or "")) or "SafeSpot") .. ")"
                 else
                     zoneStatus = zoneStatus .. " (" .. smartFarmState .. ")"
@@ -11211,7 +11211,7 @@ local function initExtendedModules()
                 local prevState = smartFarmState
                 if smartFarmState == "PS" or smartFarmState == "FS" or smartFarmState == "BT_SAFE" then
                     smartFarmState = "BT"
-                    GH.smartSafeBTPlan = nil
+                    extState.smartSafeBTPlan = nil
                 end
                 zoneGeneration += 1
                 clearZonePlatform()
