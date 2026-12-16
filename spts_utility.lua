@@ -209,6 +209,7 @@ local extState = {
     remotePaused = false,
     stopOnGoal = false,
     goalUserSet = false,
+    smartFarmSwapTools = true,
     lastGoalAlert = nil,
     goalPendingTag = nil,
     goalReachedAt = nil,
@@ -1482,7 +1483,14 @@ local farmGroup = createGroup(pageZones, 3, "BT + Mob Farm & 10T Hop", true)
 createToggle(farmGroup, "BT + Mob Farm", "Trains BT until Escape HP%, then farms mobs to 100%.", smartBTFarm, function(v)
     smartBTFarm = v
     smartFarmState = "BT"
+    if not v and not activeZoneStat then
+        stopActiveZoneTools("BT")
+        stopActiveZoneTools("FS")
+    end
 end, "smartBTFarm")
+createToggle(farmGroup, "Swap Chain / Dumbbell", "Equips BT Chains in BT zone and Dumbbells while healing on mobs.", extState.smartFarmSwapTools, function(v)
+    extState.smartFarmSwapTools = v
+end, "smartFarmSwapTools")
 createToggle(farmGroup, "Hop Low HP (10T)", "Escapes & server hops at Escape % HP while in 10T Lava2.", extState.hopOn10TLowHP, function(v)
     extState.hopOn10TLowHP = v
     if not v then extState.hop10THolding = false end
@@ -5219,6 +5227,12 @@ task.spawn(function()
                     if btPart and not isInsidePart(root.Position, btPart) then
                         tpTo(CFrame.new(btPart.Position + Vector3.new(0, 2, 0)))
                     end
+                    if extState.smartFarmSwapTools and (tick() - (GH.lastSmartSwapTick or 0)) >= 0.45 then
+                        GH.lastSmartSwapTick = tick()
+                        if GH.hasOwnedTool("BTWeight") then
+                            task.spawn(equipToolByName, "BTWeight", true)
+                        end
+                    end
                 elseif smartFarmState == "BULLY" then
                     local activeKey = mobKeys[GH.smartMobIdx]
                     GH.smartActiveMobKey = activeKey
@@ -5234,6 +5248,12 @@ task.spawn(function()
                     elseif (root.Position - mobCF.Position).Magnitude > 220 then
                         GH.smartMobArrive = tick()
                         tpTo(mobCF)
+                    end
+                    if extState.smartFarmSwapTools and (tick() - (GH.lastSmartSwapTick or 0)) >= 0.45 then
+                        GH.lastSmartSwapTick = tick()
+                        if GH.hasOwnedTool("Fist Training2") then
+                            task.spawn(equipToolByName, "Fist Training2", true)
+                        end
                     end
                 end
             end
@@ -7024,7 +7044,7 @@ local function initExtendedModules()
     local toggleKeys = {
         "autoTP", "autoFly", "autoRespawn", "tpBackOnRespawn", "antiIdle",
         "autoMS", "autoJF", "autoMed", "autoBestWeight", "autoBestBTWeight", "autoBestFistWeight", "autoConcealAura", "autoInvis",
-        "autoMainQuest", "autoQuestClaim", "smartBTFarm", "hopOn10TLowHP",
+        "autoMainQuest", "autoQuestClaim", "smartBTFarm", "smartFarmSwapTools", "hopOn10TLowHP",
         "autoHitNPC", "tpToNPC", "useExtraSkills", "smartCombatLOS", "smartRepositionLOS", "splitAttacks", "combatCycleEnabled",
         "revealInvis", "playerESP", "espChams", "fullbright", "eyeDarkMode", "noFogBlur",
         "lowRender", "clearTrees", "hideBuildings", "hideAttackVFX", "hideClutter", "unlockZoom", "ctrlClickTP", "noclip",
@@ -7065,6 +7085,7 @@ local function initExtendedModules()
                 autoMainQuest = autoMainQuest,
                 autoQuestClaim = autoQuestClaim,
                 smartBTFarm = smartBTFarm,
+                smartFarmSwapTools = extState.smartFarmSwapTools,
                 hopOn10TLowHP = extState.hopOn10TLowHP,
                 autoHitNPC = autoHitNPC,
                 tpToNPC = tpToNPC,
