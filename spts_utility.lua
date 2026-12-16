@@ -2947,11 +2947,11 @@ function GH.equipBestBTWeight(data, forceApply)
     return bestChain
 end
 
-local BT_SHORT_LABELS = { "Water", "Fire", "Ice", "Tornado", "Lava", "GreenFire", "Acid", "Lava2" }
-local FS_SHORT_LABELS = { "Anywhere", "Rock", "Crystal", "Star 1", "Star 2", "Star 3" }
-local ROMAN_TIERS = { "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX" }
-local BT_FALLBACK_DMG = { 50, 5000, 50000, 500000, 5000000, 500000000, 50000000000, 5000000000000 }
-local BT_FALLBACK_GIVE = { 5, 10, 20, 50, 100, 2000, 40000, 800000 }
+GH.BT_SHORT_LABELS = { "Water", "Fire", "Ice", "Tornado", "Lava", "GreenFire", "Acid", "Lava2" }
+GH.FS_SHORT_LABELS = { "Anywhere", "Rock", "Crystal", "Star 1", "Star 2", "Star 3" }
+GH.ROMAN_TIERS = { "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX" }
+GH.BT_FALLBACK_DMG = { 50, 5000, 50000, 500000, 5000000, 500000000, 50000000000, 5000000000000 }
+GH.BT_FALLBACK_GIVE = { 5, 10, 20, 50, 100, 2000, 40000, 800000 }
 
 function GH.getEquipAndPassiveBonuses(data)
     if type(data) ~= "table" then return 0, 0 end
@@ -3023,9 +3023,9 @@ function GH.computeSmartBTPlan(data)
         if zPart then
             -- 1) Bare zone candidate (supports 1-tick survival when MaxHP covers <= 82% tick damage)
             local tEntry = type(btTrain) == "table" and btTrain[zIdx] or nil
-            local rawDmg = (tEntry and tEntry.Damage) or BT_FALLBACK_DMG[zIdx] or 50
+            local rawDmg = (tEntry and tEntry.Damage) or GH.BT_FALLBACK_DMG[zIdx] or 50
             local minReq = rawDmg * 2
-            local giveBase = (tEntry and tEntry.Give) or BT_FALLBACK_GIVE[zIdx] or 5
+            local giveBase = (tEntry and tEntry.Give) or GH.BT_FALLBACK_GIVE[zIdx] or 5
             local bareKey = tostring(zIdx) .. ":0"
             if GH.smartZoneLocks[bareKey] and btVal >= GH.smartZoneLocks[bareKey] then
                 GH.smartZoneLocks[bareKey] = nil
@@ -3039,7 +3039,7 @@ function GH.computeSmartBTPlan(data)
                     local btTick = giveBase * btMult
                     if not best or btTick > best.btPerTick or (btTick == best.btPerTick and worstPct < best.worstPct) then
                         best = {
-                            zIdx = zIdx, label = zEntry.label, short = BT_SHORT_LABELS[zIdx] or zEntry.label,
+                            zIdx = zIdx, label = zEntry.label, short = GH.BT_SHORT_LABELS[zIdx] or zEntry.label,
                             part = zEntry.part, chain = 0, lockKey = bareKey, minReq = minReq,
                             dmgPct = estPct, worstPct = worstPct, btPerTick = btTick, effMaxHP = effMaxHP,
                         }
@@ -3067,7 +3067,7 @@ function GH.computeSmartBTPlan(data)
                                 local btTick = giveMulti * (2 ^ (zIdx - 1)) * btMult
                                 if not best or btTick > best.btPerTick or (btTick == best.btPerTick and worstPct < best.worstPct) then
                                     best = {
-                                        zIdx = zIdx, label = zEntry.label, short = BT_SHORT_LABELS[zIdx] or zEntry.label,
+                                        zIdx = zIdx, label = zEntry.label, short = GH.BT_SHORT_LABELS[zIdx] or zEntry.label,
                                         part = zEntry.part, chain = cIdx, lockKey = cKey, minReq = cMinReq,
                                         dmgPct = estPct, worstPct = worstPct, btPerTick = btTick, effMaxHP = effMaxHP,
                                     }
@@ -3083,7 +3083,7 @@ function GH.computeSmartBTPlan(data)
     if best then
         best.effEscapePct = (best.worstPct <= 0.1) and smartEscapePct
             or math.max(smartEscapePct, math.min(92, math.ceil(best.worstPct + 12)))
-        best.chainTag = best.chain > 0 and ("Chain " .. (ROMAN_TIERS[best.chain] or tostring(best.chain)))
+        best.chainTag = best.chain > 0 and ("Chain " .. (GH.ROMAN_TIERS[best.chain] or tostring(best.chain)))
             or (best.worstPct > 0 and "1-Tick" or "Safe")
         best.summary = string.format("%s [%s | ~%.1f%%/tick | +%s/tick]",
             best.short, best.chainTag, best.worstPct, fmtNum(best.btPerTick))
@@ -3102,7 +3102,7 @@ function GH.getActiveBTFarmZone(data)
     end
     local btCfg = smartBTZones[smartBTZoneIdx] or smartBTZones[1]
     return {
-        zIdx = smartBTZoneIdx, label = btCfg.label, short = BT_SHORT_LABELS[smartBTZoneIdx] or btCfg.label,
+        zIdx = smartBTZoneIdx, label = btCfg.label, short = GH.BT_SHORT_LABELS[smartBTZoneIdx] or btCfg.label,
         part = btCfg.part, chain = -1, effEscapePct = smartEscapePct,
     }
 end
@@ -3135,7 +3135,7 @@ function GH.getZoneProgress(statKey, data, statRate)
                 local tEntry = btTrain and btTrain[zIdx]
                 local reqVal = (tEntry and tEntry.Damage and (tEntry.Damage * 2)) or entry.req
                 local giveVal = (tEntry and tEntry.Give) or 0
-                local zName = BT_SHORT_LABELS[zIdx] or entry.name
+                local zName = GH.BT_SHORT_LABELS[zIdx] or entry.name
                 table.insert(candidates, {
                     label = fmtNum(reqVal) .. " " .. zName,
                     req = reqVal,
@@ -3149,8 +3149,8 @@ function GH.getZoneProgress(statKey, data, statRate)
                     local startBT = chain.AreaStartBT
                     local giveMulti = chain.GiveMulti or 0
                     if startBT and startBT < 1e90 and giveMulti > 0 then
-                        local cRoman = ROMAN_TIERS[cIdx] or tostring(cIdx)
-                        for zIdx, zName in ipairs(BT_SHORT_LABELS) do
+                        local cRoman = GH.ROMAN_TIERS[cIdx] or tostring(cIdx)
+                        for zIdx, zName in ipairs(GH.BT_SHORT_LABELS) do
                             local reqVal = startBT * (2.65 ^ (zIdx - 1))
                             local giveVal = giveMulti * (2 ^ (zIdx - 1))
                             if reqVal < 1e90 then
@@ -3175,7 +3175,7 @@ function GH.getZoneProgress(statKey, data, statRate)
                 for idx, entry in ipairs(fsTrain) do
                     local reqTbl = entry.Req or {}
                     local fsReq = reqTbl.FistStrength or 0
-                    local lbl = FS_SHORT_LABELS[idx] or ("Zone " .. tostring(idx))
+                    local lbl = GH.FS_SHORT_LABELS[idx] or ("Zone " .. tostring(idx))
                     if fsReq > 0 then lbl = fmtNum(fsReq) .. " " .. lbl end
                     table.insert(candidates, {
                         label = lbl,
@@ -3187,7 +3187,7 @@ function GH.getZoneProgress(statKey, data, statRate)
                 end
             else
                 for idx, entry in ipairs(zoneData.FS.zones) do
-                    local lbl = FS_SHORT_LABELS[idx + 1] or entry.name
+                    local lbl = GH.FS_SHORT_LABELS[idx + 1] or entry.name
                     if entry.req > 0 then lbl = fmtNum(entry.req) .. " " .. lbl end
                     table.insert(candidates, {
                         label = lbl,
@@ -3205,7 +3205,7 @@ function GH.getZoneProgress(statKey, data, statRate)
                     if fsReq < 1e90 then
                         local mqReq = math.max(reqTbl.MainQuest or 0, hasDumbTool and 0 or dumbQuest)
                         table.insert(candidates, {
-                            label = "Dumbbell " .. (ROMAN_TIERS[wIdx] or tostring(wIdx)),
+                            label = "Dumbbell " .. (GH.ROMAN_TIERS[wIdx] or tostring(wIdx)),
                             req = fsReq,
                             mqReq = mqReq,
                             give = entry.Give or 0,
