@@ -1450,7 +1450,7 @@ createToggle(wpMoveGroup, "Auto Respawn", "Press Play automatically on IntroGui 
     end)
 end)()
 createToggle(wpMoveGroup, "Teleport Back on Death", "Return to death spot after respawning.", tpBackOnRespawn, function(v) tpBackOnRespawn = v end, "tpBackOnRespawn")
-createToggle(wpMoveGroup, "Anti-Idle Protection", "Prevent 20-minute Roblox AFK kick.", antiIdle, function(v) antiIdle = v end, "antiIdle")
+-- Anti-Idle Protection is always ON (LocalPlayer.Idled listener); no UI toggle.
 
 -- === TAB 2: TRAINING ===
 local trainAutoGroup = createGroup(pageTraining, 1, "Auto Training", true)
@@ -1460,16 +1460,12 @@ local medToggle = createToggle(trainAutoGroup, "Auto Meditate (Psychic)", "Equip
     autoMed = v
     task.spawn(applyMeditation, v)
 end, "autoMed")
-createToggle(trainAutoGroup, "Auto Best Weight", "Equips heaviest weight matching your MS & JF.", autoBestWeight, function(v)
+createToggle(trainAutoGroup, "Auto Best Gear/Weights", "Equips best Weight (MS/JF), BT Chains & Dumbbell you own.", autoBestWeight, function(v)
     autoBestWeight = v
+    autoBestBTWeight = v
+    autoBestFistWeight = v
     if v then task.spawn(equipBestWeight) end
 end, "autoBestWeight")
-createToggle(trainAutoGroup, "Auto Best BT Chains", "Equips best unlocked BT Chains when BTWeight is owned.", autoBestBTWeight, function(v)
-    autoBestBTWeight = v
-end, "autoBestBTWeight")
-createToggle(trainAutoGroup, "Auto Best Dumbbell", "Equips best unlocked Dumbbell when Fist Training2 is owned.", autoBestFistWeight, function(v)
-    autoBestFistWeight = v
-end, "autoBestFistWeight")
 
 local trainSummaryGroup = createGroup(pageTraining, 2, "Live Training Summary & Zone ETA", true)
 local trainReadoutWrap = Instance.new("Frame")
@@ -1570,9 +1566,7 @@ createToggle(farmGroup, "Super Smart BT (Auto Zone)", "Calculates MaxHP & Chains
         smartFarmState = "BT"
     end
 end, "smartBTAuto")
-createToggle(farmGroup, "Swap Chain / Dumbbell", "Equips BT Chains in BT zone and Dumbbells while healing on mobs.", extState.smartFarmSwapTools, function(v)
-    extState.smartFarmSwapTools = v
-end, "smartFarmSwapTools")
+-- Swap Chain / Dumbbell is always ON (extState.smartFarmSwapTools = true); no UI toggle.
 createToggle(farmGroup, "Hop Low HP (10T)", "Escapes & server hops at Escape % HP while in 10T Lava2.", extState.hopOn10TLowHP, function(v)
     extState.hopOn10TLowHP = v
     if not v then extState.hop10THolding = false end
@@ -1718,10 +1712,7 @@ do
     CombatStatusLbl.Parent = cStatWrap
     cfgApi.btns.CombatStatusLbl = CombatStatusLbl
 
-    local combatAdvGroup = createGroup(pageCombat, 2, "Smart LOS & Target Split", false)
-    createToggle(combatAdvGroup, "Smart LOS Combat", "Adapts attacks by distance & skips tree/wall-blocked shots.", extState.smartCombatLOS, function(v) extState.smartCombatLOS = v end, "smartCombatLOS")
-    createToggle(combatAdvGroup, "Reposition on Blocked LOS", "Automatically steps/angles around trees & walls to clear shots.", extState.smartRepositionLOS, function(v) extState.smartRepositionLOS = v end, "smartRepositionLOS")
-    createToggle(combatAdvGroup, "Split Attacks (1-Shot)", "Splits ready skills across targets when every attack 1-shots.", extState.splitAttacks, function(v) extState.splitAttacks = v end, "splitAttacks")
+    -- Smart LOS Combat, Reposition on Blocked LOS & Split Attacks are always ON in the backend; no UI sub-group.
 
     local roamGroup = createGroup(pageCombat, 3, "Combat Area Cycle", false)
     createToggle(roamGroup, "Combat Area Cycle", "Teleports between selected mob areas every N sec or on clear.", extState.combatCycleEnabled, function(v)
@@ -2115,9 +2106,7 @@ end)
 createToggle(guardGroup, "Proximity Guard", "Escapes or server hops if nearby players threaten AFK.", extState.proxGuardEnabled, function(v)
     if extState.fn.setProxGuard then extState.fn.setProxGuard(v) else extState.proxGuardEnabled = v end
 end, "proxGuardEnabled")
-createToggle(guardGroup, "AFK Failsafe Watchdog", "Auto-recovers from void falls, ragdoll flings, death stalls & stuck hops.", extState.failsafeEnabled, function(v)
-    extState.failsafeEnabled = v
-end, "failsafeEnabled")
+-- AFK Failsafe Watchdog (void, fling, death-stall, hung hop) is always ON; no UI toggle.
 
 local guardWrap = Instance.new("Frame")
 guardWrap.Size = UDim2.new(1, 0, 0, 0)
@@ -2185,7 +2174,7 @@ do
     if pOnSt then pOnSt.Color = THEME.SuccessTintBorder; pOnSt.Transparency = 0 end
     local perfAllOffBtn = createPillBtn(presetRow, UDim2.new(0, 62, 0, 28), UDim2.new(1, -68, 0.5, -14), "All OFF", THEME.PillBg)
 
-    local PERF_KEYS = { "lowRender", "clearTrees", "hideBuildings", "hideClutter", "hideAttackVFX", "noFogBlur" }
+    local PERF_KEYS = { "lowRender", "clearTrees" }
     local function setAllPerfModules(on)
         for _, k in ipairs(PERF_KEYS) do
             local t = cfgApi.toggles[k]
@@ -2195,24 +2184,18 @@ do
     perfAllOnBtn.Activated:Connect(function() setAllPerfModules(true) end)
     perfAllOffBtn.Activated:Connect(function() setAllPerfModules(false) end)
     extState.fn.setAllPerf = setAllPerfModules
-    createToggle(perfGroup, "Low Render Mode (Potato)", "Map-only SmoothPlastic, Quality 1 & no shadows; safe for combat.", extState.lowRender, function(v)
+    -- Potato Mode = Low Render + Clear Fog & Blur + Hide Attack VFX (one toggle)
+    createToggle(perfGroup, "Potato Mode", "SmoothPlastic, Quality 1, no shadows, no fog/blur & hidden attack VFX; safe for combat.", extState.lowRender, function(v)
         if extState.fn.setLowRender then extState.fn.setLowRender(v) else extState.lowRender = v end
-    end, "lowRender")
-    createToggle(perfGroup, "Clear Trees & Obstacles", "Hides & uncollides all trees/bushes while keeping server LOS accurate.", extState.clearTrees, function(v)
-        if extState.fn.setClearTrees then extState.fn.setClearTrees(v) else extState.clearTrees = v end
-    end, "clearTrees")
-    createToggle(perfGroup, "Strip Buildings & Obstacles", "Hides ~30K useless Town buildings, roofs & props cleanly (keeps floors/zones).", extState.hideBuildings, function(v)
-        if extState.fn.setHideBuildings then extState.fn.setHideBuildings(v) else extState.hideBuildings = v end
-    end, "hideBuildings")
-    createToggle(perfGroup, "Hide Map Clutter", "Hides decorative lanterns, street lights & roof props in-place.", extState.hideClutter, function(v)
-        if extState.fn.setHideClutter then extState.fn.setHideClutter(v) else extState.hideClutter = v end
-    end, "hideClutter")
-    createToggle(perfGroup, "Hide Attack VFX", "Hides heavy skill particles/trails in Effects without breaking hits.", extState.hideAttackVFX, function(v)
-        if extState.fn.setHideAttackVFX then extState.fn.setHideAttackVFX(v) else extState.hideAttackVFX = v end
-    end, "hideAttackVFX")
-    createToggle(perfGroup, "Clear Fog & Blur", "Removes atmospheric haze, fog, blur & depth effects.", noFogBlur, function(v)
         setNoFogBlur(v)
-    end, "noFogBlur")
+        if extState.fn.setHideAttackVFX then extState.fn.setHideAttackVFX(v) else extState.hideAttackVFX = v end
+    end, "lowRender")
+    -- Clear Trees/Buildings = Clear Trees + Strip Buildings + Hide Map Clutter (one toggle)
+    createToggle(perfGroup, "Clear Trees/Buildings", "Hides trees, Town buildings, roofs, lanterns & props (keeps floors/zones & server LOS).", extState.clearTrees, function(v)
+        if extState.fn.setClearTrees then extState.fn.setClearTrees(v) else extState.clearTrees = v end
+        if extState.fn.setHideBuildings then extState.fn.setHideBuildings(v) else extState.hideBuildings = v end
+        if extState.fn.setHideClutter then extState.fn.setHideClutter(v) else extState.hideClutter = v end
+    end, "clearTrees")
     createToggle(perfGroup, "AFK CPU Saver (3D Off)", "Pauses 3D viewport rendering while AFK farms & webhooks keep running.", extState.cpuSaverEnabled, function(v)
         if extState.fn.setCpuSaver then extState.fn.setCpuSaver(v) else extState.cpuSaverEnabled = v end
     end, "cpuSaverEnabled")
@@ -2738,7 +2721,7 @@ local function initSettingsTab()
             if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
         end, "discShowPreview")
 
-        createToggle(discGroup, "Remote Bot Control", "Polls a Discord channel (!zone, !farm, !hop, !goalstop) via Bot Token.", extState.discord.remoteEnabled, function(v)
+        createToggle(discGroup, "Remote Bot Control", "Polls a Discord channel (! menu, !mq, !zone, !farm, !hop) via Bot Token.", extState.discord.remoteEnabled, function(v)
             extState.discord.remoteEnabled = v
             if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
             if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
@@ -2830,7 +2813,7 @@ local function initSettingsTab()
         DiscStatusLbl.Font = Enum.Font.BuilderSansMedium
         DiscStatusLbl.TextSize = 11
         DiscStatusLbl.LayoutOrder = 2
-        DiscStatusLbl.Text = "Discord: Local-only (_discord.json) | Type !commands or !goalstop in Discord"
+        DiscStatusLbl.Text = "Discord: Local-only (_discord.json) | Type ! for mobile menu"
         DiscStatusLbl.Parent = discWrap
         cfgApi.btns.DiscStatusLbl = DiscStatusLbl
     end
@@ -7849,13 +7832,17 @@ local function initExtendedModules()
 
     -- === 2. CONFIG SAVE / LOAD / RESET ===
     local toggleKeys = {
-        "autoTP", "autoFly", "autoRespawn", "tpBackOnRespawn", "antiIdle",
-        "autoMS", "autoJF", "autoMed", "autoBestWeight", "autoBestBTWeight", "autoBestFistWeight", "autoConcealAura", "autoInvis",
-        "autoMainQuest", "autoQuestClaim", "smartBTFarm", "smartBTAuto", "smartFarmSwapTools", "hopOn10TLowHP",
-        "autoHitNPC", "tpToNPC", "useExtraSkills", "smartCombatLOS", "smartRepositionLOS", "splitAttacks", "combatCycleEnabled",
-        "revealInvis", "playerESP", "espChams", "fullbright", "eyeDarkMode", "noFogBlur",
-        "lowRender", "clearTrees", "hideBuildings", "hideAttackVFX", "hideClutter", "unlockZoom", "ctrlClickTP", "noclip",
-        "safeEscapeEnabled", "proxGuardEnabled", "failsafeEnabled", "autoExecOnHop", "autoPopHopEnabled",
+        -- Removed UI toggles (always-on backend or merged): antiIdle, autoBestBTWeight, autoBestFistWeight,
+        -- smartFarmSwapTools, smartCombatLOS, smartRepositionLOS, splitAttacks, failsafeEnabled,
+        -- noFogBlur, hideAttackVFX (-> Potato Mode), hideBuildings, hideClutter (-> Clear Trees/Buildings).
+        -- Old profiles that still contain these keys are ignored safely by applyConfig().
+        "autoTP", "autoFly", "autoRespawn", "tpBackOnRespawn",
+        "autoMS", "autoJF", "autoMed", "autoBestWeight", "autoConcealAura", "autoInvis",
+        "autoMainQuest", "autoQuestClaim", "smartBTFarm", "smartBTAuto", "hopOn10TLowHP",
+        "autoHitNPC", "tpToNPC", "useExtraSkills", "combatCycleEnabled",
+        "revealInvis", "playerESP", "espChams", "fullbright", "eyeDarkMode",
+        "lowRender", "clearTrees", "unlockZoom", "ctrlClickTP", "noclip",
+        "safeEscapeEnabled", "proxGuardEnabled", "autoExecOnHop", "autoPopHopEnabled",
     }
 
     local function copySelectedKeys(setTbl)
@@ -7880,45 +7867,33 @@ local function initExtendedModules()
                 autoFly = autoFly,
                 autoRespawn = autoRespawn,
                 tpBackOnRespawn = tpBackOnRespawn,
-                antiIdle = antiIdle,
                 autoMS = autoMS,
                 autoJF = autoJF,
                 autoMed = autoMed,
                 autoBestWeight = autoBestWeight,
-                autoBestBTWeight = autoBestBTWeight,
-                autoBestFistWeight = autoBestFistWeight,
                 autoConcealAura = autoConcealAura,
                 autoInvis = extState.autoInvis,
                 autoMainQuest = autoMainQuest,
                 autoQuestClaim = autoQuestClaim,
                 smartBTFarm = smartBTFarm,
                 smartBTAuto = extState.smartBTAuto,
-                smartFarmSwapTools = extState.smartFarmSwapTools,
                 hopOn10TLowHP = extState.hopOn10TLowHP,
                 autoHitNPC = autoHitNPC,
                 tpToNPC = tpToNPC,
                 useExtraSkills = useExtraSkills,
-                smartCombatLOS = extState.smartCombatLOS,
-                smartRepositionLOS = extState.smartRepositionLOS,
-                splitAttacks = extState.splitAttacks,
                 combatCycleEnabled = extState.combatCycleEnabled,
                 revealInvis = revealInvis,
                 playerESP = playerESP,
                 espChams = espChams,
                 fullbright = fullbright,
                 eyeDarkMode = extState.eyeDarkMode,
-                noFogBlur = noFogBlur,
                 lowRender = extState.lowRender,
                 clearTrees = extState.clearTrees,
-                hideBuildings = extState.hideBuildings,
-                hideAttackVFX = extState.hideAttackVFX,
-                hideClutter = extState.hideClutter,
                 unlockZoom = unlockZoom,
                 ctrlClickTP = ctrlClickTP,
                 noclip = noclip,
                 safeEscapeEnabled = extState.safeEscapeEnabled,
                 proxGuardEnabled = extState.proxGuardEnabled,
-                failsafeEnabled = extState.failsafeEnabled,
                 autoExecOnHop = extState.autoExecOnHop,
                 autoPopHopEnabled = extState.autoPopHopEnabled,
             },
@@ -10124,6 +10099,7 @@ local function initExtendedModules()
             fastPollUntil = 0,
             firstReportDone = false,
             lastHttpOk = nil,
+            menuSilent = false,
         }
 
         local function fmtDuration(sec)
@@ -10904,6 +10880,8 @@ local function initExtendedModules()
         end
 
         local function replyRemote(title, msg, col, replyMsgId, fieldsTbl)
+            -- Dashboard toggle presses run silently; the in-place menu edit is the confirmation
+            if botRT.menuSilent then return title, msg, col end
             local embed = {
                 title = title,
                 description = msg,
@@ -10943,26 +10921,32 @@ local function initExtendedModules()
                 table.insert(args, string.lower(w))
             end
             local cmd = args[1]
-            local a1, a2 = args[2], args[3]
+            local a1 = args[2]
             botRT.fastPollUntil = tick() + 30
+
+            -- Mobile dashboard: `!` / `!menu` opens it; `!0`..`!6` press its buttons
+            if cmd == "!" or cmd == "!menu" then
+                local okM = extState.fn.discMenuOpen and extState.fn.discMenuOpen("main")
+                if okM then reactDiscordAck(replyMsgId) end
+                if not okM then
+                    return replyRemote("Menu Unavailable", "The `!` dashboard needs a Bot Token + Channel ID.", 0xF59E0B, replyMsgId)
+                end
+                return "SPTS Control", "Menu opened", 0x3B82F6
+            end
+            local menuDigit = cmd:match("^!([0-6])$")
+            if menuDigit then
+                reactDiscordAck(replyMsgId)
+                if extState.fn.discMenuPress then extState.fn.discMenuPress(tonumber(menuDigit), replyMsgId) end
+                return "SPTS Control", "Menu button " .. menuDigit, 0x3B82F6
+            end
 
             -- Simple boolean toggle commands handled through a single unified table
             local toggleCmds = {
-                ["!farm"]      = { key = "smartBTFarm",        label = "BT + Mob Farm",     cur = function() return smartBTFarm end },
-                ["!btfarm"]    = { key = "smartBTFarm",        label = "BT + Mob Farm",     cur = function() return smartBTFarm end },
-                ["!smartbt"]   = { key = "smartBTAuto",        label = "Super Smart BT",    cur = function() return extState.smartBTAuto end },
-                ["!10thop"]    = { key = "hopOn10TLowHP",      label = "10T Low-HP Hop",    cur = function() return extState.hopOn10TLowHP end },
-                ["!mq"]        = { key = "autoMainQuest",      label = "Auto Main Quest",   cur = function() return autoMainQuest end, alsoOn = "autoQuestClaim" },
-                ["!mainquest"] = { key = "autoMainQuest",      label = "Auto Main Quest",   cur = function() return autoMainQuest end, alsoOn = "autoQuestClaim" },
-                ["!autohit"]   = { key = "autoHitNPC",         label = "Auto Hit NPCs",     cur = function() return autoHitNPC end },
-                ["!hit"]       = { key = "autoHitNPC",         label = "Auto Hit NPCs",     cur = function() return autoHitNPC end },
-                ["!tpnpc"]     = { key = "tpToNPC",            label = "TP to NPC",         cur = function() return tpToNPC end },
-                ["!split"]     = { key = "splitAttacks",       label = "Split Attacks",     cur = function() return extState.splitAttacks end },
-                ["!cycle"]     = { key = "combatCycleEnabled", label = "Combat Cycle",      cur = function() return extState.combatCycleEnabled end },
-                ["!escape"]    = { key = "safeEscapeEnabled",  label = "AFK Safe Escape",   cur = function() return extState.safeEscapeEnabled end },
-                ["!prox"]      = { key = "proxGuardEnabled",   label = "Proximity Guard",   cur = function() return extState.proxGuardEnabled end },
-                ["!failsafe"]  = { key = "failsafeEnabled",    label = "Failsafe Watchdog", cur = function() return extState.failsafeEnabled end },
-                ["!invis"]     = { key = "autoInvis",          label = "Auto Invis",        cur = function() return extState.autoInvis end },
+                ["!farm"]      = { key = "smartBTFarm",   label = "BT + Mob Farm",   cur = function() return smartBTFarm end },
+                ["!btfarm"]    = { key = "smartBTFarm",   label = "BT + Mob Farm",   cur = function() return smartBTFarm end },
+                ["!smartbt"]   = { key = "smartBTAuto",   label = "Super Smart BT",  cur = function() return extState.smartBTAuto end },
+                ["!mq"]        = { key = "autoMainQuest", label = "Auto Main Quest", cur = function() return autoMainQuest end, alsoOn = "autoQuestClaim" },
+                ["!mainquest"] = { key = "autoMainQuest", label = "Auto Main Quest", cur = function() return autoMainQuest end, alsoOn = "autoQuestClaim" },
             }
 
             if toggleCmds[cmd] then
@@ -10995,69 +10979,42 @@ local function initExtendedModules()
                 end
                 local applied = targetMode and extState.fn.setSmartHealMode and extState.fn.setSmartHealMode(targetMode) or nil
                 if not applied then
-                    return replyRemote("Heal Phase Mode", "Current: **" .. curOpt.label .. "**\nUsage: `!healmode <mobs|ps|fs|bt>` (or `!btps`, `!btfs`, `!safebt`).", 0x3B82F6, replyMsgId)
+                    return replyRemote("Heal Phase Mode", "Current: **" .. curOpt.label .. "**\nUsage: `!healmode <mobs|ps|fs|bt_safe>` (or `!btps`, `!btfs`, `!safebt`).", 0x3B82F6, replyMsgId)
                 end
                 reactDiscordAck(replyMsgId)
                 return replyRemote("Heal Phase Mode", "Heal Phase -> **" .. applied.label .. "**", 0x22C55E, replyMsgId)
             end
 
             if cmd == "!commands" or cmd == "!cmds" or cmd == "!help" then
-                local catFields = {
+                local fields = {
                     {
-                        key = "zones",
-                        name = "Zones, Training & Goal",
-                        value = "`!zone <bt|fs|ps|off>` Lock auto training zone\n"
-                            .. "`!zones` / `!eta` Current BT/FS/PS zones & next ETAs\n"
-                            .. "`!btzone <auto|name>` Auto-pick or set BT farm zone (water..lava2)\n"
-                            .. "`!train <ms|jf|med|weight|chain|dumbbell> [on|off]`\n"
-                            .. "`!tp <location|bt|fs|ps>` Teleport to map spot or best zone\n"
-                            .. "`!goal <stat> <val> [stop]` | `!goaleta` | `!goalstop [on|off]`",
+                        name = "Mobile Menu",
+                        value = "`!` / `!menu` Open dashboard (tap 1️⃣–6️⃣ reactions)\n"
+                            .. "`!1`..`!6` Press a button | `!0` Home / Back",
                         inline = false,
                     },
                     {
-                        key = "combat",
-                        name = "Combat, Farm & Quests",
-                        value = "`!farm [on|off]` Toggle BT + Mob Farm | `!smartbt [on|off]` Auto-zone\n"
-                            .. "`!healmode <mobs|ps|fs|bt>` (or `!btps` / `!btfs` / `!safebt`)\n"
-                            .. "`!mob <name|all> [add]` Target mob(s) (e.g. `!mob crusher`)\n"
-                            .. "`!autohit [on|off]` | `!tpnpc [on|off]` | `!split [on|off]` | `!cycle [on|off]`\n"
-                            .. "`!mq [on|off]` / `!mainquest` Auto Main Quest (+Auto Claim) | `!mqeta` | `!quest`\n"
-                            .. "`!claim` Claim all Daily/Weekly & Compendium rewards",
+                        name = "Main Quest & Zones",
+                        value = "`!mq [on|off]` / `!mainquest` Auto Main Quest (+Auto Claim) | `!mqeta`\n"
+                            .. "`!zone <bt|fs|ps|off>` Lock training zone | `!zones` / `!eta` Zone ETAs",
                         inline = false,
                     },
                     {
-                        key = "safety",
-                        name = "Safety, Servers & Recon",
-                        value = "`!escape [on|off]` | `!escapepct <1..95>` Low-HP escape %\n"
-                            .. "`!10thop [on|off]` | `!prox [on|off]` | `!failsafe [on|off]`\n"
-                            .. "`!autohop [on|off|1..50]` Auto-hop when players exceed limit\n"
-                            .. "`!players` / `!server` Nearby players, safezones & [INVIS]\n"
-                            .. "`!hop [1|2|4|any]` Smart Hop low-pop server | `!rejoin` Rejoin",
+                        name = "BT + Farm",
+                        value = "`!farm [on|off]` BT + Mob Farm | `!smartbt [on|off]` Super Smart BT\n"
+                            .. "`!healmode <mobs|ps|fs|bt_safe>` | `!btps` | `!btfs` | `!safebt`",
                         inline = false,
                     },
                     {
-                        key = "hub",
-                        name = "Hub, Performance & Config",
-                        value = "`!status` / `!stats` Full live stats embed\n"
-                            .. "`!report <on|off|1m..30m|now|new|single|reset>` Reports\n"
-                            .. "`!goalstop [on|off]` Stop farms & park on goal\n"
-                            .. "`!respawndelay <0..300>` Auto-respawn delay (sec)\n"
-                            .. "`!invis [on|off]` | `!perf [on|off]` | `!3d <on|off>` (CPU saver)\n"
-                            .. "`!pause` Safe-spot pause | `!resume` Resume loops\n"
-                            .. "`!save [name]` | `!load [name]` | `!profiles` Saved configs",
+                        name = "AFK & Goal",
+                        value = "`!status` Live stats | `!goal [stat] [val]` | `!goaleta` | `!goalstop [on|off]`\n"
+                            .. "`!pause` Safe-spot pause | `!resume` Resume | `!hop [1|2|4|any]` Smart Hop",
                         inline = false,
                     },
                 }
-                local fields = {}
-                if a1 and a1 ~= "all" then
-                    for _, f in ipairs(catFields) do
-                        if f.key:find(a1, 1, true) then table.insert(fields, f) end
-                    end
-                end
-                if #fields == 0 then fields = catFields end
                 reactDiscordAck(replyMsgId)
                 return replyRemote("SPTS Hub • Bot Commands",
-                    "Omit `on`/`off` on any toggle to flip it. Filter: `!commands zones|combat|safety|hub`.",
+                    "Omit `on`/`off` on any toggle to flip it. Send `!` for the tap menu.",
                     0x3B82F6, replyMsgId, fields)
 
             elseif cmd == "!status" or cmd == "!stats" then
@@ -11071,15 +11028,16 @@ local function initExtendedModules()
                 local lt = extState.liveTelemetry or {}
                 local bBt, bFs, bPs = getBestZone("BT", data), getBestZone("FS", data), getBestZone("PS", data)
                 local msg = string.format(
-                    "**Active Lock:** %s\n**BT Zone:** %s | **Next:** %s\n**FS Zone:** %s | **Next:** %s\n**PS Zone:** %s | **Next:** %s\n**Gear:** Wt T%d • %s • %s",
+                    "**Active Lock:** %s\n**BT Zone:** %s | **Next:** %s\n**FS Zone:** %s | **Next:** %s\n**PS Zone:** %s | **Next:** %s\n**Gear:** Wt T%d • %s • %s\n**%s**",
                     activeZoneStat or "OFF",
                     bBt and bBt.name or "Base", tostring(lt.btNext or "--"),
                     bFs and bFs.name or "Base", tostring(lt.fsNext or "--"),
                     bPs and bPs.name or "Base", tostring(lt.psNext or "--"),
-                    lt.weightTier or 0, tostring(lt.chainTxt or "Chain: --"), tostring(lt.dumbTxt or "Dumbbell: --")
+                    lt.weightTier or 0, tostring(lt.chainTxt or "Chain: --"), tostring(lt.dumbTxt or "Dumbbell: --"),
+                    tostring(lt.mqStatus or "Main Quest: --")
                 )
                 reactDiscordAck(replyMsgId)
-                return replyRemote("Zones & Upgrade ETA", msg, 0x3B82F6, replyMsgId)
+                return replyRemote("Zones & MQ ETA", msg, 0x3B82F6, replyMsgId)
 
             elseif cmd == "!mqeta" or cmd == "!mainquesteta" then
                 local lt = extState.liveTelemetry or {}
@@ -11095,73 +11053,6 @@ local function initExtendedModules()
                 reactDiscordAck(replyMsgId)
                 return replyRemote("Main Quest ETA", msg, 0x3B82F6, replyMsgId)
 
-            elseif cmd == "!quest" then
-                local env = getMainEnv()
-                local data = env and env._G and env._G.ClientPlrData
-                local lt = extState.liveTelemetry or {}
-                local claimable = 0
-                local infoTbl = ClientDataStorage and ClientDataStorage.DailyandWeekliQuest_INFO
-                if data and data.QuestData and infoTbl then
-                    for _, cat in pairs(infoTbl) do
-                        if type(cat) == "table" then
-                            if cat.DailyQuest and data.QuestData.DailyQuest then
-                                for k, info in pairs(cat.DailyQuest) do
-                                    local q = data.QuestData.DailyQuest[k]
-                                    if q and not q.Claim and (q.Progress or 0) >= (info.req or math.huge) then claimable += 1 end
-                                end
-                            end
-                            if cat.WeeklyQuest and data.QuestData.WeeklyQuest then
-                                for k, info in pairs(cat.WeeklyQuest) do
-                                    local q = data.QuestData.WeeklyQuest[k]
-                                    if q and not q.Claim and (q.Progress or 0) >= (info.req or math.huge) then claimable += 1 end
-                                end
-                            end
-                        end
-                    end
-                end
-                local msg = string.format("**%s**\n**Auto Main Quest:** %s | **Auto Claim:** %s\n**Claimable Daily/Weekly:** %d %s",
-                    tostring(lt.mqStatus or "MQ: --"),
-                    autoMainQuest and "ON" or "OFF",
-                    autoQuestClaim and "ON" or "OFF",
-                    claimable,
-                    claimable > 0 and "(run `!claim`)" or ""
-                )
-                reactDiscordAck(replyMsgId)
-                return replyRemote("Quest Progress", msg, 0x3B82F6, replyMsgId)
-
-            elseif cmd == "!players" or cmd == "!server" then
-                local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-                local rows = {}
-                for _, plr in ipairs(Players:GetPlayers()) do
-                    if plr ~= LocalPlayer then
-                        local ch = plr.Character
-                        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
-                        local hum = ch and ch:FindFirstChildOfClass("Humanoid")
-                        local ls = plr:FindFirstChild("leaderstats")
-                        local st = ls and ls:FindFirstChild("Status") and tostring(ls.Status.Value) or "Innocent"
-                        local dist = (myRoot and hrp) and math.floor((myRoot.Position - hrp.Position).Magnitude) or 999999
-                        local dTxt = dist < 999999 and (tostring(dist) .. "m") or "--"
-                        local safeTxt = (ch and ch:FindFirstChild("SafeZoneShield")) and "Safe" or "Open"
-                        local invTxt = (plr:GetAttribute("SPTS_Invisible") ~= nil) and " [INVIS]" or ""
-                        local hpTxt = (hum and hum.MaxHealth > 0) and string.format("%d%%", math.floor((hum.Health / hum.MaxHealth) * 100)) or "--"
-                        table.insert(rows, { dist = dist, line = string.format("• **%s** (%s) — `%s` | %s | HP %s%s", plr.Name, st, dTxt, safeTxt, hpTxt, invTxt) })
-                    end
-                end
-                table.sort(rows, function(a, b) return a.dist < b.dist end)
-                local lines = {}
-                for i = 1, math.min(15, #rows) do table.insert(lines, rows[i].line) end
-                if #rows > 15 then table.insert(lines, string.format("_...and %d more players_", #rows - 15)) end
-                local body = #lines > 0 and table.concat(lines, "\n") or "Solo server — no other players present!"
-                reactDiscordAck(replyMsgId)
-                return replyRemote(string.format("Server %s (%d players)", string.sub(game.JobId or "?", 1, 8), #Players:GetPlayers()),
-                    body, #rows == 0 and 0x22C55E or 0x3B82F6, replyMsgId)
-
-            elseif cmd == "!claim" then
-                local qCnt, cCnt = 0, 0
-                if extState.fn.claimAll then qCnt, cCnt = extState.fn.claimAll() end
-                reactDiscordAck(replyMsgId)
-                return replyRemote("Rewards Claimed", string.format("Claimed **%d** Daily/Weekly quest(s) and **%d** Compendium reward(s).", qCnt, cCnt), 0x22C55E, replyMsgId)
-
             elseif cmd == "!zone" then
                 local mapZ = { bt = "BT", body = "BT", fs = "FS", fist = "FS", ps = "PS", pp = "PS", psychic = "PS", off = "OFF", none = "OFF" }
                 local z = a1 and mapZ[a1] or nil
@@ -11175,132 +11066,6 @@ local function initExtendedModules()
                     return replyRemote("Zone Updated", "Training Zone Lock -> **" .. z .. "**", 0x22C55E, replyMsgId)
                 end
                 return replyRemote("Invalid Zone", "Use `!zone bt`, `!zone fs`, `!zone ps`, or `!zone off`.", 0xF59E0B, replyMsgId)
-
-            elseif cmd == "!btzone" then
-                if not a1 then
-                    local az = GH.getActiveBTFarmZone(nil)
-                    local curTxt = extState.smartBTAuto and ("Auto (" .. (az.summary or az.label) .. ")") or (smartBTZones[smartBTZoneIdx] and smartBTZones[smartBTZoneIdx].label or "?")
-                    return replyRemote("BT Farm Zone", "Current: **" .. curTxt .. "**\nOptions: `auto, water, fire, ice, tornado, lava, greenfire, acid, lava2`.", 0x3B82F6, replyMsgId)
-                elseif a1 == "auto" or a1 == "smart" then
-                    setToggleRemote("smartBTAuto", true)
-                    local env = getMainEnv()
-                    local plan = env and env._G and env._G.ClientPlrData and GH.computeSmartBTPlan(env._G.ClientPlrData)
-                    reactDiscordAck(replyMsgId)
-                    return replyRemote("Super Smart BT Enabled", plan and ("Picked: **" .. plan.summary .. "**") or "Calculating optimal BT zone automatically.", 0x22C55E, replyMsgId)
-                end
-                local matchedIdx = nil
-                for idx, z in ipairs(smartBTZones) do
-                    if string.lower(z.label):find(a1, 1, true) or string.lower(z.part):find(a1, 1, true) then
-                        matchedIdx = idx
-                        break
-                    end
-                end
-                if matchedIdx and extState.fn.setSmartBTZone then
-                    setToggleRemote("smartBTAuto", false)
-                    local picked = extState.fn.setSmartBTZone(matchedIdx)
-                    reactDiscordAck(replyMsgId)
-                    return replyRemote("BT Zone Updated", "BT Farm Zone -> **" .. picked.label .. "** (Manual)", 0x22C55E, replyMsgId)
-                end
-                return replyRemote("Unknown BT Zone", "Options: auto, water, fire, ice, tornado, lava, greenfire, acid, lava2.", 0xF59E0B, replyMsgId)
-
-            elseif cmd == "!mob" then
-                if not a1 then
-                    local names = {}
-                    for _, m in ipairs(smartFarmMobs) do table.insert(names, m.label) end
-                    return replyRemote("Target Mob(s)", "**Current:** " .. GH.formatMobSetLabel(extState.smartFarmMobSet) .. "\n**Options:** `all`, " .. table.concat(names, ", ") .. "\nUse `!mob <name> add` to multi-target.", 0x3B82F6, replyMsgId)
-                end
-                local lastArg = args[#args]
-                local additive = (#args >= 3 and lastArg == "add")
-                local stopIdx = additive and (#args - 1) or #args
-                local qParts = {}
-                for i = 2, stopIdx do table.insert(qParts, args[i]) end
-                local q = table.concat(qParts, " ")
-                local resLabel = extState.fn.setTargetMob and extState.fn.setTargetMob(q, additive)
-                if resLabel then
-                    reactDiscordAck(replyMsgId)
-                    return replyRemote("Target Mob Updated", "Target(s) -> **" .. resLabel .. "**", 0x22C55E, replyMsgId)
-                end
-                return replyRemote("Unknown Mob", "Try `city`, `gangster`, `crusher`, `scarface`, `bolt`, `primal`, `rogue`, `slayer`, `champion`, `overlord`, or `all`.", 0xF59E0B, replyMsgId)
-
-            elseif cmd == "!escapepct" or cmd == "!epct" then
-                local val = a1 and tonumber((a1:gsub("%%", "")))
-                if not val or val < 1 or val > 95 then
-                    return replyRemote("Invalid Percentage", "Current threshold: **" .. tostring(smartEscapePct) .. "%**\nUsage: `!escapepct <1..95>`", 0xF59E0B, replyMsgId)
-                end
-                local setVal = extState.fn.setEscapePct and extState.fn.setEscapePct(val)
-                reactDiscordAck(replyMsgId)
-                return replyRemote("Escape Threshold", "Low-HP Escape % -> **" .. tostring(setVal or math.floor(val)) .. "%**", 0x22C55E, replyMsgId)
-
-            elseif cmd == "!train" then
-                local tMap = {
-                    ms = "autoMS", speed = "autoMS",
-                    jf = "autoJF", jump = "autoJF",
-                    med = "autoMed", meditate = "autoMed",
-                    weight = "autoBestWeight", weights = "autoBestWeight", wt = "autoBestWeight",
-                    chain = "autoBestBTWeight", btweight = "autoBestBTWeight",
-                    dumbbell = "autoBestFistWeight", dumbell = "autoBestFistWeight", db = "autoBestFistWeight", fistweight = "autoBestFistWeight",
-                }
-                local tk = a1 and tMap[a1]
-                if not tk then
-                    return replyRemote("Train Usage", "Usage: `!train <ms|jf|med|weight|chain|dumbbell> [on|off]`", 0xF59E0B, replyMsgId)
-                end
-                local curMap = {
-                    autoMS = autoMS, autoJF = autoJF, autoMed = autoMed,
-                    autoBestWeight = autoBestWeight, autoBestBTWeight = autoBestBTWeight, autoBestFistWeight = autoBestFistWeight,
-                }
-                local on = parseToggleArg(a2, curMap[tk])
-                setToggleRemote(tk, on)
-                reactDiscordAck(replyMsgId)
-                return replyRemote("Training Updated", "`" .. tk .. "` -> **" .. (on and "ON" or "OFF") .. "**", on and 0x22C55E or 0xF59E0B, replyMsgId)
-
-            elseif cmd == "!perf" then
-                local on = parseToggleArg(a1, extState.lowRender)
-                if extState.fn.setAllPerf then extState.fn.setAllPerf(on) end
-                reactDiscordAck(replyMsgId)
-                return replyRemote("Performance Pack", "All Performance Modules -> **" .. (on and "ON" or "OFF") .. "**", on and 0x22C55E or 0xF59E0B, replyMsgId)
-
-            elseif cmd == "!3d" or cmd == "!render" then
-                local cur3d = not extState.cpuSaverEnabled
-                local want3d = parseToggleArg(a1, cur3d)
-                setToggleRemote("cpuSaverEnabled", not want3d)
-                reactDiscordAck(replyMsgId)
-                return replyRemote("3D Viewport Rendering", want3d and "3D Rendering -> **ON (Normal)**" or "3D Rendering -> **OFF (AFK CPU Saver Active)**", want3d and 0xF59E0B or 0x22C55E, replyMsgId)
-
-            elseif cmd == "!cpusaver" then
-                local on = parseToggleArg(a1, extState.cpuSaverEnabled)
-                setToggleRemote("cpuSaverEnabled", on)
-                reactDiscordAck(replyMsgId)
-                return replyRemote("AFK CPU Saver", "CPU Saver (3D Off) -> **" .. (on and "ON" or "OFF") .. "**", on and 0x22C55E or 0xF59E0B, replyMsgId)
-
-            elseif cmd == "!tp" then
-                if not a1 then
-                    local locs = {}
-                    for _, o in ipairs(mapLocationOptions) do table.insert(locs, o.label) end
-                    return replyRemote("Teleport Locations", "Use `!tp <bt|fs|ps>` for best stat zone, or:\n" .. table.concat(locs, " • "), 0x3B82F6, replyMsgId)
-                end
-                if a1 == "bt" or a1 == "fs" or a1 == "ps" then
-                    local env = getMainEnv()
-                    local data = env and env._G and env._G.ClientPlrData
-                    local best = getBestZone(string.upper(a1), data)
-                    if best and best.part then
-                        tpTo(CFrame.new(best.part.Position + Vector3.new(0, 5, 0)))
-                        reactDiscordAck(replyMsgId)
-                        return replyRemote("Teleported", "Moved to best " .. string.upper(a1) .. " zone: **" .. best.name .. "**", 0x22C55E, replyMsgId)
-                    end
-                    return replyRemote("No Zone Unlocked", "No " .. string.upper(a1) .. " zone unlocked yet.", 0xF59E0B, replyMsgId)
-                end
-                local q = table.concat(args, " ", 2)
-                for _, opt in ipairs(mapLocationOptions) do
-                    if string.lower(opt.label):find(q, 1, true) or string.lower(opt.name):find(q, 1, true) then
-                        local cf = resolveMapLocCFrame(opt)
-                        if cf then
-                            tpTo(cf)
-                            reactDiscordAck(replyMsgId)
-                            return replyRemote("Teleported", "Teleported to **" .. opt.label .. "**.", 0x22C55E, replyMsgId)
-                        end
-                    end
-                end
-                return replyRemote("Location Not Found", "No location matching `" .. q .. "`. Send `!tp` for options.", 0xF59E0B, replyMsgId)
 
             elseif cmd == "!goal" then
                 local lt = extState.liveTelemetry or {}
@@ -11388,61 +11153,10 @@ local function initExtendedModules()
                         or "Goal Auto-Stop turned **OFF**.",
                     arm and 0x22C55E or 0xF59E0B, replyMsgId)
 
-            elseif cmd == "!report" then
-                local d = extState.discord
-                local ivMap = { ["1m"] = 1, ["1"] = 1, ["5m"] = 2, ["5"] = 2, ["15m"] = 3, ["15"] = 3, ["30m"] = 4, ["30"] = 4 }
-                if a1 == "reset" or a1 == "clear" then
-                    if extState.fn.resetDiscordSession then extState.fn.resetDiscordSession() end
-                    reactDiscordAck(replyMsgId)
-                    return replyRemote("Session Reset", "Reset session uptime, hop counter, and interval baselines to `0`.", 0x3B82F6, replyMsgId)
-                elseif a1 == "now" then
-                    extState.fn.sendDiscordStatus("SPTS Hub • Requested Report")
-                    reactDiscordAck(replyMsgId)
-                    return replyRemote("Report Sent", "Live stats report posted/updated.", 0x22C55E, replyMsgId)
-                elseif a1 == "new" or a1 == "post" then
-                    d.liveEdit = false
-                    d.liveMsgId = nil
-                    d.liveViaBot = false
-                    if cfgApi.toggles.discLiveEdit then cfgApi.toggles.discLiveEdit.set(false) end
-                    saveDiscordConfig()
-                    extState.fn.sendDiscordStatus("SPTS Hub • Live Report (New Mode)")
-                    reactDiscordAck(replyMsgId)
-                    return replyRemote("Report Mode Updated", "Switched to **New Messages** (`Edit Single Live Card -> OFF`) and posted fresh report.", 0x22C55E, replyMsgId)
-                elseif a1 == "single" or a1 == "edit" then
-                    d.liveEdit = true
-                    if cfgApi.toggles.discLiveEdit then cfgApi.toggles.discLiveEdit.set(true) end
-                    saveDiscordConfig()
-                    reactDiscordAck(replyMsgId)
-                    return replyRemote("Report Mode Updated", "Switched to **Edit Single Live Card -> ON**.", 0x22C55E, replyMsgId)
-                elseif a1 and ivMap[a1] then
-                    d.intervalIdx = ivMap[a1]
-                    if cfgApi.btns.DiscIntBtn then cfgApi.btns.DiscIntBtn.Text = extState.discordIntervals[d.intervalIdx].label end
-                    saveDiscordConfig()
-                    reactDiscordAck(replyMsgId)
-                    return replyRemote("Report Interval Updated", "Interval -> **" .. extState.discordIntervals[d.intervalIdx].label .. "** (Reports: **" .. (d.reportEnabled and "ON" or "OFF") .. "**)", 0x22C55E, replyMsgId)
-                end
-                local on = parseToggleArg(a1, d.reportEnabled)
-                d.reportEnabled = on
-                if cfgApi.toggles.discReportEnabled then cfgApi.toggles.discReportEnabled.set(on) end
-                saveDiscordConfig()
-                if on then
-                    botRT.firstReportDone = true
-                    botRT.lastReportTs = tick()
-                end
-                reactDiscordAck(replyMsgId)
-                return replyRemote("Stat Reports", string.format("Auto Reports -> **%s** (%s | %s)", on and "ON" or "OFF", extState.discordIntervals[d.intervalIdx].label, d.liveEdit and "Single Card" or "New Messages"), on and 0x22C55E or 0xF59E0B, replyMsgId)
-
-            elseif cmd == "!respawndelay" or cmd == "!rdelay" then
-                local secVal = a1 and tonumber((a1:gsub("s$", "")))
-                if not secVal then
-                    return replyRemote("Respawn Delay", string.format("Current: **%s**\nUsage: `!respawndelay <0..300>` (e.g. `0` = Instant, `30` = 30s).", (extState.respawnDelay or 0) == 0 and "Instant (0s)" or (tostring(extState.respawnDelay) .. "s")), 0x3B82F6, replyMsgId)
-                end
-                local setSec = extState.fn.setRespawnDelay and extState.fn.setRespawnDelay(secVal) or math.clamp(math.floor(secVal), 0, 300)
-                reactDiscordAck(replyMsgId)
-                return replyRemote("Respawn Delay Updated", string.format("Auto Respawn Delay -> **%s**", setSec == 0 and "Instant (0s)" or (tostring(setSec) .. "s")), 0x22C55E, replyMsgId)
-
             elseif cmd == "!pause" then
                 extState.remotePaused = true
+                -- Clear every move/tool lease and bump generations so no P1..P6 owner keeps acting
+                extState.arb:suspend(3.0, "discord_pause")
                 local prevState = smartFarmState
                 if smartFarmState == "PS" or smartFarmState == "FS" or smartFarmState == "BT_SAFE" then
                     smartFarmState = "BT"
@@ -11465,6 +11179,8 @@ local function initExtendedModules()
 
             elseif cmd == "!resume" then
                 extState.remotePaused = false
+                extState.arb.suspendUntil = 0
+                extState.arb.suspendReason = nil
                 reactDiscordAck(replyMsgId)
                 return replyRemote("Hub Resumed", "All active farming/zone toggles resumed.", 0x22C55E, replyMsgId)
 
@@ -11480,57 +11196,246 @@ local function initExtendedModules()
                 end
                 return "Smart Hop", desc, 0x3B82F6
 
-            elseif cmd == "!rejoin" then
-                reactDiscordAck(replyMsgId)
-                replyRemote("Rejoining Server", "Rejoining `" .. string.sub(game.JobId or "?", 1, 8) .. "` with Auto-Rejoin queue...", 0x3B82F6, replyMsgId)
-                if extState.fn.rejoinServer then
-                    task.delay(0.35, extState.fn.rejoinServer)
-                end
-                return "Rejoining Server", "Triggered", 0x3B82F6
-
-            elseif cmd == "!autohop" or cmd == "!pophop" or cmd == "!maxplayers" then
-                local numArg = tonumber(a1) or tonumber(a2)
-                local validBool = (not a1) or a1 == "on" or a1 == "off" or a1 == "true" or a1 == "false" or a1 == "enable" or a1 == "disable"
-                if not numArg and not validBool then
-                    return replyRemote("Auto-Hop Usage", "Use `!autohop <on|off|1..50>` (e.g. `!autohop 2` hops whenever server has >2 players).", 0xF59E0B, replyMsgId)
-                end
-                local clamped = extState.autoPopMax or 1
-                if numArg then
-                    clamped = (extState.fn.setAutoPopMax and extState.fn.setAutoPopMax(numArg)) or math.clamp(math.floor(numArg), 1, 50)
-                end
-                local on = numArg and (a1 ~= "off" and a2 ~= "off") or parseToggleArg(a1, extState.autoPopHopEnabled)
-                setToggleRemote("autoPopHopEnabled", on)
-                if on then extState.autoPopLastTry = 0 end
-                reactDiscordAck(replyMsgId)
-                return replyRemote("Auto-Hop High Pop", string.format("State -> **%s** | Hop when **> %d** player(s) (Now: %d)", on and "ON" or "OFF", clamped, #Players:GetPlayers()), on and 0x22C55E or 0xF59E0B, replyMsgId)
-
-            elseif cmd == "!save" then
-                local nm = rawArgs[2] or extState.activeProfile
-                if extState.fn.saveProfile then extState.fn.saveProfile(nm) end
-                reactDiscordAck(replyMsgId)
-                return replyRemote("Config Saved", "Saved profile `" .. tostring(nm) .. "`.", 0x22C55E, replyMsgId)
-
-            elseif cmd == "!load" then
-                local nm = rawArgs[2] or extState.activeProfile
-                if extState.fn.loadProfile then extState.fn.loadProfile(nm) end
-                reactDiscordAck(replyMsgId)
-                return replyRemote("Config Loaded", "Loaded profile `" .. tostring(nm) .. "`.", 0x22C55E, replyMsgId)
-
-            elseif cmd == "!profiles" then
-                local list = extState.fn.listProfiles and extState.fn.listProfiles() or { "default" }
-                local fmtList = {}
-                for _, p in ipairs(list) do
-                    table.insert(fmtList, (p == extState.activeProfile) and ("**" .. p .. "** _(active)_") or ("`" .. p .. "`"))
-                end
-                reactDiscordAck(replyMsgId)
-                return replyRemote("Saved Profiles", table.concat(fmtList, "\n"), 0x3B82F6, replyMsgId)
-
             else
                 reactDiscordAck(replyMsgId, "%E2%9D%93")
-                return replyRemote("Unknown Command", "Unknown command `" .. cmd .. "`. Send `!commands` for the full list.", 0xF59E0B, replyMsgId)
+                return replyRemote("Unknown Command", "Unknown command `" .. cmd .. "`. Send `!` for the menu or `!commands` for the list.", 0xF59E0B, replyMsgId)
             end
         end
         extState.fn.handleDiscordCommand = handleDiscordCommand
+
+        -- === Mobile `!` dashboard (REST-only: 1 message + 6 seeded reactions, polled via 1 GET per tick) ===
+        -- All state lives in extState.discordMenu; helpers live in extState.fn (no new top-level locals).
+        extState.discordMenu = { msgId = nil, page = "main", expiresAt = 0, lastCounts = {}, busy = false }
+        do
+            local KEYCAPS = {
+                "1\u{FE0F}\u{20E3}", "2\u{FE0F}\u{20E3}", "3\u{FE0F}\u{20E3}",
+                "4\u{FE0F}\u{20E3}", "5\u{FE0F}\u{20E3}", "6\u{FE0F}\u{20E3}",
+            }
+            local MENU_TTL = 120
+
+            local function onOff(v) return v and "`[ON]`" or "`[OFF]`" end
+            local function curMark(v) return v and "  ✅" or "" end
+
+            local PAGES = {
+                main = {
+                    title = "Main",
+                    btns = {
+                        { text = function() return "Status" end, cmd = "!status", info = true },
+                        { text = function() return "Auto MQ: " .. onOff(autoMainQuest) end, cmd = "!mq" },
+                        { text = function() return "BT+Farm: " .. onOff(smartBTFarm) end, cmd = "!farm" },
+                        { text = function() return "Zones Menu ->" end, page = "zones" },
+                        { text = function() return "BT/Heal Menu ->" end, page = "bt" },
+                        {
+                            text = function() return "Pause/Resume: " .. (extState.remotePaused and "`[PAUSED]`" or "`[RUN]`") end,
+                            cmd = function() return extState.remotePaused and "!resume" or "!pause" end,
+                        },
+                    },
+                },
+                zones = {
+                    title = "Zones",
+                    btns = {
+                        { text = function() return "Lock BT" .. curMark(activeZoneStat == "BT") end, cmd = "!zone bt" },
+                        { text = function() return "Lock FS" .. curMark(activeZoneStat == "FS") end, cmd = "!zone fs" },
+                        { text = function() return "Lock PS" .. curMark(activeZoneStat == "PS") end, cmd = "!zone ps" },
+                        { text = function() return "Zone OFF" .. curMark(activeZoneStat == nil) end, cmd = "!zone off" },
+                        { text = function() return "Zone & MQ ETAs" end, cmd = "!zones", info = true },
+                        { text = function() return "<- Back" end, page = "main" },
+                    },
+                },
+                bt = {
+                    title = "BT / Heal",
+                    btns = {
+                        { text = function() return "Super Smart BT: " .. onOff(extState.smartBTAuto) end, cmd = "!smartbt" },
+                        { text = function() return "Heal: Mobs" .. curMark(GH.getHealModeOpt().mode == "mobs") end, cmd = "!healmode mobs" },
+                        { text = function() return "Heal: PS Zone" .. curMark(GH.getHealModeOpt().mode == "ps") end, cmd = "!healmode ps" },
+                        { text = function() return "Heal: FS Zone" .. curMark(GH.getHealModeOpt().mode == "fs") end, cmd = "!healmode fs" },
+                        { text = function() return "Heal: Safe BT" .. curMark(GH.getHealModeOpt().mode == "bt_safe") end, cmd = "!healmode bt_safe" },
+                        { text = function() return "<- Back" end, page = "main" },
+                    },
+                },
+            }
+
+            local function modeLabel()
+                if extState.remotePaused then return "Paused" end
+                if smartBTFarm then
+                    local hm = GH.getHealModeOpt()
+                    return "BT+Farm (" .. tostring(hm.label or hm.mode) .. ")"
+                end
+                if activeZoneStat then return "Zone " .. activeZoneStat end
+                if autoMainQuest then return "Main Quest" end
+                return "Idle"
+            end
+
+            local function buildPayload(expired)
+                local m = extState.discordMenu
+                local lt = extState.liveTelemetry or {}
+                local pg = PAGES[m.page] or PAGES.main
+                local header = string.format("SPTS Control • MQ #%s | %s | HP %d%% | %s",
+                    tostring(lt.mqNo or "--"), modeLabel(), tonumber(lt.hpPct) or 0,
+                    extState.remotePaused and "PAUSED" or "RUN")
+                local lines = {}
+                if expired then
+                    lines[1] = "⏱ Menu expired. Send `!` to reopen."
+                else
+                    for i, b in ipairs(pg.btns) do
+                        local okT, txt = pcall(b.text)
+                        lines[i] = KEYCAPS[i] .. "  " .. (okT and tostring(txt) or "?")
+                    end
+                end
+                return {
+                    username = "SPTS Remote",
+                    embeds = { {
+                        title = header,
+                        description = table.concat(lines, "\n"),
+                        color = expired and 0x6B7280 or (extState.remotePaused and 0xF59E0B or 0x22C55E),
+                        footer = { text = expired and "SPTS Control" or (pg.title .. " • Tap 1️⃣–6️⃣ or send !1..!6 • !0 Home • 2m timeout") },
+                    } },
+                }
+            end
+
+            local function chanUrl(suffix)
+                return string.format("https://discord.com/api/v10/channels/%s/messages%s", extState.discord.channelId, suffix or "")
+            end
+            local function authHdr()
+                return { ["Authorization"] = "Bot " .. extState.discord.botToken }
+            end
+            local function hasBot()
+                local d = extState.discord
+                return d.botToken ~= "" and d.channelId ~= ""
+            end
+            local function urlEnc(str)
+                return (str:gsub("[^%w%-_%.~]", function(c) return string.format("%%%02X", string.byte(c)) end))
+            end
+
+            extState.fn.discMenuOpen = function(page)
+                if not hasBot() then return false end
+                local m = extState.discordMenu
+                local oldId = m.msgId
+                m.page = (page and PAGES[page]) and page or "main"
+                local ok, code, dec = discordHttp("POST", chanUrl(), authHdr(), buildPayload(false))
+                if not (ok and type(dec) == "table" and type(dec.id) == "string") then
+                    setDiscStatus("Discord: Menu post HTTP " .. tostring(code), THEME.DangerText)
+                    return false
+                end
+                local newId = dec.id
+                m.msgId = newId
+                m.expiresAt = os.clock() + MENU_TTL
+                m.lastCounts = {}
+                m.busy = true
+                botRT.fastPollUntil = math.max(botRT.fastPollUntil, tick() + MENU_TTL)
+                task.spawn(function()
+                    -- Remove the previous dashboard so only one live menu is in the channel (own message; no perms needed)
+                    if oldId and oldId ~= newId then
+                        discordHttp("DELETE", chanUrl("/" .. oldId), authHdr(), nil)
+                        task.wait(0.35)
+                    end
+                    -- Seed 1..6 once, ~350ms apart; retry once after a 429 back-off
+                    for i = 1, #KEYCAPS do
+                        if m.msgId ~= newId then break end
+                        local rUrl = chanUrl("/" .. newId .. "/reactions/" .. urlEnc(KEYCAPS[i]) .. "/@me")
+                        local okR, codeR = discordHttp("PUT", rUrl, authHdr(), nil)
+                        if not okR and codeR == 429 then
+                            task.wait(math.max(0.5, botRT.rateLimitUntil - os.clock()))
+                            discordHttp("PUT", rUrl, authHdr(), nil)
+                        end
+                        task.wait(0.35)
+                    end
+                    if m.msgId == newId then m.busy = false end
+                end)
+                return true
+            end
+
+            local function refreshDashboard()
+                local m = extState.discordMenu
+                if m.msgId and os.clock() < m.expiresAt then
+                    local okP, codeP = discordHttp("PATCH", chanUrl("/" .. m.msgId), authHdr(), buildPayload(false))
+                    if okP then
+                        m.expiresAt = os.clock() + MENU_TTL
+                        botRT.fastPollUntil = math.max(botRT.fastPollUntil, tick() + MENU_TTL)
+                        return
+                    elseif codeP ~= 404 then
+                        return
+                    end
+                end
+                extState.fn.discMenuOpen(m.page)
+            end
+
+            -- n = 0 (Home/Back) or 1..6. Toggle buttons run silently (the dashboard edit is the feedback);
+            -- info buttons (Status, ETAs) post their normal embed.
+            extState.fn.discMenuPress = function(n, fromMsgId)
+                if not hasBot() then return end
+                local m = extState.discordMenu
+                if n == 0 then
+                    m.page = "main"
+                else
+                    local pg = PAGES[m.page] or PAGES.main
+                    local b = pg.btns[n]
+                    if not b then return end
+                    if b.page then
+                        m.page = b.page
+                    elseif b.cmd then
+                        local cmdStr = type(b.cmd) == "function" and b.cmd() or b.cmd
+                        if b.info then
+                            pcall(handleDiscordCommand, cmdStr, fromMsgId)
+                        else
+                            botRT.menuSilent = true
+                            local okC, errC = pcall(handleDiscordCommand, cmdStr, nil)
+                            botRT.menuSilent = false
+                            if not okC then warn("[SPTS] Discord menu action failed: " .. tostring(errC)) end
+                        end
+                    end
+                end
+                refreshDashboard()
+            end
+
+            -- One extra GET per bot poll tick while the dashboard is live
+            extState.fn.discMenuPoll = function()
+                local m = extState.discordMenu
+                if not m.msgId or not hasBot() then return end
+                if os.clock() >= m.expiresAt then
+                    local expId = m.msgId
+                    m.msgId = nil
+                    discordHttp("PATCH", chanUrl("/" .. expId), authHdr(), buildPayload(true))
+                    return
+                end
+                if m.busy then return end
+                local ok, code, dec = discordHttp("GET", chanUrl("/" .. m.msgId), authHdr(), nil)
+                if not ok then
+                    if code == 404 then m.msgId = nil end
+                    return
+                end
+                if type(dec) ~= "table" or type(dec.reactions) ~= "table" then return end
+                local hitIdx, hitName, hitUsers = nil, nil, 0
+                for _, r in ipairs(dec.reactions) do
+                    local name = type(r) == "table" and r.emoji and r.emoji.name
+                    local idx = name and table.find(KEYCAPS, name)
+                    if idx then
+                        -- Users other than the bot itself that currently hold this reaction
+                        local users = math.max(0, (tonumber(r.count) or 0) - ((r.me == true) and 1 or 0))
+                        local base = m.lastCounts[name] or 0
+                        if users < base then
+                            m.lastCounts[name] = users
+                            base = users
+                        end
+                        if not hitIdx and users > base then
+                            hitIdx, hitName, hitUsers = idx, name, users
+                        end
+                    end
+                end
+                if not hitIdx then return end
+                m.busy = true
+                local removed = false
+                local uid = extState.discord.allowedUserId
+                if uid ~= "" then
+                    -- Needs MANAGE_MESSAGES; a 403 is fine, lastCounts then de-dupes the stuck reaction
+                    removed = discordHttp("DELETE", chanUrl("/" .. m.msgId .. "/reactions/" .. urlEnc(hitName) .. "/" .. uid), authHdr(), nil)
+                end
+                m.lastCounts[hitName] = removed and math.max(0, hitUsers - 1) or hitUsers
+                local okP, errP = pcall(extState.fn.discMenuPress, hitIdx, nil)
+                if not okP then warn("[SPTS] Discord menu press failed: " .. tostring(errP)) end
+                m.busy = false
+            end
+        end
 
         loadDiscordConfig()
 
@@ -11566,7 +11471,8 @@ local function initExtendedModules()
                         end
                     end
                 end
-                local pollEvery = (now < botRT.fastPollUntil) and 2.5 or 5.0
+                local menuLive = extState.discordMenu and extState.discordMenu.msgId and os.clock() < extState.discordMenu.expiresAt
+                local pollEvery = (now < botRT.fastPollUntil or menuLive) and 2.5 or 5.0
                 if d.remoteEnabled and d.botToken ~= "" and d.channelId ~= "" and (now - lastPollTs) >= pollEvery then
                     lastPollTs = now
                     local url
@@ -11580,7 +11486,7 @@ local function initExtendedModules()
                         if not botRT.lastCmdMsgId then
                             -- Anchor to latest message so historical chat commands aren't re-executed
                             botRT.lastCmdMsgId = msgs[1].id
-                            setDiscStatus("Discord: Bot Remote listening (send !commands in Discord)", THEME.SuccessText)
+                            setDiscStatus("Discord: Bot Remote listening (send ! for mobile menu)", THEME.SuccessText)
                         else
                             for i = #msgs, 1, -1 do
                                 local m = msgs[i]
@@ -11597,9 +11503,14 @@ local function initExtendedModules()
                         end
                     elseif ok and not botRT.lastCmdMsgId then
                         botRT.lastCmdMsgId = "0"
-                        setDiscStatus("Discord: Bot Remote ready (send !commands in Discord)", THEME.SuccessText)
+                        setDiscStatus("Discord: Bot Remote ready (send ! for mobile menu)", THEME.SuccessText)
                     elseif not ok then
                         setDiscStatus("Discord: Bot poll HTTP " .. tostring(code), THEME.DangerText)
+                    end
+                    -- Mobile `!` dashboard: at most ONE extra GET per poll tick while it is live
+                    if extState.fn.discMenuPoll then
+                        local okMP, errMP = pcall(extState.fn.discMenuPoll)
+                        if not okMP then warn("[SPTS] Discord menu poll failed: " .. tostring(errMP)) end
                     end
                 end
                 task.wait(0.5)
