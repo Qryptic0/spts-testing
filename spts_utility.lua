@@ -9313,6 +9313,9 @@ local function initExtendedModules()
             ensureCfgDir()
             local lt = extState.liveTelemetry or {}
             local d = extState.discord
+            local curGoalStat = (statOptions[selectedStatIdx] and statOptions[selectedStatIdx].key) or lt.goalStat
+            local curGoalText = cfgApi.btns.GoalBox and cfgApi.btns.GoalBox.Text or nil
+            local keepGoal = (extState.stopOnGoal == true) or (extState.goalUserSet == true)
             pcall(writefile, SESSION_PATH, HttpService:JSONEncode({
                 userId = LocalPlayer.UserId,
                 startedAtEpoch = botRT.sessionEpoch,
@@ -9325,9 +9328,10 @@ local function initExtendedModules()
                 lastReport = botRT.lastReportSnap,
                 liveMsgId = d.liveEdit and d.liveMsgId or nil,
                 liveViaBot = d.liveEdit and (d.liveViaBot == true) or false,
+                goalUserSet = extState.goalUserSet == true,
                 stopOnGoal = extState.stopOnGoal == true,
-                goalStat = extState.stopOnGoal and (lt.goalStat or (statOptions[selectedStatIdx] and statOptions[selectedStatIdx].key)) or nil,
-                goalText = extState.stopOnGoal and (cfgApi.btns.GoalBox and cfgApi.btns.GoalBox.Text or nil) or nil,
+                goalStat = keepGoal and curGoalStat or nil,
+                goalText = keepGoal and curGoalText or nil,
             }))
         end
         extState.fn.saveDiscordSession = saveSessionState
@@ -9354,8 +9358,8 @@ local function initExtendedModules()
                 extState.discord.liveMsgId = dec.liveMsgId
                 extState.discord.liveViaBot = (dec.liveViaBot == true)
             end
-            if dec.stopOnGoal == true and type(dec.goalStat) == "string" and type(dec.goalText) == "string" then
-                extState._restoredGoal = { stat = dec.goalStat, text = dec.goalText }
+            if (dec.stopOnGoal == true or dec.goalUserSet == true) and type(dec.goalStat) == "string" and type(dec.goalText) == "string" then
+                extState._restoredGoal = { stat = dec.goalStat, text = dec.goalText, stop = (dec.stopOnGoal == true) }
             end
         end
 
@@ -9363,7 +9367,7 @@ local function initExtendedModules()
             local rg = extState._restoredGoal
             extState._restoredGoal = nil
             if rg and extState.fn.setGoal then
-                extState.fn.setGoal(rg.stat, rg.text, true)
+                extState.fn.setGoal(rg.stat, rg.text, rg.stop == true)
             end
         end
 
