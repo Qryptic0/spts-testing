@@ -2185,7 +2185,7 @@ do
     perfAllOffBtn.Activated:Connect(function() setAllPerfModules(false) end)
     extState.fn.setAllPerf = setAllPerfModules
     -- Potato Mode = Low Render + Clear Fog & Blur + Hide Attack VFX (one toggle)
-    createToggle(perfGroup, "Potato Mode", "SmoothPlastic, Quality 1, no shadows, no fog/blur & hidden attack VFX; safe for combat.", extState.lowRender, function(v)
+    createToggle(perfGroup, "Potato Mode", "Quality 1, no shadows/fog/VFX, plus NPC & player auras, 3D leaderboards & world billboards off; safe for combat.", extState.lowRender, function(v)
         if extState.fn.setLowRender then extState.fn.setLowRender(v) else extState.lowRender = v end
         setNoFogBlur(v)
         if extState.fn.setHideAttackVFX then extState.fn.setHideAttackVFX(v) else extState.hideAttackVFX = v end
@@ -9159,8 +9159,78 @@ local function initExtendedModules()
         end
     end
 
+    -- Potato extras: visual-only objects the Map pass deliberately skips because they live in protected
+    -- gameplay folders (training zones, quest NPCs, respawns), special NPCs, other players, the 3D
+    -- leaderboards (~1000 GUI objects) and world billboards. Only flips .Enabled on emitters, lights,
+    -- beams and world GUIs; never touches parts, hitboxes, monsters, prompts or the hub's own SPTS_ GUIs.
+    -- Re-sweeps every 10s so new players, respawned auras and rebuilt leaderboards stay off.
+    extState.extraVis = { on = false, gen = 0, snap = {} }
+    extState.fn.setExtraVisuals = function(val)
+        local ev = extState.extraVis
+        ev.gen += 1
+        local myGen = ev.gen
+        ev.on = (val == true)
+        if not ev.on then
+            for inst in pairs(ev.snap) do
+                if inst.Parent then pcall(function() inst.Enabled = true end) end
+            end
+            table.clear(ev.snap)
+            return
+        end
+        local function hideInst(d)
+            local isFx = d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") or d:IsA("Fire")
+                or d:IsA("Smoke") or d:IsA("Sparkles") or d:IsA("Light")
+            local isWorldGui = (d:IsA("BillboardGui") or d:IsA("SurfaceGui")) and d.Name:sub(1, 5) ~= "SPTS_"
+            if (isFx or isWorldGui) and d.Enabled then
+                ev.snap[d] = true
+                d.Enabled = false
+            end
+        end
+        local function sweep()
+            for inst in pairs(ev.snap) do
+                if not inst.Parent then ev.snap[inst] = nil end
+            end
+            local roots = {}
+            local map = workspace:FindFirstChild("Map")
+            if map then
+                for name in pairs(PROTECTED_MAP_NAMES) do
+                    local f = map:FindFirstChild(name)
+                    if f then roots[#roots + 1] = f end
+                end
+            end
+            for _, nm in ipairs({ "SpecialNpcs", "Leaderboards", "MonsterSpawns" }) do
+                local f = workspace:FindFirstChild(nm)
+                if f then roots[#roots + 1] = f end
+            end
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if plr ~= LocalPlayer and plr.Character then roots[#roots + 1] = plr.Character end
+            end
+            -- ~11k instances total (~12ms); yield every 400 so no single frame spikes
+            local n = 0
+            for _, r in ipairs(roots) do
+                if ev.gen ~= myGen or not ev.on then return end
+                for _, d in ipairs(r:GetDescendants()) do
+                    hideInst(d)
+                    n += 1
+                    if n % 400 == 0 then
+                        task.wait()
+                        if ev.gen ~= myGen or not ev.on then return end
+                    end
+                end
+            end
+        end
+        task.spawn(function()
+            while ev.gen == myGen and ev.on and ScreenGui.Parent and not isTornDown do
+                local okS, errS = pcall(sweep)
+                if not okS then warn("[SPTS Perf] extra visuals sweep: " .. tostring(errS)) end
+                task.wait(10)
+            end
+        end)
+    end
+
     extState.fn.setLowRender = function(val)
         extState.lowRender = val
+        if extState.fn.setExtraVisuals then extState.fn.setExtraVisuals(val == true) end
         lowRenderGen += 1
         local myGen = lowRenderGen
         for _, c in ipairs(lowConns) do pcall(function() c:Disconnect() end) end
