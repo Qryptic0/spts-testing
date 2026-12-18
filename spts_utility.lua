@@ -871,28 +871,49 @@ Header.Active = true
 Header.Parent = Window
 
 do
-    local draggingWin, dragStart, startPos = false, nil, nil
+    -- Mouse drag follows the cursor every rendered frame (RenderStepped) instead of
+    -- waiting for input events, so it moves at the game's full FPS. Touch uses events.
+    local draggingWin, dragStart, startPos, dragConn, dragTouch = false, nil, nil, nil, false
+    local function placeAt(delta)
+        local vp = ScreenGui.AbsoluteSize
+        local w = Root.AbsoluteSize.X
+        local nx = math.clamp(startPos.X.Offset + math.floor(delta.X + 0.5), 80 - w, math.max(0, vp.X - 80))
+        local ny = math.clamp(startPos.Y.Offset + math.floor(delta.Y + 0.5), 0, math.max(0, vp.Y - 52))
+        Root.Position = UDim2.fromOffset(nx, ny)
+    end
+    local function stopDrag()
+        draggingWin = false
+        if dragConn then dragConn:Disconnect() dragConn = nil end
+    end
+    cfgApi.stopWinDrag = stopDrag
     Header.InputBegan:Connect(function(inp)
-        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+        if cfgApi.winMaximized then return end
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 then
             closeDropdown()
-            draggingWin = true
+            stopDrag()
+            draggingWin, dragTouch = true, false
+            dragStart = UserInputService:GetMouseLocation()
+            startPos = Root.Position
+            dragConn = game:GetService("RunService").RenderStepped:Connect(function()
+                if not draggingWin then return end
+                placeAt(UserInputService:GetMouseLocation() - dragStart)
+            end)
+        elseif inp.UserInputType == Enum.UserInputType.Touch then
+            closeDropdown()
+            stopDrag()
+            draggingWin, dragTouch = true, true
             dragStart = inp.Position
             startPos = Root.Position
         end
     end)
     track(UserInputService.InputChanged:Connect(function(inp)
-        if draggingWin and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
-            local delta = inp.Position - dragStart
-            -- Keep at least 80px of the window (and the whole header row) on screen
-            local vp = ScreenGui.AbsoluteSize
-            local nx = math.clamp(startPos.X.Offset + math.floor(delta.X + 0.5), 80 - WIN_W, math.max(0, vp.X - 80))
-            local ny = math.clamp(startPos.Y.Offset + math.floor(delta.Y + 0.5), 0, math.max(0, vp.Y - 52))
-            Root.Position = UDim2.fromOffset(nx, ny)
+        if draggingWin and dragTouch and inp.UserInputType == Enum.UserInputType.Touch then
+            placeAt(inp.Position - dragStart)
         end
     end))
     track(UserInputService.InputEnded:Connect(function(inp)
         if draggingWin and (inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch) then
-            draggingWin = false
+            stopDrag()
         end
     end))
 end
@@ -947,32 +968,102 @@ CloseBtn.Size = UDim2.new(0, 30, 0, 30)
 CloseBtn.Position = UDim2.new(1, -40, 0.5, -15)
 CloseBtn.BackgroundColor3 = THEME.PillBg
 CloseBtn.BackgroundTransparency = 1
-CloseBtn.Text = "×"
+CloseBtn.Text = "X"
 CloseBtn.TextColor3 = THEME.TextSecondary
 CloseBtn.Font = Enum.Font.BuilderSansMedium
-CloseBtn.TextSize = 18
+CloseBtn.TextSize = 15
 CloseBtn.AutoButtonColor = false
 CloseBtn.Parent = Header
 addCorner(CloseBtn, 7)
 
-do -- minimize button (scoped: no new top-level local)
-local MinBtn = Instance.new("TextButton")
-MinBtn.Size = UDim2.new(0, 30, 0, 30)
-MinBtn.Position = UDim2.new(1, -74, 0.5, -15)
-MinBtn.BackgroundColor3 = THEME.PillBg
-MinBtn.BackgroundTransparency = 1
-MinBtn.Text = "–"
-MinBtn.TextColor3 = THEME.TextSecondary
-MinBtn.Font = Enum.Font.BuilderSansMedium
-MinBtn.TextSize = 18
-MinBtn.AutoButtonColor = false
-MinBtn.Parent = Header
-addCorner(MinBtn, 7)
-MinBtn.MouseEnter:Connect(function() tween(MinBtn, { BackgroundTransparency = 0.25, TextColor3 = THEME.TextPrimary }) end)
-MinBtn.MouseLeave:Connect(function() tween(MinBtn, { BackgroundTransparency = 1, TextColor3 = THEME.TextSecondary }) end)
-MinBtn.Activated:Connect(function()
-    if cfgApi.setHubVisible then cfgApi.setHubVisible(false) end
-end)
+do -- minimize + maximize buttons (scoped: no new top-level locals)
+    local function winBtn(xOff)
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.new(0, 30, 0, 30)
+        b.Position = UDim2.new(1, xOff, 0.5, -15)
+        b.BackgroundColor3 = THEME.PillBg
+        b.BackgroundTransparency = 1
+        b.Text = ""
+        b.AutoButtonColor = false
+        b.Parent = Header
+        addCorner(b, 7)
+        return b
+    end
+
+    -- Minimize: a short horizontal line
+    local MinBtn = winBtn(-108)
+    MinBtn.Name = "MinBtn"
+    local minLine = Instance.new("Frame")
+    minLine.AnchorPoint = Vector2.new(0.5, 0.5)
+    minLine.Position = UDim2.fromScale(0.5, 0.5)
+    minLine.Size = UDim2.fromOffset(11, 1)
+    minLine.BackgroundColor3 = THEME.TextSecondary
+    minLine.BorderSizePixel = 0
+    minLine.Parent = MinBtn
+
+    -- Maximize: a small outlined square
+    local MaxBtn = winBtn(-74)
+    MaxBtn.Name = "MaxBtn"
+    local maxBox = Instance.new("Frame")
+    maxBox.AnchorPoint = Vector2.new(0.5, 0.5)
+    maxBox.Position = UDim2.fromScale(0.5, 0.5)
+    maxBox.Size = UDim2.fromOffset(10, 10)
+    maxBox.BackgroundTransparency = 1
+    maxBox.Parent = MaxBtn
+    local maxStroke = addStroke(maxBox, THEME.TextSecondary, 1)
+    if maxStroke then maxStroke.Transparency = 0 end
+
+    local function hover(btn, on)
+        tween(btn, { BackgroundTransparency = on and 0.25 or 1 })
+        local col = on and THEME.TextPrimary or THEME.TextSecondary
+        if btn == MinBtn then tween(minLine, { BackgroundColor3 = col }) end
+        if btn == MaxBtn and maxStroke then tween(maxStroke, { Color = col }) end
+    end
+    for _, btn in ipairs({ MinBtn, MaxBtn }) do
+        btn.MouseEnter:Connect(function() hover(btn, true) end)
+        btn.MouseLeave:Connect(function() hover(btn, false) end)
+    end
+
+    MinBtn.Activated:Connect(function()
+        if cfgApi.setHubVisible then cfgApi.setHubVisible(false) end
+    end)
+
+    -- Maximize toggles between the normal window and ~88% of the screen (capped), animated.
+    local restorePos = nil
+    local function toggleMax()
+        closeDropdown()
+        if cfgApi.stopWinDrag then cfgApi.stopWinDrag() end
+        local vp = ScreenGui.AbsoluteSize
+        if not cfgApi.winMaximized then
+            restorePos = Root.Position
+            local w = math.floor(math.clamp(vp.X * 0.88, WIN_W, 1400))
+            local h = math.floor(math.clamp(vp.Y * 0.88, WIN_H, 900))
+            cfgApi.winMaximized = true
+            tween(Root, {
+                Size = UDim2.fromOffset(w, h),
+                Position = UDim2.fromOffset(math.floor((vp.X - w) / 2), math.floor((vp.Y - h) / 2)),
+            }, 0.22)
+            maxBox.Size = UDim2.fromOffset(9, 9)
+        else
+            cfgApi.winMaximized = false
+            local rp = restorePos or UDim2.fromOffset(math.floor((vp.X - WIN_W) / 2), math.floor((vp.Y - WIN_H) / 2))
+            tween(Root, { Size = UDim2.fromOffset(WIN_W, WIN_H), Position = rp }, 0.22)
+            maxBox.Size = UDim2.fromOffset(10, 10)
+        end
+    end
+    MaxBtn.Activated:Connect(toggleMax)
+    -- Double-click the header also toggles maximize, like a desktop window
+    local lastClick = 0
+    Header.InputBegan:Connect(function(inp)
+        if inp.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+        local now = tick()
+        if now - lastClick < 0.3 then
+            lastClick = 0
+            toggleMax()
+        else
+            lastClick = now
+        end
+    end)
 end
 
 CloseBtn.MouseEnter:Connect(function() tween(CloseBtn, { BackgroundTransparency = 0.25, TextColor3 = THEME.DangerText }) end)
@@ -1458,17 +1549,17 @@ local setRevealInvis, setPlayerESP, setEspChams, refreshESP, refreshAllWatchedIn
 -- === SIDEBAR NAVIGATION & 9 TABS ===
 local pageTraining, pageZones, pageCombat, pageWaypoints, pageEscape, pageUtility, pageStats, pagePerf, pageSettings
 do
-    local cat = addNavCategory("Combat & Farm", 1)
+    local cat = addNavCategory("Main", 1)
     pageTraining  = createTab("Training", 2, cat)
     pageZones     = createTab("Zones & Farm", 3, cat)
     pageCombat    = createTab("Combat", 4, cat)
 
-    cat = addNavCategory("World & Safety", 5)
+    cat = addNavCategory("World", 5)
     pageWaypoints = createTab("Waypoints", 6, cat)
     pageEscape    = createTab("Safe Escape", 7, cat)
     pageUtility   = createTab("Utility", 8, cat)
 
-    cat = addNavCategory("Stats & Hub", 9)
+    cat = addNavCategory("Misc", 9)
     pageStats     = createTab("Stats & ETA", 10, cat)
     pagePerf      = createTab("Performance", 11, cat)
     pageSettings  = createTab("Settings", 12, cat)
@@ -4187,7 +4278,7 @@ do
         SubLbl.Text = "Click again to unload  |  RShift hides"
         task.delay(3, function()
             if tick() >= armedUntil and CloseBtn.Parent then
-                CloseBtn.Text = "×"
+                CloseBtn.Text = "X"
                 tween(CloseBtn, { BackgroundTransparency = 1, BackgroundColor3 = THEME.PillBg, TextColor3 = THEME.TextSecondary }, 0.15)
                 SubLbl.Text = "SPTS  |  RShift to hide"
             end
