@@ -2911,17 +2911,11 @@ local function initSettingsTab()
             if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
         end, "discHideIdleStats")
 
-        createToggle(discGroup, "Compact Card Layout", "Tighter 2-section Discord embed optimized for mobile screens.", extState.discord.compactMode, function(v)
+        createToggle(discGroup, "Compact Card Layout", "Two-section Discord card (stats list + progress) instead of stat tiles.", extState.discord.compactMode, function(v)
             extState.discord.compactMode = v
             if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
             if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
         end, "discCompactMode")
-
-        createToggle(discGroup, "Show Last-Report Deltas", "Shows exact +gain since the previous report beside session gain.", extState.discord.showIntervalGains, function(v)
-            extState.discord.showIntervalGains = v
-            if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
-            if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
-        end, "discShowIntervalGains")
 
         createToggle(discGroup, "Goal Reached Alerts", "Sends Discord alert when an active calculator Goal reaches 100%.", extState.discord.goalAlerts, function(v)
             extState.discord.goalAlerts = v
@@ -3609,6 +3603,24 @@ function GH.getActiveBTFarmZone(data)
     }
 end
 
+-- Repairs a session baseline whose stats are 0 while the live stat is not (baseline captured before data loaded).
+-- Returns true when the shard baseline was also bad, so the caller can drop the shard total counted from 0.
+function GH.fixSessBase(base, data, curShards)
+    if type(base) ~= "table" or type(data) ~= "table" then return false end
+    local live = {
+        bt = data.BodyToughness, fs = data.FistStrength, ps = data.PsychicPower,
+        ms = data.MovementSpeed, jf = data.JumpForce, tok = data.Token, tokEarned = data.TokenEarned,
+    }
+    for k, v in pairs(live) do
+        if (tonumber(base[k]) or 0) <= 0 and (tonumber(v) or 0) > 0 then base[k] = v end
+    end
+    if (tonumber(base.shards) or 0) <= 0 and (curShards or 0) > 0 then
+        base.shards = curShards
+        return true
+    end
+    return false
+end
+
 function GH.getZoneProgress(statKey, data, statRate)
     if not data then return nil end
     local mqNo = (data.QuestData and data.QuestData.MainQuest and data.QuestData.MainQuest.No) or 0
@@ -3809,6 +3821,7 @@ function GH.getZoneProgress(statKey, data, statRate)
         cur = best,
         next = nextStep,
         etaText = etaTxt,
+        meta = (#metaParts > 0) and table.concat(metaParts, ", ") or nil,
         shortNext = shortNext,
         line = string.format("  %s: %s -> %s%s [%s]", statKey, etaTxt, nextStep.label, metaStr, curLbl),
     }
@@ -6492,18 +6505,26 @@ task.spawn(function()
             local jf = data.JumpForce or 0
             local tok = data.Token or 0
             local curShards = (type(data.Items) == "table" and tonumber(data.Items.Shard)) or 0
-            if lastShardSample ~= nil and curShards > lastShardSample then
-                shardCumGain += (curShards - lastShardSample)
+            -- Right after joining (e.g. a server hop) ClientPlrData exists but still holds zeros. Don't track
+            -- anything until real stats arrive, or the session baseline / shard counter start from 0.
+            if not GH.statsReady then
+                GH.firstDataTs = GH.firstDataTs or tick()
+                GH.statsReady = (bt > 0 or fs > 0 or ps > 0 or ms > 0 or jf > 0) or ((tick() - GH.firstDataTs) > 20)
             end
-            lastShardSample = curShards
+            if GH.statsReady then
+                if lastShardSample ~= nil and curShards > lastShardSample then
+                    shardCumGain += (curShards - lastShardSample)
+                end
+                lastShardSample = curShards
 
-            recordStat("BT", bt)
-            recordStat("FS", fs)
-            recordStat("PS", ps)
-            recordStat("MS", ms)
-            recordStat("JF", jf)
-            recordStat("TOK", tok)
-            recordStat("SHD", shardCumGain)
+                recordStat("BT", bt)
+                recordStat("FS", fs)
+                recordStat("PS", ps)
+                recordStat("MS", ms)
+                recordStat("JF", jf)
+                recordStat("TOK", tok)
+                recordStat("SHD", shardCumGain)
+            end
 
             local btRate = getRate("BT")
             local fsRate = getRate("FS")
@@ -6526,6 +6547,7 @@ task.spawn(function()
             -- Auto MainQuest logic & ETA tracking
             local mqNo, mqTask = getMainQuestStatus(data)
             local mqStatus = mqNo and ("MainQuest #" .. tostring(mqNo)) or "MainQuest: --"
+            GH.mqInfo = nil
             local mqSummaryLine = mqNo and ("Main Quest #" .. tostring(mqNo) .. ": --") or "Main Quest: --"
             mqTrainMS, mqTrainJF = false, false
             mqKillBully = false
@@ -6538,6 +6560,7 @@ task.spawn(function()
             if mqTask then
                 if mqTask.done then
                     mqStatus = "MainQuest #" .. tostring(mqNo) .. " -> Ready to turn in!"
+                    GH.mqInfo = { done = true }
                     mqSummaryLine = "Main Quest #" .. tostring(mqNo) .. ": Ready to turn in!"
                 else
                     local shortStatMap = {
@@ -6574,6 +6597,7 @@ task.spawn(function()
                         and (" (+" .. tostring(mqTask.incompleteCount - 1) .. " more)")
                         or ""
                     mqStatus = string.format("MQ #%d: %s (%s/%s) | ETA: %s%s", mqNo, taskTag, fmtNum(mqTask.cur), fmtNum(mqTask.req), mqEtaStr, moreTag)
+                    GH.mqInfo = { tag = taskTag, cur = mqTask.cur or 0, req = mqTask.req or 0, eta = mqEtaStr, idle = (rem > 0 and mqRate <= 0) }
                     mqSummaryLine = string.format("Main Quest #%d: %s (%s / %s)%s  |  ETA: %s", mqNo, taskTag, fmtNum(mqTask.cur), fmtNum(mqTask.req), moreTag, mqEtaStr)
                 end
             end
@@ -6876,11 +6900,15 @@ task.spawn(function()
                 CalcOutput.Text = "Enter a valid target (e.g. 250K, 5M, 100M)"
             end
 
-            if not GH.sessStart and bt then
+            if not GH.sessStart and bt and GH.statsReady then
                 local restored = extState.fn.consumeRestoredSession and extState.fn.consumeRestoredSession(curShards) or nil
                 if restored then
                     GH.sessStart = restored.baseline
-                    if type(restored.shdCum) == "number" and restored.shdCum > shardCumGain then
+                    -- A baseline saved by older builds may be all zeros (captured before data loaded): rebase those stats
+                    -- to now, and drop the shard total that was counted from 0.
+                    if GH.fixSessBase(GH.sessStart, data, curShards) then
+                        shardCumGain = 0
+                    elseif type(restored.shdCum) == "number" and restored.shdCum > shardCumGain then
                         shardCumGain = restored.shdCum
                     end
                 else
@@ -6941,6 +6969,12 @@ task.spawn(function()
                 btNext = btProg and btProg.shortNext or "--",
                 fsNext = fsProg and fsProg.shortNext or "--",
                 psNext = psProg and psProg.shortNext or "--",
+                zones = {
+                    BT = btProg and { lbl = btProg.next and btProg.next.label, meta = btProg.meta, eta = btProg.etaText } or nil,
+                    FS = fsProg and { lbl = fsProg.next and fsProg.next.label, meta = fsProg.meta, eta = fsProg.etaText } or nil,
+                    PS = psProg and { lbl = psProg.next and psProg.next.label, meta = psProg.meta, eta = psProg.etaText } or nil,
+                },
+                mqInfo = GH.mqInfo,
                 goalActive = goalActive,
                 goalLine = goalLine,
                 goalStat = statKey,
@@ -9205,7 +9239,16 @@ local function initExtendedModules()
         local GuiService = game:GetService("GuiService")
         track(GuiService.ErrorMessageChanged:Connect(function(msg)
             if type(msg) == "string" and msg ~= "" and extState.fn.sendDiscordAlert and extState.discord.alertsEnabled then
-                task.spawn(extState.fn.sendDiscordAlert, "Roblox Disconnected / Kicked", "Error prompt: `" .. string.sub(msg, 1, 240) .. "`", 0xEF4444)
+                local lt = extState.liveTelemetry or {}
+                local function f(n, v) return { name = n, value = v, inline = true } end
+                task.spawn(extState.fn.sendDiscordAlert, "Disconnected / Kicked", "```" .. string.sub(msg, 1, 240) .. "```", 0xEF4444, {
+                    f("PS", "`" .. fmtNum(lt.ps or 0) .. "`"),
+                    f("FS", "`" .. fmtNum(lt.fs or 0) .. "`"),
+                    f("BT", "`" .. fmtNum(lt.bt or 0) .. "`"),
+                    f("Shards", "`" .. fmtNum(lt.shards or 0) .. "`"),
+                    f("Players", string.format("`%d/%d`", #Players:GetPlayers(), Players.MaxPlayers or 30)),
+                    f("Server", "`" .. string.sub(game.JobId or "?", 1, 8) .. "`"),
+                })
             end
         end))
     end
@@ -10688,7 +10731,7 @@ local function initExtendedModules()
         end
 
         local function snapTelemetry(lt)
-            if type(lt) ~= "table" or lt.bt == nil then return nil end
+            if type(lt) ~= "table" or lt.bt == nil or not GH.statsReady then return nil end
             return {
                 ts = os.time(),
                 bt = lt.bt or 0, fs = lt.fs or 0, ps = lt.ps or 0,
@@ -11007,27 +11050,56 @@ local function initExtendedModules()
             return string.sub(s, 1, limit - 4) .. "\n..."
         end
 
+        -- Shared wording for the status report and the `!` menu
+        local function etaWord(eta)
+            local e = tostring(eta or "---")
+            if e == "MAXED" then return "maxed" end
+            local rest = e:match("^%-%-%-(.*)$")
+            if rest then return "idle" .. rest end
+            return e
+        end
+
+        local function pctBar(pct, w)
+            w = w or 10
+            local p = math.clamp(tonumber(pct) or 0, 0, 100)
+            local n = math.floor((p / 100) * w + 0.5)
+            return "`" .. string.rep("\u{25B0}", n) .. string.rep("\u{25B1}", w - n) .. "`"
+        end
+
+        local function zoneLine(key, z)
+            if not z then return nil end
+            if not z.lbl then return string.format("**%s**  maxed", key) end
+            return string.format("**%s**  %s%s  \u{00B7}  **%s**", key, z.lbl, z.meta and ("  \u{00B7}  " .. z.meta) or "", etaWord(z.eta))
+        end
+
+        local function goalParts(lt)
+            if not ((lt.goalActive or extState.stopOnGoal) and lt.goalPct and lt.goalTarget) then return nil end
+            local eta = (lt.goalRem == 0) and "done" or etaWord(lt.goalEta)
+            return string.format("Goal  \u{00B7}  %s \u{2192} %s%s", tostring(lt.goalStat or "?"), fmtNum(lt.goalTarget),
+                    extState.stopOnGoal and "  \u{00B7}  auto-stop" or ""),
+                string.format("%s  %.0f%%  \u{00B7}  `%s`  \u{00B7}  ETA **%s**", pctBar(lt.goalPct), lt.goalPct, fmtNum(lt.goalCur or 0), eta)
+        end
+
+        local function mqParts(lt)
+            if not lt.mqNo then return nil end
+            local mi = lt.mqInfo
+            if mi and mi.done then return "Main Quest #" .. tostring(lt.mqNo), "Ready to turn in" end
+            if not (mi and (mi.req or 0) > 0) then return nil end
+            local pct = math.min(100, ((mi.cur or 0) / mi.req) * 100)
+            return "Main Quest #" .. tostring(lt.mqNo),
+                string.format("%s  `%s / %s`\n%s  %.0f%%  \u{00B7}  ETA **%s**",
+                    tostring(mi.tag or "Task"), fmtNum(mi.cur or 0), fmtNum(mi.req), pctBar(pct), pct, etaWord(mi.eta))
+        end
+
         local function buildReportModel(title, colorInt, noteLine)
             local lt = extState.liveTelemetry or {}
             local d = extState.discord
             local upSec = math.max(1, os.time() - (botRT.sessionEpoch or os.time()))
-
-            local function mkBar(pct, width)
-                local w = width or 10
-                local p = math.clamp(tonumber(pct) or 0, 0, 100)
-                local filled = math.floor((p / 100) * w + 0.5)
-                return string.format("`[%s%s] %.0f%%`", string.rep("█", filled), string.rep("░", w - filled), p)
-            end
+            local DOT = "  \u{00B7}  "
 
             local function fmtMult(m)
                 if type(m) ~= "number" then return "--" end
                 return (m < 1e5) and (tostring(math.floor(m)) .. "x") or (fmtNum(m) .. "x")
-            end
-
-            local function cleanZoneTag(zStr)
-                local s = tostring(zStr or "--")
-                s = s:gsub(" %(---%)$", ""):gsub(" %(>30d%)$", "")
-                return s
             end
 
             -- Dynamic context classification so the report adapts to what the player is actually doing
@@ -11085,116 +11157,79 @@ local function initExtendedModules()
             end
             if #modeList == 0 then table.insert(modeList, "Idle") end
 
-            local hpPct = lt.hpPct or 0
-            local statusBadge, dynColor = "🔵", 0x3B82F6
-            if hpPct <= 0 or guardHolding or hpPct < 25 then
-                statusBadge, dynColor = "🔴", 0xEF4444
+            local statusBadge, statusWord, dynColor = "⚪", "Idle", 0x64748B
+            if guardHolding then
+                statusBadge, statusWord, dynColor = "🔴", "Guard holding", 0xEF4444
             elseif extState.remotePaused or extState.hop10THolding then
-                statusBadge, dynColor = "🟡", 0xF59E0B
+                statusBadge, statusWord, dynColor = "🟡", extState.remotePaused and "Paused" or "Holding (10T)", 0xF59E0B
             elseif activeZoneStat or smartBTFarm or autoMainQuest or autoHitNPC or extState.combatCycleEnabled then
-                statusBadge, dynColor = "🟢", 0x22C55E
+                statusBadge, statusWord, dynColor = "🟢", "Running", 0x22C55E
             end
             local chosenColor = (colorInt and colorInt ~= 0x3B82F6) and colorInt or dynColor
 
-            local hopTxt = (botRT.hops and botRT.hops > 0)
-                and string.format("  •  %d %s", botRT.hops, botRT.hops == 1 and "hop" or "hops")
-                or ""
-            local headerDesc = string.format(
-                "%s **%s**  •  ⏱️ %s%s  •  <t:%d:R>\n-# %s  •  Profile: %s",
-                statusBadge, table.concat(modeList, " • "), fmtDuration(upSec), hopTxt, os.time(),
-                noteLine or tostring(lt.zoneStatus or "Ready"), tostring(extState.activeProfile)
-            )
+            -- Header: state, uptime, hops, then secondary modes in small text (hop/defense modes live in the Server field)
+            local headBits = { statusBadge .. " **" .. statusWord .. "**", "up " .. fmtDuration(upSec) }
+            if botRT.hops and botRT.hops > 0 then
+                table.insert(headBits, string.format("%d %s", botRT.hops, botRT.hops == 1 and "hop" or "hops"))
+            end
+            table.insert(headBits, string.format("<t:%d:R>", os.time()))
+            local subBits = {}
+            local skipFirst = (primaryLabel ~= "Idle" and primaryLabel ~= "Paused")
+            for i, mName in ipairs(modeList) do
+                if not (skipFirst and i == 1) and mName ~= "PAUSED" and mName ~= "Idle" and not mName:find("Hop") then
+                    table.insert(subBits, mName)
+                end
+            end
+            table.insert(subBits, "Profile: " .. tostring(extState.activeProfile))
+            if noteLine then table.insert(subBits, noteLine) end
+            local headerDesc = table.concat(headBits, DOT) .. "\n-# " .. table.concat(subBits, DOT)
 
-            -- Last-report interval deltas & active-stat rows
-            local prev = botRT.lastReportSnap
-            local intLabel = prev and fmtDuration(math.max(1, os.time() - (prev.ts or os.time()))) or nil
+            -- Stat tiles (3 per row): value, rate per hour, gain this session
             local statSpecs = {
-                { key = "BT",  val = lt.bt or 0,     sess = lt.btSess or 0,  rateHr = (lt.btRate or 0) * 3600,
-                  intDelta = prev and math.max(0, (lt.bt or 0) - (prev.bt or 0)) or 0 },
-                { key = "FS",  val = lt.fs or 0,     sess = lt.fsSess or 0,  rateHr = (lt.fsRate or 0) * 3600,
-                  intDelta = prev and math.max(0, (lt.fs or 0) - (prev.fs or 0)) or 0 },
-                { key = "PS",  val = lt.ps or 0,     sess = lt.psSess or 0,  rateHr = (lt.psRate or 0) * 3600,
-                  intDelta = prev and math.max(0, (lt.ps or 0) - (prev.ps or 0)) or 0 },
-                { key = "MS",  val = lt.ms or 0,     sess = lt.msSess or 0,  rateHr = (lt.msRate or 0) * 3600,
-                  intDelta = prev and math.max(0, (lt.ms or 0) - (prev.ms or 0)) or 0 },
-                { key = "JF",  val = lt.jf or 0,     sess = lt.jfSess or 0,  rateHr = (lt.jfRate or 0) * 3600,
-                  intDelta = prev and math.max(0, (lt.jf or 0) - (prev.jf or 0)) or 0 },
-                { key = "TOK", val = lt.tok or 0,    sess = lt.tokSess or 0, rateHr = (lt.tokRate or 0) * 3600,
-                  intDelta = prev and math.max(0,
-                      (lt.tokEarned and prev.tokEarned) and (lt.tokEarned - prev.tokEarned) or 0,
-                      (lt.tok or 0) - (prev.tok or 0)) or 0 },
-                { key = "SHD", val = lt.shards or 0, sess = lt.shdSess or 0, rateHr = lt.shdRateHr or 0,
-                  intDelta = prev and math.max(0, (lt.shdCum or 0) - (prev.shdCum or 0)) or 0 },
+                { key = "BT",  name = "BT",     val = lt.bt or 0,     sess = lt.btSess or 0,  rateHr = (lt.btRate or 0) * 3600 },
+                { key = "FS",  name = "FS",     val = lt.fs or 0,     sess = lt.fsSess or 0,  rateHr = (lt.fsRate or 0) * 3600 },
+                { key = "PS",  name = "PS",     val = lt.ps or 0,     sess = lt.psSess or 0,  rateHr = (lt.psRate or 0) * 3600 },
+                { key = "MS",  name = "MS",     val = lt.ms or 0,     sess = lt.msSess or 0,  rateHr = (lt.msRate or 0) * 3600 },
+                { key = "JF",  name = "JF",     val = lt.jf or 0,     sess = lt.jfSess or 0,  rateHr = (lt.jfRate or 0) * 3600 },
+                { key = "TOK", name = "Tokens", val = lt.tok or 0,    sess = lt.tokSess or 0, rateHr = (lt.tokRate or 0) * 3600 },
+                { key = "SHD", name = "Shards", val = lt.shards or 0, sess = lt.shdSess or 0, rateHr = lt.shdRateHr or 0 },
             }
-
-            local statLines, plainStats = {}, {}
+            local statFields, compactStats, plainStats = {}, {}, {}
+            local function addStat(st, withSub)
+                local sub = {}
+                if withSub and st.rateHr > 0 then table.insert(sub, "+" .. fmtRateVal(st.rateHr) .. "/h") end
+                if withSub and st.sess > 0 then table.insert(sub, "+" .. fmtNum(st.sess) .. " session") end
+                table.insert(statFields, { name = st.name, value = "**" .. fmtNum(st.val) .. "**" .. ((#sub > 0) and ("\n" .. table.concat(sub, "\n")) or ""), inline = true })
+                table.insert(compactStats, string.format("**%s** `%s`%s", st.name, fmtNum(st.val), (#sub > 0) and (DOT .. table.concat(sub, DOT)) or ""))
+                table.insert(plainStats, string.format("%-6s %s%s", st.name, fmtNum(st.val), (#sub > 0) and ("  " .. table.concat(sub, "  ")) or ""))
+            end
             for _, st in ipairs(statSpecs) do
-                local moved = (st.intDelta > 0) or (st.sess > 0) or (st.rateHr > 0) or focusStats[st.key]
-                if (d.hideIdleStats == false) or moved then
-                    local parts = {}
-                    if d.showIntervalGains ~= false and intLabel and st.intDelta > 0 then
-                        table.insert(parts, string.format("+%s (%s)", fmtNum(st.intDelta), intLabel))
-                    end
-                    if st.sess > 0 then
-                        table.insert(parts, string.format("+%s sess", fmtNum(st.sess)))
-                    end
-                    if st.rateHr > 0 then
-                        table.insert(parts, string.format("+%s/hr", fmtRateVal(st.rateHr)))
-                    end
-                    local suf = (#parts > 0) and (" • " .. table.concat(parts, " • ")) or ""
-                    table.insert(statLines, string.format("**%s** `%s`%s", st.key, fmtNum(st.val), suf))
-                    table.insert(plainStats, string.format("%-3s %s%s", st.key, fmtNum(st.val), suf))
+                if (d.hideIdleStats == false) or (st.sess > 0) or (st.rateHr > 0) or focusStats[st.key] then
+                    addStat(st, true)
                 end
             end
-            if #statLines == 0 then
-                for _, idx in ipairs({ 1, 2, 3, 6, 7 }) do
-                    local st = statSpecs[idx]
-                    table.insert(statLines, string.format("**%s** `%s`", st.key, fmtNum(st.val)))
-                    table.insert(plainStats, string.format("%-3s %s", st.key, fmtNum(st.val)))
-                end
+            if #statFields == 0 then
+                for i = 1, 3 do addStat(statSpecs[i], false) end
+            end
+            while #statFields % 3 ~= 0 do
+                table.insert(statFields, { name = "\u{200B}", value = "\u{200B}", inline = true })
             end
 
-            -- Focus & Milestones (no stale default goals or unrelated idle zone noise)
-            local progLines, plainProg = {}, {}
-            if smartBTFarm or activeZoneStat == "BT" or extState.hopOn10TLowHP or hpPct < 99 then
-                local hpSub = extState.hopOn10TLowHP
-                    and string.format("10T Hop @ %d%%", smartEscapePct)
-                    or ((lt.hpMax and lt.hpMax > 105) and string.format("%s/%s", fmtNum(lt.hpCur or 0), fmtNum(lt.hpMax)) or nil)
-                local hpTag = hpSub and (" (`" .. hpSub .. "`)") or ""
-                table.insert(progLines, string.format("**HP:** %s%s", mkBar(hpPct, 8), hpTag))
-                table.insert(plainProg, string.format("HP %d%%%s", hpPct, hpSub and (" (" .. hpSub .. ")") or ""))
+            -- Progress blocks: goal, main quest, next zones (always BT/FS/PS), token upgrades, server
+            local blocks = {}
+            local gName, gVal = goalParts(lt)
+            if gName then table.insert(blocks, { gName, gVal }) end
+            local mName, mVal = mqParts(lt)
+            if mName then
+                if lt.mqExtra then mVal = mVal .. "\nAlso: " .. lt.mqExtra end
+                table.insert(blocks, { mName, mVal })
             end
-
-            if (lt.goalActive or extState.stopOnGoal) and lt.goalPct and lt.goalTarget then
-                local stopTag = extState.stopOnGoal and " [Auto-Stop]" or ""
-                local etaTxt = (lt.goalRem == 0) and "Done!" or tostring(lt.goalEta or "---")
-                table.insert(progLines, string.format("**Goal (%s%s):** %s `%s/%s` • **%s**",
-                    tostring(lt.goalStat or "?"), stopTag, mkBar(lt.goalPct, 8),
-                    fmtNum(lt.goalCur or 0), fmtNum(lt.goalTarget), etaTxt))
-                table.insert(plainProg, string.format("Goal %s: %.0f%% -> %s (%s)%s",
-                    tostring(lt.goalStat or "?"), lt.goalPct, fmtNum(lt.goalTarget), etaTxt, stopTag))
+            local zLines = {}
+            for _, k in ipairs({ "BT", "FS", "PS" }) do
+                local zl = zoneLine(k, lt.zones and lt.zones[k])
+                if zl then table.insert(zLines, zl) end
             end
-
-            if lt.mqPct and (autoMainQuest or (d.hideIdleStats == false) or lt.mqPct < 100) then
-                local mqClean = tostring(lt.mqStatus or ("MQ #" .. tostring(lt.mqNo or "?")))
-                    :gsub(" %(%+%d+ more%)", "")
-                    :gsub(" | ", " • ")
-                    :gsub(" • ETA: %-%-%-$", "")
-                local mqHead = string.format("**%s** %s", mqClean, mkBar(lt.mqPct, 8))
-                if lt.mqExtra then mqHead = mqHead .. "\n-# Also: " .. lt.mqExtra end
-                table.insert(progLines, mqHead)
-                table.insert(plainProg, string.format("%s %.0f%%", mqClean, lt.mqPct))
-            end
-
-            local zoneItems = {}
-            local showAllZones = (d.hideIdleStats == false) or (next(primaryZoneStats) == nil)
-            if showAllZones or primaryZoneStats.BT then table.insert(zoneItems, "BT `" .. cleanZoneTag(lt.btNext) .. "`") end
-            if showAllZones or primaryZoneStats.FS then table.insert(zoneItems, "FS `" .. cleanZoneTag(lt.fsNext) .. "`") end
-            if showAllZones or primaryZoneStats.PS then table.insert(zoneItems, "PS `" .. cleanZoneTag(lt.psNext) .. "`") end
-            if #zoneItems > 0 then
-                table.insert(progLines, "**Next Zones:** " .. table.concat(zoneItems, " • "))
-                table.insert(plainProg, "Zones: " .. table.concat(zoneItems, " | "):gsub("`", ""))
-            end
+            if #zLines > 0 then table.insert(blocks, { "Next zones", table.concat(zLines, "\n") }) end
 
             local readyMults, cheapest = {}, nil
             for _, mSpec in ipairs({
@@ -11204,24 +11239,23 @@ local function initExtendedModules()
             }) do
                 if type(mSpec.p) == "number" and mSpec.p > 0 then
                     if (lt.tok or 0) >= mSpec.p then
-                        table.insert(readyMults, string.format("`%s %s` (%s)", mSpec.k, fmtMult(mSpec.nx or 0), fmtNum(mSpec.p)))
-                    elseif (not cheapest or mSpec.p < cheapest.p) and (showAllZones or focusStats[mSpec.k]) then
+                        table.insert(readyMults, string.format("`%s %s` %s", mSpec.k, fmtMult(mSpec.nx or 0), fmtNum(mSpec.p)))
+                    elseif (not cheapest or mSpec.p < cheapest.p)
+                        and ((d.hideIdleStats == false) or next(primaryZoneStats) == nil or focusStats[mSpec.k]) then
                         cheapest = mSpec
                     end
                 end
             end
             if #readyMults > 0 then
-                table.insert(progLines, "🛒 **Upgrade Ready:** " .. table.concat(readyMults, " • ") .. " Tokens")
-                table.insert(plainProg, "Ready: " .. table.concat(readyMults, ", "):gsub("`", ""))
+                table.insert(blocks, { "Token upgrades ready", table.concat(readyMults, DOT) })
             elseif cheapest then
                 local tokPct = math.min(100, ((lt.tok or 0) / cheapest.p) * 100)
                 local tokRem = math.max(0, cheapest.p - (lt.tok or 0))
-                local tokEta = ((lt.tokRate or 0) > 0) and (" • ETA **" .. fmtTime(tokRem / lt.tokRate) .. "**") or ""
-                table.insert(progLines, string.format("**Next Multi (%s %s):** %s `%s/%s`%s",
-                    cheapest.k, fmtMult(cheapest.nx or 0), mkBar(tokPct, 8), fmtNum(lt.tok or 0), fmtNum(cheapest.p), tokEta))
+                local tokEta = ((lt.tokRate or 0) > 0) and fmtTime(tokRem / lt.tokRate) or "idle"
+                table.insert(blocks, { string.format("Next multiplier  \u{00B7}  %s %s", cheapest.k, fmtMult(cheapest.nx or 0)),
+                    string.format("%s  %.0f%%  \u{00B7}  `%s / %s`  \u{00B7}  ETA **%s**", pctBar(tokPct), tokPct, fmtNum(lt.tok or 0), fmtNum(cheapest.p), tokEta) })
             end
 
-            -- Server & active defenses
             local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
             local otherPlrs, invisCnt, nearName, nearDist = 0, 0, nil, math.huge
             for _, plr in ipairs(Players:GetPlayers()) do
@@ -11242,13 +11276,12 @@ local function initExtendedModules()
             local maxPlrs = Players.MaxPlayers or 30
             local srvLine
             if otherPlrs == 0 then
-                srvLine = string.format("**Server:** `%s` (`1/%d` — Solo Safe)", jobShort, maxPlrs)
+                srvLine = string.format("`%s`%s`1/%d` solo", jobShort, DOT, maxPlrs)
             else
-                local nearStr = nearName and string.format(" • Closest: `%s` (%dm)", nearName, nearDist) or ""
-                local invStr = (invisCnt > 0) and string.format(" • %d INVIS", invisCnt) or ""
-                srvLine = string.format("**Server:** `%s` (`%d/%d`%s%s)", jobShort, otherPlrs + 1, maxPlrs, nearStr, invStr)
+                srvLine = string.format("`%s`%s`%d/%d` players%s%s", jobShort, DOT, otherPlrs + 1, maxPlrs,
+                    nearName and string.format("%snearest `%s` %dm", DOT, nearName, nearDist) or "",
+                    (invisCnt > 0) and string.format("%s%d invisible", DOT, invisCnt) or "")
             end
-
             local defParts = {}
             if extState.hopOn10TLowHP then table.insert(defParts, "10T Hop " .. tostring(smartEscapePct) .. "%") end
             if extState.autoPopHopEnabled then table.insert(defParts, "AutoHop >" .. tostring(extState.autoPopMax or 1)) end
@@ -11256,29 +11289,22 @@ local function initExtendedModules()
             if extState.proxGuardEnabled then table.insert(defParts, "ProxGuard") end
             if extState.failsafeEnabled then table.insert(defParts, "Failsafe") end
             if extState.stopOnGoal then table.insert(defParts, "GoalStop") end
-            local defLine = "**Defense:** " .. (#defParts > 0 and table.concat(defParts, " • ") or "None active")
+            table.insert(blocks, { "Server", srvLine .. "\nDefense: " .. (#defParts > 0 and table.concat(defParts, DOT) or "none") })
 
-            local fieldsTbl
+            local fieldsTbl = {}
             if d.compactMode then
-                local compactProg = (#progLines > 0) and ("\n" .. table.concat(progLines, "\n")) or ""
-                fieldsTbl = {
-                    { name = "📈 Active & Progress", value = clampField(table.concat(statLines, "\n") .. compactProg), inline = false },
-                    { name = "🛡️ Defense & Server", value = clampField(srvLine .. "\n" .. defLine), inline = false },
-                }
+                table.insert(fieldsTbl, { name = "Stats", value = clampField(table.concat(compactStats, "\n")), inline = false })
+                local pv = {}
+                for _, blk in ipairs(blocks) do table.insert(pv, "**" .. blk[1] .. "**\n" .. blk[2]) end
+                table.insert(fieldsTbl, { name = "Progress", value = clampField(table.concat(pv, "\n\n")), inline = false })
             else
-                fieldsTbl = {
-                    { name = intLabel and ("📈 Active & Gains (last " .. intLabel .. ")") or "📈 Active & Session Gains",
-                      value = clampField(table.concat(statLines, "\n")), inline = false },
-                    { name = "🎯 Focus & Milestones",
-                      value = clampField(#progLines > 0 and table.concat(progLines, "\n") or "No active milestones."), inline = false },
-                    { name = "🛡️ Defense & Server",
-                      value = clampField(srvLine .. "\n" .. defLine .. string.format("\n**Gear:** Wt `T%d` • `%s` • `%s`",
-                        lt.weightTier or 0, tostring(lt.chainTxt or "--"), tostring(lt.dumbTxt or "--"))),
-                      inline = false },
-                }
+                for _, f in ipairs(statFields) do table.insert(fieldsTbl, f) end
+                for _, blk in ipairs(blocks) do
+                    table.insert(fieldsTbl, { name = blk[1], value = clampField(blk[2]), inline = false })
+                end
             end
 
-            local embedTitle = title or ("SPTS Hub • " .. primaryLabel)
+            local embedTitle = title or ("SPTS  \u{00B7}  " .. primaryLabel)
             local payload = {
                 username = "SPTS Hub",
                 embeds = {{
@@ -11287,21 +11313,18 @@ local function initExtendedModules()
                     color = chosenColor,
                     timestamp = DateTime.now():ToIsoDate(),
                     fields = fieldsTbl,
-                    footer = { text = string.format("%s • SPTS Hub • !commands | !goalstop", LocalPlayer.Name) },
+                    footer = { text = LocalPlayer.Name .. "  \u{00B7}  ! menu  \u{00B7}  !status  \u{00B7}  !commands" },
                 }},
             }
 
             local previewLines = {
-                string.format("[%s] %s | Up %s%s", embedTitle, table.concat(modeList, ", "), fmtDuration(upSec),
+                string.format("[%s] %s | Up %s%s", embedTitle, statusWord, fmtDuration(upSec),
                     (botRT.hops and botRT.hops > 0) and (" | " .. tostring(botRT.hops) .. " hops") or ""),
                 table.concat(plainStats, "\n"),
             }
-            if #plainProg > 0 then
-                table.insert(previewLines, "— Focus —")
-                table.insert(previewLines, table.concat(plainProg, "\n"))
+            for _, blk in ipairs(blocks) do
+                table.insert(previewLines, blk[1] .. ": " .. (blk[2]:gsub("[%*`]", ""):gsub("\n", " | ")))
             end
-            table.insert(previewLines, string.format("Srv %d/%d (%s) | %s",
-                otherPlrs + 1, maxPlrs, jobShort, #defParts > 0 and table.concat(defParts, ", ") or "No defense"))
 
             return payload, chosenColor, table.concat(previewLines, "\n")
         end
@@ -11372,7 +11395,7 @@ local function initExtendedModules()
             return ok, code
         end
 
-        extState.fn.sendDiscordAlert = function(title, desc, colorInt)
+        extState.fn.sendDiscordAlert = function(title, desc, colorInt, fields)
             local d = extState.discord
             if not (normWebhookUrl(d.webhookUrl) or (d.botToken ~= "" and d.channelId ~= "")) then return end
             local now = tick()
@@ -11384,16 +11407,19 @@ local function initExtendedModules()
             botRT.alertLastByTitle[key] = now
             botRT.lastAlertTs = now
             local lt = extState.liveTelemetry or {}
-            local footerStat = string.format("%s | BT %s | Shards %s | %d plr | %s",
-                LocalPlayer.Name, fmtNum(lt.bt or 0), fmtNum(lt.shards or 0), #Players:GetPlayers(), string.sub(game.JobId or "?", 1, 8))
+            local footerStat = string.format("%s  ·  BT %s  ·  FS %s  ·  PS %s  ·  Shards %s  ·  %d/%d players",
+                LocalPlayer.Name, fmtNum(lt.bt or 0), fmtNum(lt.fs or 0), fmtNum(lt.ps or 0), fmtNum(lt.shards or 0),
+                #Players:GetPlayers(), Players.MaxPlayers or 30)
             sendDiscordPayload({
                 username = "SPTS Hub Alerts",
                 embeds = {{
                     title = title,
                     description = desc,
                     color = colorInt or 0xF59E0B,
+                    fields = fields,
                     timestamp = DateTime.now():ToIsoDate(),
-                    footer = { text = footerStat },
+                    -- Kick alerts already list the stats as fields
+                    footer = { text = fields and LocalPlayer.Name or footerStat },
                 }},
             }, false)
         end
@@ -11586,7 +11612,7 @@ local function initExtendedModules()
 
             elseif cmd == "!status" or cmd == "!stats" then
                 reactDiscordAck(replyMsgId)
-                sendDiscordPayload(buildStatsPayload(nil, 0x3B82F6, "Requested via !status"), false, replyMsgId, true)
+                sendDiscordPayload(buildStatsPayload(nil, 0x3B82F6), false, replyMsgId, true)
                 return "SPTS Hub • Status Snapshot", "Posted", 0x3B82F6
 
             elseif cmd == "!zones" or cmd == "!eta" then
@@ -11790,8 +11816,8 @@ local function initExtendedModules()
                         { text = function() return "Status" end, cmd = "!status", info = true },
                         { text = function() return "Auto MQ: " .. onOff(autoMainQuest) end, cmd = "!mq" },
                         { text = function() return "BT+Farm: " .. onOff(smartBTFarm) end, cmd = "!farm" },
-                        { text = function() return "Zones Menu ->" end, page = "zones" },
-                        { text = function() return "BT/Heal Menu ->" end, page = "bt" },
+                        { text = function() return "Zones \u{203A}" end, page = "zones" },
+                        { text = function() return "BT / Heal \u{203A}" end, page = "bt" },
                         {
                             text = function() return "Pause/Resume: " .. (extState.remotePaused and "`[PAUSED]`" or "`[RUN]`") end,
                             cmd = function() return extState.remotePaused and "!resume" or "!pause" end,
@@ -11806,7 +11832,7 @@ local function initExtendedModules()
                         { text = function() return "Lock PS" .. curMark(activeZoneStat == "PS") end, cmd = "!zone ps" },
                         { text = function() return "Zone OFF" .. curMark(activeZoneStat == nil) end, cmd = "!zone off" },
                         { text = function() return "Zone & MQ ETAs" end, cmd = "!zones", info = true },
-                        { text = function() return "<- Back" end, page = "main" },
+                        { text = function() return "\u{2039} Back" end, page = "main" },
                     },
                 },
                 bt = {
@@ -11817,7 +11843,7 @@ local function initExtendedModules()
                         { text = function() return "Heal: PS Zone" .. curMark(GH.getHealModeOpt().mode == "ps") end, cmd = "!healmode ps" },
                         { text = function() return "Heal: FS Zone" .. curMark(GH.getHealModeOpt().mode == "fs") end, cmd = "!healmode fs" },
                         { text = function() return "Heal: Safe BT" .. curMark(GH.getHealModeOpt().mode == "bt_safe") end, cmd = "!healmode bt_safe" },
-                        { text = function() return "<- Back" end, page = "main" },
+                        { text = function() return "\u{2039} Back" end, page = "main" },
                     },
                 },
             }
@@ -11826,27 +11852,56 @@ local function initExtendedModules()
                 if extState.remotePaused then return "Paused" end
                 if smartBTFarm then
                     local hm = GH.getHealModeOpt()
-                    return "BT+Farm (" .. tostring(hm.label or hm.mode) .. ")"
+                    return "BT+Farm (" .. (tostring(hm.label or hm.mode):gsub(" %(Default%)", "")) .. ")"
                 end
                 if activeZoneStat then return "Zone " .. activeZoneStat end
                 if autoMainQuest then return "Main Quest" end
                 return "Idle"
             end
 
+            -- Short ETA summary shown above the buttons: goal, next zone per stat, main quest
+            local function etaSummary()
+                local lt = extState.liveTelemetry or {}
+                local out = {}
+                if (lt.goalActive or extState.stopOnGoal) and lt.goalPct and lt.goalTarget then
+                    table.insert(out, string.format("**Goal**  %s \u{2192} %s  \u{00B7}  %.0f%%  \u{00B7}  **%s**",
+                        tostring(lt.goalStat or "?"), fmtNum(lt.goalTarget), lt.goalPct,
+                        (lt.goalRem == 0) and "done" or etaWord(lt.goalEta)))
+                end
+                local zb = {}
+                for _, k in ipairs({ "BT", "FS", "PS" }) do
+                    local z = lt.zones and lt.zones[k]
+                    if z then table.insert(zb, k .. " **" .. (z.lbl and etaWord(z.eta) or "maxed") .. "**") end
+                end
+                if #zb > 0 then table.insert(out, "**Next zone**  " .. table.concat(zb, "  \u{00B7}  ")) end
+                local mi = lt.mqInfo
+                if lt.mqNo and mi then
+                    if mi.done then
+                        table.insert(out, string.format("**MQ #%s**  ready to turn in", tostring(lt.mqNo)))
+                    elseif (mi.req or 0) > 0 then
+                        table.insert(out, string.format("**MQ #%s**  %s %.0f%%  \u{00B7}  **%s**", tostring(lt.mqNo),
+                            tostring(mi.tag or "Task"), math.min(100, ((mi.cur or 0) / mi.req) * 100), etaWord(mi.eta)))
+                    end
+                end
+                return out
+            end
+
             local function buildPayload(expired)
                 local m = extState.discordMenu
-                local lt = extState.liveTelemetry or {}
                 local pg = PAGES[m.page] or PAGES.main
-                local header = string.format("SPTS Control • MQ #%s | %s | HP %d%% | %s",
-                    tostring(lt.mqNo or "--"), modeLabel(), tonumber(lt.hpPct) or 0,
-                    extState.remotePaused and "PAUSED" or "RUN")
+                local header = "SPTS Control  \u{00B7}  " .. modeLabel()
                 local lines = {}
                 if expired then
-                    lines[1] = "⏱ Menu expired. Send `!` to reopen."
+                    lines[1] = "Menu expired. Send `!` to reopen."
                 else
+                    local okE, eta = pcall(etaSummary)
+                    if okE and #eta > 0 then
+                        for _, ln in ipairs(eta) do table.insert(lines, ln) end
+                        table.insert(lines, "")
+                    end
                     for i, b in ipairs(pg.btns) do
                         local okT, txt = pcall(b.text)
-                        lines[i] = KEYCAPS[i] .. "  " .. (okT and tostring(txt) or "?")
+                        table.insert(lines, KEYCAPS[i] .. "  " .. (okT and tostring(txt) or "?"))
                     end
                 end
                 return {
@@ -11855,7 +11910,7 @@ local function initExtendedModules()
                         title = header,
                         description = table.concat(lines, "\n"),
                         color = expired and 0x6B7280 or (extState.remotePaused and 0xF59E0B or 0x22C55E),
-                        footer = { text = expired and "SPTS Control" or (pg.title .. " • Tap 1️⃣–6️⃣ or send !1..!6 • !0 Home • 2m timeout") },
+                        footer = { text = expired and "SPTS Control" or (pg.title .. "  \u{00B7}  tap 1\u{2013}6 or send !1..!6  \u{00B7}  !0 home") },
                     } },
                 }
             end
@@ -11991,16 +12046,17 @@ local function initExtendedModules()
                 end
                 if not hitIdx then return end
                 m.busy = true
-                local removed = false
-                local uid = extState.discord.allowedUserId
-                if uid ~= "" then
-                    -- Needs MANAGE_MESSAGES; a 403 is fine, lastCounts then de-dupes the stuck reaction
-                    removed = discordHttp("DELETE", chanUrl("/" .. m.msgId .. "/reactions/" .. urlEnc(hitName) .. "/" .. uid), authHdr(), nil)
-                end
-                m.lastCounts[hitName] = removed and math.max(0, hitUsers - 1) or hitUsers
+                local pressedMsgId = m.msgId
+                -- Count stays at hitUsers until the reaction is gone; the next poll then lowers it (users < base)
+                m.lastCounts[hitName] = hitUsers
                 local okP, errP = pcall(extState.fn.discMenuPress, hitIdx, nil)
                 if not okP then warn("[SPTS] Discord menu press failed: " .. tostring(errP)) end
                 m.busy = false
+                local uid = extState.discord.allowedUserId
+                if uid ~= "" then
+                    -- Needs MANAGE_MESSAGES; a 403 is fine, lastCounts then de-dupes the stuck reaction
+                    task.spawn(discordHttp, "DELETE", chanUrl("/" .. pressedMsgId .. "/reactions/" .. urlEnc(hitName) .. "/" .. uid), authHdr(), nil)
+                end
             end
         end
 
@@ -12009,6 +12065,7 @@ local function initExtendedModules()
         -- Periodic Stats Reporter + Adaptive Bot Remote Poller (2.5s active burst / 5s idle)
         task.spawn(function()
             local lastPollTs = 0
+            local lastMenuPollTs = 0
             local startupSent = false
             while ScreenGui.Parent and not isTornDown do
                 local d = extState.discord
@@ -12028,7 +12085,7 @@ local function initExtendedModules()
                     local ivOpt = extState.discordIntervals[d.intervalIdx] or extState.discordIntervals[2]
                     local ivSec = ivOpt.sec or 300
                     -- Wait 4.0s on startup so Session Active & live stat rates populate before the initial report
-                    local readyFirst = (not botRT.firstReportDone) and ((now - botRT.sessionStartTs) >= 4.0)
+                    local readyFirst = (not botRT.firstReportDone) and ((now - botRT.sessionStartTs) >= 4.0) and GH.statsReady
                     local readyInterval = botRT.firstReportDone and ((now - botRT.lastReportTs) >= ivSec)
                     if readyFirst or readyInterval then
                         local okR = extState.fn.sendDiscordStatus(nil)
@@ -12074,13 +12131,15 @@ local function initExtendedModules()
                     elseif not ok then
                         setDiscStatus("Discord: Bot poll HTTP " .. tostring(code), THEME.DangerText)
                     end
-                    -- Mobile `!` dashboard: at most ONE extra GET per poll tick while it is live
-                    if extState.fn.discMenuPoll then
-                        local okMP, errMP = pcall(extState.fn.discMenuPoll)
-                        if not okMP then warn("[SPTS] Discord menu poll failed: " .. tostring(errMP)) end
-                    end
                 end
-                task.wait(0.5)
+                -- Mobile `!` dashboard: one GET every 1.2s while it is open, so taps react quickly
+                if d.remoteEnabled and extState.fn.discMenuPoll and extState.discordMenu and extState.discordMenu.msgId
+                    and (tick() - lastMenuPollTs) >= 1.2 then
+                    lastMenuPollTs = tick()
+                    local okMP, errMP = pcall(extState.fn.discMenuPoll)
+                    if not okMP then warn("[SPTS] Discord menu poll failed: " .. tostring(errMP)) end
+                end
+                task.wait(0.25)
             end
         end)
     end
