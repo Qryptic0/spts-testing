@@ -2611,7 +2611,7 @@ local function initSettingsTab()
     cfgApi.btns.SrvStatusLbl = SrvStatusLbl
 
     local srvSrcGroup = createGroup(pageSettings, 4, "Rejoin Script Source", false)
-    local hopSrcRow = srvSrcGroup.makeRowBase("AutoExec Branch", "Which GitHub branch queue_on_teleport runs + copy AutoExec.", 236, 50)
+    local hopSrcRow = srvSrcGroup.makeRowBase("AutoExec Branch", "Script version reloaded after a hop.", 236, 50)
     local HopSourceBtn = createDropdownPill(hopSrcRow, UDim2.new(0, 136, 0, 30), UDim2.new(1, -228, 0.5, -15), extState.hopSourceOptions[extState.hopSourceIdx].label)
     cfgApi.btns.HopSourceBtn = HopSourceBtn
     local CopyExecBtn = createPillBtn(hopSrcRow, UDim2.new(0, 74, 0, 30), UDim2.new(1, -86, 0.5, -15), "Copy Exec", THEME.PillBg)
