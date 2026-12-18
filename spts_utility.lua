@@ -575,7 +575,7 @@ track(ScreenGui.Destroying:Connect(function()
 end))
 
 local function tween(obj, props, dur)
-    TweenService:Create(obj, TweenInfo.new(dur or 0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
+    TweenService:Create(obj, TweenInfo.new(dur or 0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), props):Play()
 end
 
 local function addCorner(inst, radius)
@@ -955,6 +955,26 @@ CloseBtn.AutoButtonColor = false
 CloseBtn.Parent = Header
 addCorner(CloseBtn, 7)
 
+do -- minimize button (scoped: no new top-level local)
+local MinBtn = Instance.new("TextButton")
+MinBtn.Size = UDim2.new(0, 30, 0, 30)
+MinBtn.Position = UDim2.new(1, -74, 0.5, -15)
+MinBtn.BackgroundColor3 = THEME.PillBg
+MinBtn.BackgroundTransparency = 1
+MinBtn.Text = "–"
+MinBtn.TextColor3 = THEME.TextSecondary
+MinBtn.Font = Enum.Font.BuilderSansMedium
+MinBtn.TextSize = 18
+MinBtn.AutoButtonColor = false
+MinBtn.Parent = Header
+addCorner(MinBtn, 7)
+MinBtn.MouseEnter:Connect(function() tween(MinBtn, { BackgroundTransparency = 0.25, TextColor3 = THEME.TextPrimary }) end)
+MinBtn.MouseLeave:Connect(function() tween(MinBtn, { BackgroundTransparency = 1, TextColor3 = THEME.TextSecondary }) end)
+MinBtn.Activated:Connect(function()
+    if cfgApi.setHubVisible then cfgApi.setHubVisible(false) end
+end)
+end
+
 CloseBtn.MouseEnter:Connect(function() tween(CloseBtn, { BackgroundTransparency = 0.25, TextColor3 = THEME.DangerText }) end)
 CloseBtn.MouseLeave:Connect(function()
     if tick() < (CloseBtn:GetAttribute("ArmedUntil") or 0) then return end
@@ -1071,7 +1091,7 @@ local function selectTab(tabObj)
             BackgroundTransparency = isSel and 0.12 or 1,
         }, 0.14)
         tween(t.label, { TextColor3 = isSel and THEME.TextPrimary or THEME.TextSecondary }, 0.14)
-        t.stroke.Transparency = isSel and THEME.BorderSoftAlpha or 1
+        t.stroke.Transparency = 1
     end
     if extState.fn.refreshDiscordUI and tabObj and tabObj.label and tabObj.label.Text == "Settings" then
         extState.fn.refreshDiscordUI()
@@ -1080,7 +1100,7 @@ end
 
 local function createTab(name, order, catObj)
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, 0, 0, 29)
+    btn.Size = UDim2.new(1, 0, 0, 32)
     btn.BackgroundColor3 = THEME.PillBg
     btn.BackgroundTransparency = 1
     btn.Text = ""
@@ -1101,7 +1121,7 @@ local function createTab(name, order, catObj)
     lbl.TextXAlignment = Enum.TextXAlignment.Left
     lbl.TextColor3 = THEME.TextSecondary
     lbl.Font = Enum.Font.BuilderSansMedium
-    lbl.TextSize = 13
+    lbl.TextSize = 14
     lbl.Parent = btn
 
     local page = Instance.new("ScrollingFrame")
@@ -1118,7 +1138,7 @@ local function createTab(name, order, catObj)
     page:GetPropertyChangedSignal("CanvasPosition"):Connect(closeDropdown)
 
     local layout = Instance.new("UIListLayout")
-    layout.Padding = UDim.new(0, 9)
+    layout.Padding = UDim.new(0, 10)
     layout.SortOrder = Enum.SortOrder.LayoutOrder
     layout.Parent = page
 
@@ -1148,7 +1168,7 @@ local function createGroup(parent, order, headerTitle, defaultExpanded)
     group.BorderSizePixel = 0
     group.LayoutOrder = order
     group.Parent = parent
-    addCorner(group, 9)
+    addCorner(group, 11)
     addStroke(group, THEME.BorderSoft, 1)
 
     local layout = Instance.new("UIListLayout")
@@ -1171,24 +1191,24 @@ local function createGroup(parent, order, headerTitle, defaultExpanded)
 
     if headerTitle and headerTitle ~= "" then
         headerBtn = Instance.new("TextButton")
-        headerBtn.Size = UDim2.new(1, 0, 0, 30)
+        headerBtn.Size = UDim2.new(1, 0, 0, 34)
         headerBtn.BackgroundColor3 = THEME.PillBg
-        headerBtn.BackgroundTransparency = 0.55
+        headerBtn.BackgroundTransparency = 1
         headerBtn.Text = ""
         headerBtn.AutoButtonColor = false
         headerBtn.LayoutOrder = 0
         headerBtn.Parent = group
-        addCorner(headerBtn, 9)
+        addCorner(headerBtn, 11)
 
         local hLbl = Instance.new("TextLabel")
-        hLbl.Size = UDim2.new(1, -36, 1, 0)
-        hLbl.Position = UDim2.new(0, 12, 0, 0)
+        hLbl.Size = UDim2.new(1, -40, 1, 0)
+        hLbl.Position = UDim2.new(0, 14, 0, 0)
         hLbl.BackgroundTransparency = 1
-        hLbl.Text = string.upper(headerTitle)
+        hLbl.Text = headerTitle
         hLbl.TextXAlignment = Enum.TextXAlignment.Left
-        hLbl.TextColor3 = THEME.TextSecondary
+        hLbl.TextColor3 = THEME.TextMuted
         hLbl.Font = Enum.Font.BuilderSansBold
-        hLbl.TextSize = 11
+        hLbl.TextSize = 12
         hLbl.Parent = headerBtn
 
         local chev = Instance.new("TextLabel")
@@ -1209,12 +1229,12 @@ local function createGroup(parent, order, headerTitle, defaultExpanded)
             syncExpandedState()
         end)
         headerBtn.MouseEnter:Connect(function()
-            tween(headerBtn, { BackgroundTransparency = 0.3 }, 0.1)
-            tween(hLbl, { TextColor3 = THEME.TextPrimary }, 0.1)
+            tween(hLbl, { TextColor3 = THEME.TextPrimary }, 0.12)
+            tween(chev, { TextColor3 = THEME.TextPrimary }, 0.12)
         end)
         headerBtn.MouseLeave:Connect(function()
-            tween(headerBtn, { BackgroundTransparency = 0.55 }, 0.1)
-            tween(hLbl, { TextColor3 = THEME.TextSecondary }, 0.1)
+            tween(hLbl, { TextColor3 = THEME.TextMuted }, 0.12)
+            tween(chev, { TextColor3 = THEME.TextMuted }, 0.12)
         end)
     end
 
@@ -1244,49 +1264,60 @@ local function createGroup(parent, order, headerTitle, defaultExpanded)
         local row = Instance.new("Frame")
         local h = height
         if not h then
-            h = desc and 48 or 38
-        elseif h == 58 then
-            h = 50
+            h = desc and 54 or 42
+        elseif h == 58 or h == 50 or h == 48 then
+            h = 54
         elseif h == 44 then
-            h = 38
+            h = 42
         end
+        -- Minimum height h; grows when the description wraps onto more lines
         row.Size = UDim2.new(1, 0, 0, h)
+        row.AutomaticSize = Enum.AutomaticSize.Y
         row.BackgroundTransparency = 1
         row.LayoutOrder = nextOrder()
         row.Visible = expanded
         row.Parent = group
 
+        local textCol = Instance.new("Frame")
+        textCol.Name = "TextCol"
+        textCol.BackgroundTransparency = 1
+        textCol.Position = UDim2.fromOffset(14, 0)
+        textCol.Size = UDim2.new(1, -(rightPad + 22), 0, h)
+        textCol.AutomaticSize = Enum.AutomaticSize.Y
+        textCol.Parent = row
+        addPad(textCol, 9, 0, 10, 0)
+        local tcl = Instance.new("UIListLayout")
+        tcl.SortOrder = Enum.SortOrder.LayoutOrder
+        tcl.VerticalAlignment = Enum.VerticalAlignment.Center
+        tcl.Padding = UDim.new(0, 2)
+        tcl.Parent = textCol
+
         local tLbl = Instance.new("TextLabel")
-        tLbl.Size = UDim2.new(1, -(rightPad + 16), 0, 18)
-        tLbl.Position = UDim2.new(0, 12, 0, desc and 7 or math.floor((h - 18) / 2))
+        tLbl.Size = UDim2.new(1, 0, 0, 18)
         tLbl.BackgroundTransparency = 1
         tLbl.Text = title
         tLbl.TextXAlignment = Enum.TextXAlignment.Left
         tLbl.TextColor3 = THEME.TextPrimary
         tLbl.Font = Enum.Font.BuilderSansBold
-        tLbl.TextSize = 13
+        tLbl.TextSize = 14
         tLbl.TextTruncate = Enum.TextTruncate.AtEnd
-        tLbl.Parent = row
+        tLbl.LayoutOrder = 1
+        tLbl.Parent = textCol
 
         if desc then
             local dLbl = Instance.new("TextLabel")
-            dLbl.Size = UDim2.new(1, -(rightPad + 16), 0, 16)
-            dLbl.Position = UDim2.new(0, 12, 0, 26)
+            dLbl.Size = UDim2.new(1, 0, 0, 0)
+            dLbl.AutomaticSize = Enum.AutomaticSize.Y
             dLbl.BackgroundTransparency = 1
             dLbl.Text = desc
             dLbl.TextXAlignment = Enum.TextXAlignment.Left
+            dLbl.TextYAlignment = Enum.TextYAlignment.Top
+            dLbl.TextWrapped = true
             dLbl.TextColor3 = THEME.TextSecondary
             dLbl.Font = Enum.Font.BuilderSans
-            dLbl.TextSize = 11
-            dLbl.TextTruncate = Enum.TextTruncate.AtEnd
-            dLbl.Parent = row
-            -- Full description on hover, only when it is actually cut off
-            row.MouseEnter:Connect(function()
-                if not dLbl.TextFits and cfgApi.showTip then cfgApi.showTip(dLbl) end
-            end)
-            row.MouseLeave:Connect(function()
-                if cfgApi.hideTip then cfgApi.hideTip(dLbl) end
-            end)
+            dLbl.TextSize = 12
+            dLbl.LayoutOrder = 2
+            dLbl.Parent = textCol
         end
         return row
     end
