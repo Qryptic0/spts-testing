@@ -671,6 +671,7 @@ DropdownPanel.BackgroundColor3 = THEME.GroupBg
 DropdownPanel.BorderSizePixel = 0
 DropdownPanel.ZIndex = 21
 DropdownPanel.Visible = false
+DropdownPanel.ClipsDescendants = true
 DropdownPanel.Parent = ScreenGui
 addCorner(DropdownPanel, 8)
 addStroke(DropdownPanel, THEME.Border, 1, THEME.BorderAlpha)
@@ -692,8 +693,46 @@ DropdownLayout.Padding = UDim.new(0, 2)
 DropdownLayout.SortOrder = Enum.SortOrder.LayoutOrder
 DropdownLayout.Parent = DropdownScroll
 
+do
+    local tip = Instance.new("TextLabel")
+    tip.Name = "RowTooltip"
+    tip.AutomaticSize = Enum.AutomaticSize.Y
+    tip.Size = UDim2.fromOffset(300, 0)
+    tip.BackgroundColor3 = THEME.GroupBg
+    tip.BorderSizePixel = 0
+    tip.TextColor3 = THEME.TextPrimary
+    tip.Font = Enum.Font.BuilderSans
+    tip.TextSize = 12
+    tip.TextWrapped = true
+    tip.TextXAlignment = Enum.TextXAlignment.Left
+    tip.ZIndex = 30
+    tip.Visible = false
+    tip.Parent = ScreenGui
+    addCorner(tip, 6)
+    addStroke(tip, THEME.Border, 1, THEME.BorderAlpha)
+    addPad(tip, 6, 9, 6, 9)
+    local owner = nil
+    cfgApi.showTip = function(lbl)
+        owner = lbl
+        tip.Text = lbl.Text
+        local gp = ScreenGui.AbsolutePosition
+        local w = math.max(220, math.min(320, lbl.AbsoluteSize.X))
+        tip.Size = UDim2.fromOffset(w, 0)
+        local x = math.clamp(lbl.AbsolutePosition.X - gp.X, 4, ScreenGui.AbsoluteSize.X - w - 4)
+        tip.Position = UDim2.fromOffset(x, lbl.AbsolutePosition.Y - gp.Y + lbl.AbsoluteSize.Y + 4)
+        tip.Visible = true
+    end
+    cfgApi.hideTip = function(lbl)
+        if lbl == nil or owner == lbl then
+            owner = nil
+            tip.Visible = false
+        end
+    end
+end
+
 local activeDropdownBtn = nil
 local function closeDropdown()
+    if cfgApi.hideTip then cfgApi.hideTip() end
     DropdownBackdrop.Visible = false
     DropdownPanel.Visible = false
     activeDropdownBtn = nil
@@ -786,18 +825,40 @@ local function openDropdown(anchorBtn, options, isSelectedFn, onSelect, minWidth
     ax = math.clamp(ax, guiPos.X + 4, guiPos.X + guiSize.X - menuW - 4)
 
     DropdownScroll.CanvasPosition = Vector2.zero
-    DropdownPanel.Size = UDim2.fromOffset(math.floor(menuW), math.floor(menuH))
-    DropdownPanel.Position = UDim2.fromOffset(math.floor(ax - guiPos.X), math.floor(ay - guiPos.Y))
+    -- Grow-open animation (opens upward when flipped above the anchor)
+    local openUp = ay < anchorBtn.AbsolutePosition.Y
+    local finalX, finalY = math.floor(ax - guiPos.X), math.floor(ay - guiPos.Y)
+    DropdownPanel.Size = UDim2.fromOffset(math.floor(menuW), 0)
+    DropdownPanel.Position = UDim2.fromOffset(finalX, openUp and (finalY + math.floor(menuH)) or finalY)
     DropdownBackdrop.Visible = true
     DropdownPanel.Visible = true
+    tween(DropdownPanel, {
+        Size = UDim2.fromOffset(math.floor(menuW), math.floor(menuH)),
+        Position = UDim2.fromOffset(finalX, finalY),
+    }, 0.12)
 end
 
--- RightShift hides/shows cleanly while keeping everything running
+-- RightShift hides/shows cleanly while keeping everything running (quick scale pop, no CanvasGroup cost)
+do
+    local rootScale = Instance.new("UIScale")
+    rootScale.Parent = Root
+    cfgApi.rootScale = rootScale
+    cfgApi.setHubVisible = function(show)
+        closeDropdown()
+        if show then
+            rootScale.Scale = 0.94
+            Root.Visible = true
+            tween(rootScale, { Scale = 1 }, 0.16)
+        else
+            Root.Visible = false
+            rootScale.Scale = 1
+        end
+    end
+end
 track(UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.KeyCode == Enum.KeyCode.RightShift then
-        closeDropdown()
-        Root.Visible = not Root.Visible
+        cfgApi.setHubVisible(not Root.Visible)
     end
 end))
 
@@ -812,7 +873,7 @@ Header.Parent = Window
 do
     local draggingWin, dragStart, startPos = false, nil, nil
     Header.InputBegan:Connect(function(inp)
-        if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
             closeDropdown()
             draggingWin = true
             dragStart = inp.Position
@@ -820,16 +881,17 @@ do
         end
     end)
     track(UserInputService.InputChanged:Connect(function(inp)
-        if draggingWin and inp.UserInputType == Enum.UserInputType.MouseMovement then
+        if draggingWin and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
             local delta = inp.Position - dragStart
-            Root.Position = UDim2.fromOffset(
-                startPos.X.Offset + math.floor(delta.X + 0.5),
-                startPos.Y.Offset + math.floor(delta.Y + 0.5)
-            )
+            -- Keep at least 80px of the window (and the whole header row) on screen
+            local vp = ScreenGui.AbsoluteSize
+            local nx = math.clamp(startPos.X.Offset + math.floor(delta.X + 0.5), 80 - WIN_W, math.max(0, vp.X - 80))
+            local ny = math.clamp(startPos.Y.Offset + math.floor(delta.Y + 0.5), 0, math.max(0, vp.Y - 52))
+            Root.Position = UDim2.fromOffset(nx, ny)
         end
     end))
     track(UserInputService.InputEnded:Connect(function(inp)
-        if draggingWin and inp.UserInputType == Enum.UserInputType.MouseButton1 then
+        if draggingWin and (inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch) then
             draggingWin = false
         end
     end))
@@ -894,7 +956,10 @@ CloseBtn.Parent = Header
 addCorner(CloseBtn, 7)
 
 CloseBtn.MouseEnter:Connect(function() tween(CloseBtn, { BackgroundTransparency = 0.25, TextColor3 = THEME.DangerText }) end)
-CloseBtn.MouseLeave:Connect(function() tween(CloseBtn, { BackgroundTransparency = 1, TextColor3 = THEME.TextSecondary }) end)
+CloseBtn.MouseLeave:Connect(function()
+    if tick() < (CloseBtn:GetAttribute("ArmedUntil") or 0) then return end
+    tween(CloseBtn, { BackgroundTransparency = 1, TextColor3 = THEME.TextSecondary })
+end)
 
 -- Left Sidebar (transparent over translucent shell)
 local Sidebar = Instance.new("Frame")
@@ -981,7 +1046,7 @@ local function addNavCategory(title, order)
     local catObj = { items = {}, expanded = true }
     btn.Activated:Connect(function()
         catObj.expanded = not catObj.expanded
-        chev.Rotation = catObj.expanded and 0 or 180
+        tween(chev, { Rotation = catObj.expanded and 0 or 180 }, 0.15)
         for _, tabBtn in ipairs(catObj.items) do
             tabBtn.Visible = catObj.expanded
         end
@@ -994,7 +1059,13 @@ local function selectTab(tabObj)
     activeTab = tabObj
     for _, t in ipairs(tabs) do
         local isSel = (t == tabObj)
-        t.page.Visible = isSel
+        if isSel and not t.page.Visible then
+            t.page.Position = UDim2.fromOffset(0, 8)
+            t.page.Visible = true
+            tween(t.page, { Position = UDim2.fromOffset(0, 0) }, 0.16)
+        else
+            t.page.Visible = isSel
+        end
         tween(t.btn, {
             BackgroundColor3 = isSel and THEME.PillBg or THEME.ShellBg,
             BackgroundTransparency = isSel and 0.12 or 1,
@@ -1134,8 +1205,16 @@ local function createGroup(parent, order, headerTitle, defaultExpanded)
         headerBtn.Activated:Connect(function()
             closeDropdown()
             expanded = not expanded
-            chev.Rotation = expanded and 0 or 180
+            tween(chev, { Rotation = expanded and 0 or 180 }, 0.15)
             syncExpandedState()
+        end)
+        headerBtn.MouseEnter:Connect(function()
+            tween(headerBtn, { BackgroundTransparency = 0.3 }, 0.1)
+            tween(hLbl, { TextColor3 = THEME.TextPrimary }, 0.1)
+        end)
+        headerBtn.MouseLeave:Connect(function()
+            tween(headerBtn, { BackgroundTransparency = 0.55 }, 0.1)
+            tween(hLbl, { TextColor3 = THEME.TextSecondary }, 0.1)
         end)
     end
 
@@ -1201,6 +1280,13 @@ local function createGroup(parent, order, headerTitle, defaultExpanded)
             dLbl.TextSize = 11
             dLbl.TextTruncate = Enum.TextTruncate.AtEnd
             dLbl.Parent = row
+            -- Full description on hover, only when it is actually cut off
+            row.MouseEnter:Connect(function()
+                if not dLbl.TextFits and cfgApi.showTip then cfgApi.showTip(dLbl) end
+            end)
+            row.MouseLeave:Connect(function()
+                if cfgApi.hideTip then cfgApi.hideTip(dLbl) end
+            end)
         end
         return row
     end
@@ -1277,10 +1363,16 @@ local function createToggle(groupObj, title, desc, defaultVal, onChanged, cfgKey
     local row = groupObj.makeRowBase(title, desc, 72)
 
     local hit = Instance.new("TextButton")
-    hit.Size = UDim2.new(1, 0, 1, 0)
+    hit.Size = UDim2.new(1, -8, 1, -4)
+    hit.Position = UDim2.fromOffset(4, 2)
+    hit.BackgroundColor3 = THEME.RowHover
     hit.BackgroundTransparency = 1
+    hit.AutoButtonColor = false
     hit.Text = ""
     hit.Parent = row
+    addCorner(hit, 7)
+    hit.MouseEnter:Connect(function() tween(hit, { BackgroundTransparency = 0.45 }, 0.1) end)
+    hit.MouseLeave:Connect(function() tween(hit, { BackgroundTransparency = 1 }, 0.12) end)
 
     local trackBg = Instance.new("Frame")
     trackBg.Size = UDim2.new(0, 42, 0, 22)
@@ -1559,7 +1651,7 @@ createToggle(farmGroup, "BT + Mob Farm", "Trains BT until Escape HP%, then runs 
         stopActiveZoneTools("PS")
     end
 end, "smartBTFarm")
-createToggle(farmGroup, "Super Smart BT (Auto Zone)", "Calculates MaxHP & Chains to pick the highest BT zone you survive (keeps selected targets).", extState.smartBTAuto, function(v)
+createToggle(farmGroup, "Super Smart BT (Auto Zone)", "Picks the highest BT zone your MaxHP & Chains can survive.", extState.smartBTAuto, function(v)
     extState.smartBTAuto = v
     extState.smartProbe = nil
     if v and smartBTFarm then
@@ -1799,7 +1891,7 @@ addCorner(GoalBox, 7)
 addStroke(GoalBox, THEME.BorderSoft, 1)
 addPad(GoalBox, 0, 10, 0, 10)
 
-createToggle(calcGroup, "Stop Farm on Goal", "Stops zones, farms, quests & combat and teleports to SafeZone when reached.", extState.stopOnGoal, function(v)
+createToggle(calcGroup, "Stop Farm on Goal", "Stops everything & parks in SafeZone when the goal is reached.", extState.stopOnGoal, function(v)
     if not v then
         extState.stopOnGoal = false
         extState.smartBTAuto = false
@@ -2185,18 +2277,18 @@ do
     perfAllOffBtn.Activated:Connect(function() setAllPerfModules(false) end)
     extState.fn.setAllPerf = setAllPerfModules
     -- Potato Mode = Low Render + Clear Fog & Blur + Hide Attack VFX (one toggle)
-    createToggle(perfGroup, "Potato Mode", "Quality 1, no shadows/fog/VFX, plus NPC & player auras, 3D leaderboards & world billboards off; safe for combat.", extState.lowRender, function(v)
+    createToggle(perfGroup, "Potato Mode", "Lowest graphics: no shadows, fog, VFX, auras, leaderboards.", extState.lowRender, function(v)
         if extState.fn.setLowRender then extState.fn.setLowRender(v) else extState.lowRender = v end
         setNoFogBlur(v)
         if extState.fn.setHideAttackVFX then extState.fn.setHideAttackVFX(v) else extState.hideAttackVFX = v end
     end, "lowRender")
     -- Clear Trees/Buildings = Clear Trees + Strip Buildings + Hide Map Clutter (one toggle)
-    createToggle(perfGroup, "Clear Trees/Buildings", "Hides trees, Town buildings, roofs, lanterns & props (keeps floors/zones & server LOS).", extState.clearTrees, function(v)
+    createToggle(perfGroup, "Clear Trees/Buildings", "Hides trees, buildings & props; keeps floors and zones.", extState.clearTrees, function(v)
         if extState.fn.setClearTrees then extState.fn.setClearTrees(v) else extState.clearTrees = v end
         if extState.fn.setHideBuildings then extState.fn.setHideBuildings(v) else extState.hideBuildings = v end
         if extState.fn.setHideClutter then extState.fn.setHideClutter(v) else extState.hideClutter = v end
     end, "clearTrees")
-    createToggle(perfGroup, "AFK CPU Saver (3D Off)", "100% black screen (no 3D, game HUD hidden) & 30 FPS cap; farms & webhooks keep running. RightShift hides the hub.", extState.cpuSaverEnabled, function(v)
+    createToggle(perfGroup, "AFK CPU Saver (3D Off)", "Black screen + 30 FPS cap; farming keeps running.", extState.cpuSaverEnabled, function(v)
         if extState.fn.setCpuSaver then extState.fn.setCpuSaver(v) else extState.cpuSaverEnabled = v end
     end, "cpuSaverEnabled")
 
@@ -2721,7 +2813,7 @@ local function initSettingsTab()
             if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
         end, "discShowPreview")
 
-        createToggle(discGroup, "Remote Bot Control", "Polls a Discord channel (! menu, !mq, !zone, !farm, !hop) via Bot Token.", extState.discord.remoteEnabled, function(v)
+        createToggle(discGroup, "Remote Bot Control", "Control the hub from Discord (! menu, !mq, !zone, !farm, !hop).", extState.discord.remoteEnabled, function(v)
             extState.discord.remoteEnabled = v
             if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
             if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
@@ -2909,7 +3001,7 @@ extState.autoBuyMult = extState.autoBuyMult or false
         end, 168, true)
     end)
 
-    createToggle(grp, "Auto-Buy Multipliers", "Buys the cheapest selected multiplier whenever you have enough tokens.", extState.autoBuyMult, function(v)
+    createToggle(grp, "Auto-Buy Multipliers", "Buys the cheapest selected multiplier once affordable.", extState.autoBuyMult, function(v)
         extState.autoBuyMult = v
     end, "autoBuyMult")
 
@@ -4048,10 +4140,29 @@ if clearStroke then
 end
 
 -- === CLOSE BUTTON ===
-CloseBtn.Activated:Connect(function()
-    if teardownAll then teardownAll() end
-    ScreenGui:Destroy()
-end)
+-- First click arms (red, "?") for 3s; second click unloads. Prevents one misclick killing an AFK farm.
+do
+    local armedUntil = 0
+    CloseBtn.Activated:Connect(function()
+        if tick() < armedUntil then
+            if teardownAll then teardownAll() end
+            ScreenGui:Destroy()
+            return
+        end
+        armedUntil = tick() + 3
+        CloseBtn:SetAttribute("ArmedUntil", armedUntil)
+        CloseBtn.Text = "?"
+        tween(CloseBtn, { BackgroundTransparency = 0.1, BackgroundColor3 = THEME.Danger or Color3.fromRGB(150, 40, 40), TextColor3 = THEME.TextPrimary }, 0.12)
+        SubLbl.Text = "Click again to unload  |  RShift hides"
+        task.delay(3, function()
+            if tick() >= armedUntil and CloseBtn.Parent then
+                CloseBtn.Text = "×"
+                tween(CloseBtn, { BackgroundTransparency = 1, BackgroundColor3 = THEME.PillBg, TextColor3 = THEME.TextSecondary }, 0.15)
+                SubLbl.Text = "SPTS  |  RShift to hide"
+            end
+        end)
+    end)
+end
 
 -- === ZONE BUTTONS & SLIDERS ===
 local function styleZoneBtn(btn, key, activeBg, activeStroke)
