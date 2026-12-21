@@ -242,6 +242,9 @@ local extState = {
         showIntervalGains = true,
         goalAlerts = true,
         showPreview = true,
+        useBridge = true,
+        bridgeUrl = "http://127.0.0.1:47821",
+        bridgeSecret = "",
     },
     discordIntervals = {
         { label = "1 min",  sec = 60 },
@@ -2407,6 +2410,12 @@ local function initSettingsTab()
             if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
             if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
         end, "discRemoteEnabled")
+
+        createToggle(discGroup, "Local Rust Bridge (Auto)", "Auto-uses spts-bridge.exe (127.0.0.1:47821) for instant real Discord buttons.", extState.discord.useBridge ~= false, function(v)
+            extState.discord.useBridge = v
+            if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
+            if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+        end, "discUseBridge")
 
         local _, botBox = makeDiscInputRow("Bot Token (Optional)", "Required only to read !commands from Discord chat (local-only).", "Bot Token...", 184, function(txt)
             local clean = (txt:gsub("^%s+", ""):gsub("%s+$", ""):gsub("^[Bb][Oo][Tt]%s+", ""))
@@ -10177,6 +10186,13 @@ local function initExtendedModules()
             menuPollInFlight = false,
             cachedToken = nil,
             cachedAuthHdr = nil,
+            bridgeOnline = false,
+            bridgeReady = false,
+            bridgeTag = "",
+            bridgePollInFlight = false,
+            lastBridgeHash = "",
+            lastBridgeHealthTs = 0,
+            lastBridgeStateTs = 0,
         }
 
         local function normBotToken(raw)
@@ -10345,6 +10361,9 @@ local function initExtendedModules()
                 showIntervalGains = d.showIntervalGains,
                 goalAlerts = d.goalAlerts,
                 showPreview = d.showPreview,
+                useBridge = d.useBridge ~= false,
+                bridgeUrl = d.bridgeUrl,
+                bridgeSecret = d.bridgeSecret,
             }))
         end
         extState.fn.saveDiscordConfig = saveDiscordConfig
@@ -10381,6 +10400,9 @@ local function initExtendedModules()
             if type(dec.showIntervalGains) == "boolean" then d.showIntervalGains = dec.showIntervalGains end
             if type(dec.goalAlerts) == "boolean" then d.goalAlerts = dec.goalAlerts end
             if type(dec.showPreview) == "boolean" then d.showPreview = dec.showPreview end
+            if type(dec.useBridge) == "boolean" then d.useBridge = dec.useBridge end
+            if type(dec.bridgeUrl) == "string" and dec.bridgeUrl ~= "" then d.bridgeUrl = (dec.bridgeUrl:gsub("/+$", "")) end
+            if type(dec.bridgeSecret) == "string" then d.bridgeSecret = dec.bridgeSecret end
             if type(dec.intervalIdx) == "number" then
                 local idx = math.floor(dec.intervalIdx)
                 if extState.discordIntervals[idx] then d.intervalIdx = idx end
@@ -10399,6 +10421,7 @@ local function initExtendedModules()
             if cfgApi.toggles.discShowIntervalGains then cfgApi.toggles.discShowIntervalGains.set(d.showIntervalGains) end
             if cfgApi.toggles.discGoalAlerts then cfgApi.toggles.discGoalAlerts.set(d.goalAlerts) end
             if cfgApi.toggles.discShowPreview then cfgApi.toggles.discShowPreview.set(d.showPreview) end
+            if cfgApi.toggles.discUseBridge then cfgApi.toggles.discUseBridge.set(d.useBridge ~= false) end
             if cfgApi.btns.DiscPreviewCard then cfgApi.btns.DiscPreviewCard.Visible = (d.showPreview ~= false) end
             loadSessionState()
             if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
@@ -10482,6 +10505,91 @@ local function initExtendedModules()
             return (code >= 200 and code < 300), code, dec or res.Body
         end
 
+        local function bridgeHttp(method, path, bodyTbl)
+            if not reqFn then return false, 0, nil end
+            local d = extState.discord
+            local base = (tostring(d.bridgeUrl or "http://127.0.0.1:47821"):gsub("/+$", ""))
+            local hdrs = { ["Content-Type"] = "application/json" }
+            if d.bridgeSecret and d.bridgeSecret ~= "" then hdrs["X-Bridge-Secret"] = d.bridgeSecret end
+            local bodyStr = nil
+            if bodyTbl ~= nil then
+                local okE, enc = pcall(HttpService.JSONEncode, HttpService, bodyTbl)
+                if not okE then return false, 0, nil end
+                bodyStr = enc
+            end
+            local ok, res = pcall(reqFn, {
+                Url = base .. path,
+                Method = method,
+                Headers = hdrs,
+                Body = bodyStr,
+            })
+            if not ok or type(res) ~= "table" then return false, 0, nil end
+            local code = tonumber(res.StatusCode or res.Status) or 0
+            local dec = nil
+            if type(res.Body) == "string" and #res.Body > 0 then
+                local okJ, j = pcall(HttpService.JSONDecode, HttpService, res.Body)
+                if okJ then dec = j end
+            end
+            return (code >= 200 and code < 300), code, dec
+        end
+
+        local function buildBridgeState()
+            local lt = extState.liveTelemetry or {}
+            local hm = GH.getHealModeOpt()
+            local zones = {}
+            for _, k in ipairs({ "BT", "FS", "PS" }) do
+                local z = lt.zones and lt.zones[k]
+                if z then zones[k] = { lbl = z.lbl, eta = z.eta } end
+            end
+            local mq = nil
+            if lt.mqNo and lt.mqInfo then
+                local mi = lt.mqInfo
+                local pct = (mi.req and mi.req > 0) and math.floor(math.min(100, ((mi.cur or 0) / mi.req) * 100) + 0.5) or 0
+                mq = { no = lt.mqNo, done = (mi.done == true), tag = mi.tag, pct = pct, eta = mi.eta }
+            end
+            local goal = nil
+            if (lt.goalActive or extState.stopOnGoal) and lt.goalTarget then
+                goal = {
+                    active = true,
+                    stat = lt.goalStat,
+                    target = fmtNum(lt.goalTarget),
+                    pct = math.floor((tonumber(lt.goalPct) or 0) + 0.5),
+                    eta = lt.goalEta,
+                    rem = lt.goalRem,
+                }
+            end
+            return {
+                playerName = LocalPlayer.Name,
+                jobShort = string.sub(game.JobId or "?", 1, 8),
+                remotePaused = (extState.remotePaused == true),
+                smartBTFarm = (smartBTFarm == true),
+                smartBTAuto = (extState.smartBTAuto == true),
+                autoMainQuest = (autoMainQuest == true),
+                activeZoneStat = activeZoneStat,
+                healMode = hm and hm.mode or "mobs",
+                healLabel = hm and hm.label or "Mobs",
+                goal = goal,
+                zones = zones,
+                mq = mq,
+            }
+        end
+
+        local function pushBridgeState(force)
+            if not (extState.discord.useBridge ~= false and botRT.bridgeOnline) then return end
+            local st = buildBridgeState()
+            local okE, json = pcall(HttpService.JSONEncode, HttpService, st)
+            if not okE then return end
+            if not force and json == botRT.lastBridgeHash then return end
+            botRT.lastBridgeHash = json
+            botRT.lastBridgeStateTs = tick()
+            local ok = bridgeHttp("POST", "/state", st)
+            if not ok then
+                botRT.bridgeOnline = false
+                botRT.bridgeReady = false
+                if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+            end
+        end
+
         local function sendDiscordPayload(payload, useLiveEdit, replyToMsgId, preferBot)
             local d = extState.discord
             local wh = normWebhookUrl(d.webhookUrl)
@@ -10494,6 +10602,22 @@ local function initExtendedModules()
                 setDiscStatus(msg, col)
                 if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
                 return ok
+            end
+
+            -- Fast path: route bot replies/messages through local Rust bridge when online
+            if d.useBridge ~= false and botRT.bridgeOnline and botRT.bridgeReady and (preferBot or not wh) then
+                local okB, codeB, decB
+                if replyToMsgId and not useLiveEdit then
+                    okB, codeB, decB = bridgeHttp("POST", "/reply", { payload = payload, replyMsgId = replyToMsgId })
+                else
+                    okB, codeB, decB = bridgeHttp("POST", "/discord/send", { payload = payload, liveEdit = (useLiveEdit == true) })
+                end
+                if okB then
+                    finishSend(true, (decB and decB.edited) and "Discord: Bridge edited live card" or "Discord: Sent via Rust Bridge", THEME.SuccessText)
+                    return true, codeB
+                end
+                botRT.bridgeOnline = false
+                botRT.bridgeReady = false
             end
 
             local function sendViaBot()
@@ -10885,7 +11009,10 @@ local function initExtendedModules()
 
             local connStr = "Not Configured"
             local dotCol = THEME.TextMuted
-            if botRT.lastHttpOk == false then
+            if d.useBridge ~= false and botRT.bridgeOnline then
+                connStr = botRT.bridgeReady and ("Bridge Connected (" .. (botRT.bridgeTag ~= "" and botRT.bridgeTag or "Rust") .. ")") or "Bridge Online (Connecting Discord...)"
+                dotCol = botRT.bridgeReady and THEME.SuccessText or THEME.WarningBorder
+            elseif botRT.lastHttpOk == false then
                 connStr = "Connection Error (Check URL / Token)"
                 dotCol = THEME.DangerText
             elseif wh and hasBot then
@@ -10941,7 +11068,8 @@ local function initExtendedModules()
 
         extState.fn.sendDiscordAlert = function(title, desc, colorInt, fields)
             local d = extState.discord
-            if not (normWebhookUrl(d.webhookUrl) or (normBotToken(d.botToken) ~= "" and d.channelId ~= "")) then return end
+            local bridgeReady = (d.useBridge ~= false and botRT.bridgeOnline and botRT.bridgeReady)
+            if not (normWebhookUrl(d.webhookUrl) or (normBotToken(d.botToken) ~= "" and d.channelId ~= "") or bridgeReady) then return end
             local now = tick()
             botRT.alertLastByTitle = botRT.alertLastByTitle or {}
             local key = tostring(title or "alert")
@@ -11633,13 +11761,77 @@ local function initExtendedModules()
                 local hasBot = (tok ~= "" and d.channelId ~= "")
                 if not startupSent and (now - botRT.sessionStartTs) >= 2.8 then
                     startupSent = true
-                    if d.alertsEnabled and (normWebhookUrl(d.webhookUrl) or hasBot) then
+                    local bridgeReady = (d.useBridge ~= false and botRT.bridgeOnline and botRT.bridgeReady)
+                    if d.alertsEnabled and (normWebhookUrl(d.webhookUrl) or hasBot or bridgeReady) then
                         task.spawn(extState.fn.sendDiscordAlert,
                             "Session Active",
                             string.format("Hub loaded on server `%s` (%d plr) • Profile: `%s`",
                                 string.sub(game.JobId or "?", 1, 8), #Players:GetPlayers(), tostring(extState.activeProfile)),
                             0x22C55E
                         )
+                    end
+                end
+                -- Auto-detect local Rust companion bridge (127.0.0.1:47821) every 5s while offline
+                if d.useBridge ~= false and reqFn and not botRT.bridgeOnline and (now - botRT.lastBridgeHealthTs) >= 5.0 then
+                    botRT.lastBridgeHealthTs = now
+                    task.spawn(function()
+                        local okH, _, decH = bridgeHttp("GET", "/health", nil)
+                        if okH and type(decH) == "table" and decH.ok then
+                            botRT.bridgeOnline = true
+                            botRT.bridgeReady = (decH.discordReady == true)
+                            botRT.bridgeTag = tostring(decH.botTag or "")
+                            botRT.lastBridgeHash = ""
+                            setDiscStatus("Discord: Rust Bridge connected — instant buttons active!", THEME.SuccessText)
+                            pushBridgeState(true)
+                            if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+                        end
+                    end)
+                end
+                local usingBridge = (d.useBridge ~= false and botRT.bridgeOnline)
+                if usingBridge then
+                    if not botRT.bridgeReady and (now - botRT.lastBridgeHealthTs) >= 3.0 then
+                        botRT.lastBridgeHealthTs = now
+                        task.spawn(function()
+                            local okH, _, decH = bridgeHttp("GET", "/health", nil)
+                            if okH and type(decH) == "table" and decH.ok then
+                                botRT.bridgeReady = (decH.discordReady == true)
+                                botRT.bridgeTag = tostring(decH.botTag or botRT.bridgeTag)
+                                if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+                            end
+                        end)
+                    end
+                    -- Push state diff every 2.5s so real Discord buttons & ETAs stay current
+                    if (now - botRT.lastBridgeStateTs) >= 2.5 then
+                        task.spawn(pushBridgeState, false)
+                    end
+                    -- Instant HTTP long-poll (wakes in <1ms on button click or !command)
+                    if not botRT.bridgePollInFlight then
+                        botRT.bridgePollInFlight = true
+                        task.spawn(function()
+                            local okP, _, decP = bridgeHttp("GET", "/poll?wait=12", nil)
+                            if okP and type(decP) == "table" then
+                                if type(decP.events) == "table" and #decP.events > 0 then
+                                    for _, ev in ipairs(decP.events) do
+                                        if type(ev) == "table" and type(ev.content) == "string" then
+                                            if ev.silent then
+                                                botRT.menuSilentCount = (botRT.menuSilentCount or 0) + 1
+                                                pcall(handleDiscordCommand, ev.content, ev.msgId)
+                                                botRT.menuSilentCount = math.max(0, (botRT.menuSilentCount or 1) - 1)
+                                            else
+                                                pcall(handleDiscordCommand, ev.content, ev.msgId)
+                                            end
+                                        end
+                                    end
+                                    pushBridgeState(true)
+                                end
+                            else
+                                botRT.bridgeOnline = false
+                                botRT.bridgeReady = false
+                                setDiscStatus("Discord: Bridge disconnected — falling back to REST mode.", THEME.WarningBorder)
+                                if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+                            end
+                            botRT.bridgePollInFlight = false
+                        end)
                     end
                 end
                 if d.reportEnabled and not botRT.reportInFlight then
@@ -11660,7 +11852,7 @@ local function initExtendedModules()
                 end
                 local menuLive = extState.discordMenu and extState.discordMenu.msgId and os.clock() < extState.discordMenu.expiresAt
                 local pollEvery = (now < botRT.fastPollUntil or menuLive) and 1.8 or 3.5
-                if d.remoteEnabled and hasBot and not botRT.pollInFlight and (now - lastPollTs) >= pollEvery then
+                if (not usingBridge) and d.remoteEnabled and hasBot and not botRT.pollInFlight and (now - lastPollTs) >= pollEvery then
                     lastPollTs = now
                     botRT.pollInFlight = true
                     local pollChan = d.channelId
@@ -11701,8 +11893,8 @@ local function initExtendedModules()
                         botRT.pollInFlight = false
                     end)
                 end
-                -- Mobile `!` dashboard: async GET every 0.9s while open so taps respond fast without blocking commands
-                if d.remoteEnabled and hasBot and not botRT.menuPollInFlight
+                -- Mobile `!` dashboard: async GET every 0.9s while open (skipped when Rust Bridge handles real buttons)
+                if (not usingBridge) and d.remoteEnabled and hasBot and not botRT.menuPollInFlight
                     and extState.fn.discMenuPoll and extState.discordMenu and extState.discordMenu.msgId
                     and (now - lastMenuPollTs) >= 0.9 then
                     lastMenuPollTs = now
