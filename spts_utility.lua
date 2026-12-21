@@ -542,7 +542,7 @@ local function getRate(key, minSpan, smooth)
     return cleanGain / dt, dt
 end
 
--- === UI CLEANUP & SETUP (Cool GUI v3.5) ===
+-- === UI CLEANUP & SETUP (Cool GUI v3.6) ===
 local globalEnv = (type(getgenv) == "function" and getgenv()) or _G
 if type(globalEnv._SPTS_Utility_Teardown) == "function" then
     pcall(globalEnv._SPTS_Utility_Teardown)
@@ -563,17 +563,17 @@ end
 local isTornDown = false
 local teardownAll = nil
 
-local CoolGUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.5/library.lua"))()
+local CoolGUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.6/library.lua"))()
 local UI = CoolGUI.new({
     title          = "SPTS Utility",
     subtitle       = "SPTS",
-    version        = "v3.5",
+    version        = "v3.6",
     glyph          = "S",
     guiName        = "WaypointUI",
     configFolder   = "SPTS_Utility_UI",
     theme          = "obsidian",
     mount          = "auto",
-    search         = false, -- SPTS attaches its own full 9-tab search bar below
+    search         = true,
     floatingToggle = true,
     saveWindow     = true,
     notifyErrors   = true,
@@ -639,8 +639,6 @@ end
 local function createTab(name, _order, catObj)
     local tabApi = UI:addTab(name, catObj)
     local page = tabApi.frame
-    local pad = page:FindFirstChildOfClass("UIPadding")
-    if pad then pad.PaddingTop = UDim.new(0, 48) end
     pageToTab[page] = tabApi
     sptsGroups[page] = {}
     table.insert(tabs, tabApi)
@@ -771,6 +769,17 @@ local function createGroup(parent, order, headerTitle, defaultExpanded)
             div = divWrap,
             searchText = string.lower(tostring(title or "") .. " " .. tostring(desc or "")),
         })
+        if pageToTab[parent] and pageToTab[parent].registerSearchItem then
+            pageToTab[parent]:registerSearchItem({
+                group = headerTitle,
+                title = title,
+                desc = desc,
+                obj = row,
+                expand = function()
+                    if not expanded then expanded = true; syncExpandedState() end
+                end,
+            })
+        end
 
         local textCol = Instance.new("Frame")
         textCol.Name = "TextCol"
@@ -1002,81 +1011,7 @@ do
     pageSettings  = createTab("Settings", 12, cat)
 end
 
--- Pinned Search Bar inside ContentArea (filters across all 9 SPTS tabs)
-do
-    local contentArea = pageSettings.Parent
-    local searchWrap = Instance.new("Frame")
-    searchWrap.Size = UDim2.new(1, -2, 0, 44)
-    searchWrap.Position = UDim2.fromOffset(1, 0)
-    searchWrap.BackgroundColor3 = THEME.PanelBg
-    searchWrap.BackgroundTransparency = 0.03
-    searchWrap.BorderSizePixel = 0
-    searchWrap.ZIndex = 5
-    searchWrap.Parent = contentArea
-    addCorner(searchWrap, 10)
-    UI:bindSurface(searchWrap, "BackgroundColor3", "PanelBg")
-
-    local bar = Instance.new("Frame")
-    bar.Size = UDim2.new(1, -22, 0, 28)
-    bar.Position = UDim2.fromOffset(11, 10)
-    bar.BackgroundColor3 = THEME.InputBg
-    bar.BorderSizePixel = 0
-    bar.ZIndex = 6
-    bar.Parent = searchWrap
-    addCorner(bar, 7)
-    local bStroke = addStroke(bar, THEME.BorderSoft, 1)
-    UI:bindSurface(bar, "BackgroundColor3", "InputBg")
-
-    local sBox = Instance.new("TextBox")
-    sBox.Size = UDim2.new(1, -34, 1, 0)
-    sBox.Position = UDim2.fromOffset(10, 0)
-    sBox.BackgroundTransparency = 1
-    sBox.Text = ""
-    sBox.PlaceholderText = "Search controls across all 9 tabs..."
-    sBox.TextXAlignment = Enum.TextXAlignment.Left
-    sBox.TextColor3 = THEME.TextPrimary
-    sBox.PlaceholderColor3 = THEME.TextMuted
-    sBox.Font = Enum.Font.BuilderSansMedium
-    sBox.TextSize = 12
-    sBox.ClearTextOnFocus = false
-    sBox.ZIndex = 7
-    sBox.Parent = bar
-
-    local clr = Instance.new("TextButton")
-    clr.Size = UDim2.fromOffset(22, 22)
-    clr.Position = UDim2.new(1, -25, 0.5, -11)
-    clr.BackgroundTransparency = 1
-    clr.Text = "X"
-    clr.TextColor3 = THEME.TextMuted
-    clr.Font = Enum.Font.BuilderSansMedium
-    clr.TextSize = 11
-    clr.Visible = false
-    clr.AutoButtonColor = false
-    clr.ZIndex = 7
-    clr.Parent = bar
-
-    sBox.Focused:Connect(function() tween(bStroke, { Color = THEME.Accent, Transparency = 0 }, 0.12) end)
-    sBox.FocusLost:Connect(function() tween(bStroke, { Color = THEME.BorderSoft, Transparency = THEME.BorderSoftAlpha }, 0.12) end)
-    clr.Activated:Connect(function() sBox.Text = "" end)
-
-    local function runSearch()
-        local q = string.lower((sBox.Text or ""):gsub("^%s+", ""):gsub("%s+$", ""))
-        clr.Visible = (q ~= "")
-        for pg, grpList in pairs(sptsGroups) do
-            for _, g in ipairs(grpList) do
-                g.applyFilter(q)
-            end
-        end
-    end
-    sBox:GetPropertyChangedSignal("Text"):Connect(runSearch)
-    track(UserInputService.InputBegan:Connect(function(inp)
-        if sBox:IsFocused() and inp.KeyCode == Enum.KeyCode.Escape then
-            sBox.Text = ""
-        end
-    end))
-end
-
--- Add Cool GUI v3.5 Interface Preset (Theme, UI Scale, Toggle Key, Window Actions) at top of Settings
+-- Add Cool GUI v3.6 Interface Preset (Theme, UI Scale, Toggle Key, Window Actions) at top of Settings
 do
     local settingsTab = pageToTab[pageSettings]
     if settingsTab and settingsTab.addSettingsPreset then
@@ -1087,18 +1022,6 @@ do
         })
         if preset and preset.interfaceGroup and preset.interfaceGroup.frame then
             preset.interfaceGroup.frame.LayoutOrder = 0
-            local padFrame = preset.interfaceGroup.frame
-            if sptsGroups[pageSettings] then
-                table.insert(sptsGroups[pageSettings], {
-                    group = padFrame,
-                    applyFilter = function(q)
-                        if q == "" then padFrame.Visible = true; return true end
-                        local hit = ("interface theme scale toggle key center hide unload cool gui"):find(q, 1, true) ~= nil
-                        padFrame.Visible = hit
-                        return hit
-                    end,
-                })
-            end
         end
     end
 end
