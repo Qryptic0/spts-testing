@@ -563,11 +563,11 @@ end
 local isTornDown = false
 local teardownAll = nil
 
-local CoolGUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.2/library.lua"))()
+local CoolGUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.3/library.lua"))()
 local UI = CoolGUI.new({
     title          = "SPTS Utility",
     subtitle       = "SPTS",
-    version        = "v3.2",
+    version        = "v3.3",
     glyph          = "S",
     guiName        = "WaypointUI",
     configFolder   = "SPTS_Utility_UI",
