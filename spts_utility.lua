@@ -542,7 +542,7 @@ local function getRate(key, minSpan, smooth)
     return cleanGain / dt, dt
 end
 
--- === UI CLEANUP & SETUP (Cool GUI v3.4) ===
+-- === UI CLEANUP & SETUP (Cool GUI v3.5) ===
 local globalEnv = (type(getgenv) == "function" and getgenv()) or _G
 if type(globalEnv._SPTS_Utility_Teardown) == "function" then
     pcall(globalEnv._SPTS_Utility_Teardown)
@@ -563,11 +563,11 @@ end
 local isTornDown = false
 local teardownAll = nil
 
-local CoolGUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.4/library.lua"))()
+local CoolGUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.5/library.lua"))()
 local UI = CoolGUI.new({
     title          = "SPTS Utility",
     subtitle       = "SPTS",
-    version        = "v3.4",
+    version        = "v3.5",
     glyph          = "S",
     guiName        = "WaypointUI",
     configFolder   = "SPTS_Utility_UI",
@@ -1076,7 +1076,7 @@ do
     end))
 end
 
--- Add Cool GUI v3.4 Interface Preset (Theme, UI Scale, Toggle Key, Window Actions) at top of Settings
+-- Add Cool GUI v3.5 Interface Preset (Theme, UI Scale, Toggle Key, Window Actions) at top of Settings
 do
     local settingsTab = pageToTab[pageSettings]
     if settingsTab and settingsTab.addSettingsPreset then
