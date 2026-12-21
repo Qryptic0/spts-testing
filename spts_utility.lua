@@ -542,7 +542,7 @@ local function getRate(key, minSpan, smooth)
     return cleanGain / dt, dt
 end
 
--- === UI CLEANUP & SETUP ===
+-- === UI CLEANUP & SETUP (Cool GUI v3.2) ===
 local globalEnv = (type(getgenv) == "function" and getgenv()) or _G
 if type(globalEnv._SPTS_Utility_Teardown) == "function" then
     pcall(globalEnv._SPTS_Utility_Teardown)
@@ -550,8 +550,6 @@ if type(globalEnv._SPTS_Utility_Teardown) == "function" then
 end
 
 local pGui = LocalPlayer:WaitForChild("PlayerGui")
-local old = pGui:FindFirstChild("WaypointUI")
-if old then old:Destroy() end
 local oldCam = workspace.CurrentCamera
 local oldHLFolder = oldCam and oldCam:FindFirstChild("SPTS_ESPHolder")
 if oldHLFolder then oldHLFolder:Destroy() end
@@ -565,689 +563,87 @@ end
 local isTornDown = false
 local teardownAll = nil
 
-local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "WaypointUI"
-ScreenGui.ResetOnSpawn = false
-ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-ScreenGui.Parent = pGui
-track(ScreenGui.Destroying:Connect(function()
+local CoolGUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.2/library.lua"))()
+local UI = CoolGUI.new({
+    title          = "SPTS Utility",
+    subtitle       = "SPTS",
+    version        = "v3.2",
+    glyph          = "S",
+    guiName        = "WaypointUI",
+    configFolder   = "SPTS_Utility_UI",
+    theme          = "obsidian",
+    mount          = "auto",
+    search         = false, -- SPTS attaches its own full 9-tab search bar below
+    floatingToggle = true,
+    saveWindow     = true,
+    notifyErrors   = true,
+})
+
+THEME = UI.Theme
+local function syncSptsThemeTokens()
+    THEME.PillHover        = THEME.PillBg:Lerp(Color3.new(1, 1, 1), 0.08)
+    THEME.SliderBlue       = THEME.Accent
+    THEME.AccentBright     = Color3.fromRGB(130, 178, 255)
+    THEME.Warning          = Color3.fromRGB(184, 102, 36)
+    THEME.WarningBorder    = Color3.fromRGB(226, 138, 62)
+    THEME.Purple           = Color3.fromRGB(128, 72, 204)
+    THEME.PurpleBorder     = Color3.fromRGB(174, 126, 248)
+    THEME.AccentZone       = Color3.fromRGB(54, 114, 224)
+    THEME.AccentZoneBorder = Color3.fromRGB(110, 162, 255)
+end
+syncSptsThemeTokens()
+UI:onThemeChange(syncSptsThemeTokens)
+
+local ScreenGui = UI.ScreenGui
+local Root = UI.Root
+UI:onUnload(function()
     if teardownAll then teardownAll() end
-end))
-
-local function tween(obj, props, dur)
-    TweenService:Create(obj, TweenInfo.new(dur or 0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), props):Play()
-end
-
-local function addCorner(inst, radius)
-    local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, radius or 8)
-    c.Parent = inst
-    return c
-end
-
-local function addStroke(inst, color, thickness, transparency)
-    local s = Instance.new("UIStroke")
-    local col = color or THEME.Border
-    s.Color = col
-    s.Thickness = thickness or 1
-    if transparency ~= nil then
-        s.Transparency = transparency
-    elseif col == THEME.Border then
-        s.Transparency = THEME.BorderAlpha
-    elseif col == THEME.BorderSoft then
-        s.Transparency = THEME.BorderSoftAlpha
-    else
-        s.Transparency = 0
-    end
-    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-    s.Parent = inst
-    return s
-end
-
-local function addPad(inst, t, r, b, l)
-    local p = Instance.new("UIPadding")
-    p.PaddingTop = UDim.new(0, t or 8)
-    p.PaddingRight = UDim.new(0, r or t or 8)
-    p.PaddingBottom = UDim.new(0, b or t or 8)
-    p.PaddingLeft = UDim.new(0, l or r or t or 8)
-    p.Parent = inst
-    return p
-end
-
--- Root wrapper (snapped to exact integer screen coordinates to prevent 0.5px Windows viewport blur)
-local WIN_W, WIN_H = 684, 512
-local Root = Instance.new("Frame")
-Root.Name = "MainRoot"
-Root.AnchorPoint = Vector2.new(0, 0)
-Root.Size = UDim2.fromOffset(WIN_W, WIN_H)
-do
-    local cam = workspace.CurrentCamera
-    local vp = cam and cam.ViewportSize or Vector2.new(1920, 1080)
-    Root.Position = UDim2.fromOffset(math.floor((vp.X - WIN_W) / 2), math.floor((vp.Y - WIN_H) / 2))
-end
-Root.BackgroundTransparency = 1
-Root.Parent = ScreenGui
-
-local function makeShadowLayer(pad, radius, trans)
-    local sh = Instance.new("Frame")
-    sh.Size = UDim2.new(1, pad * 2, 1, pad * 2)
-    sh.Position = UDim2.fromOffset(-pad, -pad)
-    sh.BackgroundColor3 = Color3.new(0, 0, 0)
-    sh.BackgroundTransparency = trans
-    sh.BorderSizePixel = 0
-    sh.ZIndex = 1
-    sh.Parent = Root
-    addCorner(sh, radius)
-end
-makeShadowLayer(5, 16, 0.74)
-makeShadowLayer(12, 22, 0.90)
-
--- Translucent Dark Glass Outer Shell (all 4 corners cleanly rounded on one frame)
-local Window = Instance.new("Frame")
-Window.Name = "MainWindow"
-Window.Size = UDim2.new(1, 0, 1, 0)
-Window.BackgroundColor3 = THEME.ShellBg
-Window.BackgroundTransparency = 0.14
-Window.BorderSizePixel = 0
-Window.ClipsDescendants = false
-Window.ZIndex = 2
-Window.Parent = Root
-addCorner(Window, 12)
-addStroke(Window, THEME.Border, 1, THEME.BorderAlpha)
-
--- Floating Dropdown Overlay (renders above ScrollingFrames without clipping)
-local DropdownBackdrop = Instance.new("TextButton")
-DropdownBackdrop.Name = "DropdownBackdrop"
-DropdownBackdrop.Size = UDim2.new(1, 0, 1, 0)
-DropdownBackdrop.BackgroundTransparency = 1
-DropdownBackdrop.Text = ""
-DropdownBackdrop.ZIndex = 20
-DropdownBackdrop.Visible = false
-DropdownBackdrop.Parent = ScreenGui
-
-local DropdownPanel = Instance.new("Frame")
-DropdownPanel.Name = "DropdownPanel"
-DropdownPanel.BackgroundColor3 = THEME.GroupBg
-DropdownPanel.BorderSizePixel = 0
-DropdownPanel.ZIndex = 21
-DropdownPanel.Visible = false
-DropdownPanel.ClipsDescendants = true
-DropdownPanel.Parent = ScreenGui
-addCorner(DropdownPanel, 8)
-addStroke(DropdownPanel, THEME.Border, 1, THEME.BorderAlpha)
-
-local DropdownScroll = Instance.new("ScrollingFrame")
-DropdownScroll.Size = UDim2.new(1, 0, 1, 0)
-DropdownScroll.BackgroundTransparency = 1
-DropdownScroll.BorderSizePixel = 0
-DropdownScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-DropdownScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-DropdownScroll.ScrollBarThickness = 3
-DropdownScroll.ScrollBarImageColor3 = THEME.ScrollBar
-DropdownScroll.ZIndex = 22
-DropdownScroll.Parent = DropdownPanel
-addPad(DropdownScroll, 5, 5, 5, 5)
-
-local DropdownLayout = Instance.new("UIListLayout")
-DropdownLayout.Padding = UDim.new(0, 2)
-DropdownLayout.SortOrder = Enum.SortOrder.LayoutOrder
-DropdownLayout.Parent = DropdownScroll
-
-do
-    local tip = Instance.new("TextLabel")
-    tip.Name = "RowTooltip"
-    tip.AutomaticSize = Enum.AutomaticSize.Y
-    tip.Size = UDim2.fromOffset(300, 0)
-    tip.BackgroundColor3 = THEME.GroupBg
-    tip.BorderSizePixel = 0
-    tip.TextColor3 = THEME.TextPrimary
-    tip.Font = Enum.Font.BuilderSans
-    tip.TextSize = 12
-    tip.TextWrapped = true
-    tip.TextXAlignment = Enum.TextXAlignment.Left
-    tip.ZIndex = 30
-    tip.Visible = false
-    tip.Parent = ScreenGui
-    addCorner(tip, 6)
-    addStroke(tip, THEME.Border, 1, THEME.BorderAlpha)
-    addPad(tip, 6, 9, 6, 9)
-    local owner = nil
-    cfgApi.showTip = function(lbl)
-        owner = lbl
-        tip.Text = lbl.Text
-        local gp = ScreenGui.AbsolutePosition
-        local w = math.max(220, math.min(320, lbl.AbsoluteSize.X))
-        tip.Size = UDim2.fromOffset(w, 0)
-        local x = math.clamp(lbl.AbsolutePosition.X - gp.X, 4, ScreenGui.AbsoluteSize.X - w - 4)
-        tip.Position = UDim2.fromOffset(x, lbl.AbsolutePosition.Y - gp.Y + lbl.AbsoluteSize.Y + 4)
-        tip.Visible = true
-    end
-    cfgApi.hideTip = function(lbl)
-        if lbl == nil or owner == lbl then
-            owner = nil
-            tip.Visible = false
-        end
-    end
-end
-
-local activeDropdownBtn = nil
-local function closeDropdown()
-    if cfgApi.hideTip then cfgApi.hideTip() end
-    DropdownBackdrop.Visible = false
-    DropdownPanel.Visible = false
-    activeDropdownBtn = nil
-end
-
-DropdownBackdrop.Activated:Connect(closeDropdown)
-
-local function openDropdown(anchorBtn, options, isSelectedFn, onSelect, minWidth, multiMode)
-    if activeDropdownBtn == anchorBtn and DropdownPanel.Visible then
-        closeDropdown()
-        return
-    end
-    activeDropdownBtn = anchorBtn
-
-    for _, c in ipairs(DropdownScroll:GetChildren()) do
-        if c:IsA("TextButton") then c:Destroy() end
-    end
-
-    for i, opt in ipairs(options) do
-        local labelText = type(opt) == "table" and opt.label or tostring(opt)
-        local isSel = isSelectedFn and isSelectedFn(i, opt) or false
-
-        local itemBtn = Instance.new("TextButton")
-        itemBtn.Size = UDim2.new(1, 0, 0, 28)
-        itemBtn.BackgroundColor3 = isSel and THEME.PillBg or THEME.GroupBg
-        itemBtn.BackgroundTransparency = isSel and 0.15 or 1
-        itemBtn.Text = labelText
-        itemBtn.TextXAlignment = Enum.TextXAlignment.Left
-        itemBtn.TextColor3 = isSel and THEME.TextPrimary or THEME.TextSecondary
-        itemBtn.Font = Enum.Font.BuilderSansMedium
-        itemBtn.TextSize = 12
-        itemBtn.AutoButtonColor = false
-        itemBtn.LayoutOrder = i
-        itemBtn.ZIndex = 23
-        itemBtn.Parent = DropdownScroll
-        addCorner(itemBtn, 6)
-        addPad(itemBtn, 0, 20, 0, 10)
-
-        local dot = Instance.new("Frame")
-        dot.Size = UDim2.new(0, 6, 0, 6)
-        dot.Position = UDim2.new(1, 6, 0.5, -3)
-        dot.BackgroundColor3 = THEME.ToggleOn
-        dot.BorderSizePixel = 0
-        dot.ZIndex = 24
-        dot.Visible = isSel
-        dot.Parent = itemBtn
-        addCorner(dot, 3)
-
-        itemBtn.MouseEnter:Connect(function()
-            tween(itemBtn, { BackgroundColor3 = THEME.RowHover, BackgroundTransparency = 0.1, TextColor3 = THEME.TextPrimary }, 0.08)
-        end)
-        itemBtn.MouseLeave:Connect(function()
-            local curSel = isSelectedFn and isSelectedFn(i, opt) or false
-            tween(itemBtn, {
-                BackgroundColor3 = curSel and THEME.PillBg or THEME.GroupBg,
-                BackgroundTransparency = curSel and 0.15 or 1,
-                TextColor3 = curSel and THEME.TextPrimary or THEME.TextSecondary,
-            }, 0.08)
-        end)
-        itemBtn.Activated:Connect(function()
-            if multiMode then
-                onSelect(i, opt)
-                local curSel = isSelectedFn and isSelectedFn(i, opt) or false
-                dot.Visible = curSel
-                itemBtn.BackgroundColor3 = curSel and THEME.PillBg or THEME.GroupBg
-                itemBtn.BackgroundTransparency = curSel and 0.15 or 1
-                itemBtn.TextColor3 = curSel and THEME.TextPrimary or THEME.TextSecondary
-            else
-                closeDropdown()
-                onSelect(i, opt)
-            end
-        end)
-    end
-
-    local rowH, gap = 28, 2
-    local contentH = (#options * rowH) + (math.max(0, #options - 1) * gap) + 10
-    local menuH = math.min(contentH, 210)
-    local menuW = math.max(anchorBtn.AbsoluteSize.X, minWidth or 154)
-
-    local guiPos = ScreenGui.AbsolutePosition
-    local guiSize = ScreenGui.AbsoluteSize
-    local ax = anchorBtn.AbsolutePosition.X + anchorBtn.AbsoluteSize.X - menuW
-    local ay = anchorBtn.AbsolutePosition.Y + anchorBtn.AbsoluteSize.Y + 4
-
-    local winBottom = Root.AbsolutePosition.Y + Root.AbsoluteSize.Y - 8
-    local maxBottom = math.min(winBottom, guiPos.Y + guiSize.Y - 8)
-    if ay + menuH > maxBottom and (anchorBtn.AbsolutePosition.Y - menuH - 4) >= guiPos.Y + 4 then
-        ay = anchorBtn.AbsolutePosition.Y - menuH - 4
-    end
-    ax = math.clamp(ax, guiPos.X + 4, guiPos.X + guiSize.X - menuW - 4)
-
-    DropdownScroll.CanvasPosition = Vector2.zero
-    -- Grow-open animation (opens upward when flipped above the anchor)
-    local openUp = ay < anchorBtn.AbsolutePosition.Y
-    local finalX, finalY = math.floor(ax - guiPos.X), math.floor(ay - guiPos.Y)
-    DropdownPanel.Size = UDim2.fromOffset(math.floor(menuW), 0)
-    DropdownPanel.Position = UDim2.fromOffset(finalX, openUp and (finalY + math.floor(menuH)) or finalY)
-    DropdownBackdrop.Visible = true
-    DropdownPanel.Visible = true
-    tween(DropdownPanel, {
-        Size = UDim2.fromOffset(math.floor(menuW), math.floor(menuH)),
-        Position = UDim2.fromOffset(finalX, finalY),
-    }, 0.12)
-end
-
--- RightShift hides/shows cleanly while keeping everything running (quick scale pop, no CanvasGroup cost)
-do
-    local rootScale = Instance.new("UIScale")
-    rootScale.Parent = Root
-    cfgApi.rootScale = rootScale
-    cfgApi.setHubVisible = function(show)
-        closeDropdown()
-        if show then
-            rootScale.Scale = 0.94
-            Root.Visible = true
-            tween(rootScale, { Scale = 1 }, 0.16)
-        else
-            Root.Visible = false
-            rootScale.Scale = 1
-        end
-    end
-end
-track(UserInputService.InputBegan:Connect(function(input, gp)
-    if gp then return end
-    if input.KeyCode == Enum.KeyCode.RightShift then
-        cfgApi.setHubVisible(not Root.Visible)
-    end
-end))
-
--- Header Bar (transparent over shell)
-local Header = Instance.new("Frame")
-Header.Size = UDim2.new(1, 0, 0, 52)
-Header.Position = UDim2.new(0, 0, 0, 0)
-Header.BackgroundTransparency = 1
-Header.Active = true
-Header.Parent = Window
-
-do
-    -- Mouse drag follows the cursor every rendered frame (RenderStepped) instead of
-    -- waiting for input events, so it moves at the game's full FPS. Touch uses events.
-    local draggingWin, dragStart, startPos, dragConn, dragTouch = false, nil, nil, nil, false
-    local function placeAt(delta)
-        local vp = ScreenGui.AbsoluteSize
-        local w = Root.AbsoluteSize.X
-        local nx = math.clamp(startPos.X.Offset + math.floor(delta.X + 0.5), 80 - w, math.max(0, vp.X - 80))
-        local ny = math.clamp(startPos.Y.Offset + math.floor(delta.Y + 0.5), 0, math.max(0, vp.Y - 52))
-        Root.Position = UDim2.fromOffset(nx, ny)
-    end
-    local function stopDrag()
-        draggingWin = false
-        if dragConn then dragConn:Disconnect() dragConn = nil end
-    end
-    cfgApi.stopWinDrag = stopDrag
-    Header.InputBegan:Connect(function(inp)
-        if cfgApi.winMaximized then return end
-        if inp.UserInputType == Enum.UserInputType.MouseButton1 then
-            closeDropdown()
-            stopDrag()
-            draggingWin, dragTouch = true, false
-            dragStart = UserInputService:GetMouseLocation()
-            startPos = Root.Position
-            dragConn = game:GetService("RunService").RenderStepped:Connect(function()
-                if not draggingWin then return end
-                placeAt(UserInputService:GetMouseLocation() - dragStart)
-            end)
-        elseif inp.UserInputType == Enum.UserInputType.Touch then
-            closeDropdown()
-            stopDrag()
-            draggingWin, dragTouch = true, true
-            dragStart = inp.Position
-            startPos = Root.Position
-        end
-    end)
-    track(UserInputService.InputChanged:Connect(function(inp)
-        if draggingWin and dragTouch and inp.UserInputType == Enum.UserInputType.Touch then
-            placeAt(inp.Position - dragStart)
-        end
-    end))
-    track(UserInputService.InputEnded:Connect(function(inp)
-        if draggingWin and (inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch) then
-            stopDrag()
-        end
-    end))
-end
-
-local BrandGlyph = Instance.new("TextLabel")
-BrandGlyph.Size = UDim2.new(0, 28, 0, 32)
-BrandGlyph.Position = UDim2.new(0, 14, 0.5, -16)
-BrandGlyph.BackgroundTransparency = 1
-BrandGlyph.Text = "S"
-BrandGlyph.TextColor3 = THEME.TextSecondary
-BrandGlyph.Font = Enum.Font.Merriweather
-BrandGlyph.TextSize = 20
-BrandGlyph.Parent = Header
-
-local TitleLbl = Instance.new("TextLabel")
-TitleLbl.Size = UDim2.new(0, 150, 0, 18)
-TitleLbl.Position = UDim2.new(0, 48, 0, 10)
-TitleLbl.BackgroundTransparency = 1
-TitleLbl.Text = "SPTS Utility"
-TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
-TitleLbl.TextColor3 = THEME.TextPrimary
-TitleLbl.Font = Enum.Font.BuilderSansBold
-TitleLbl.TextSize = 14
-TitleLbl.Parent = Header
-
-local SubLbl = Instance.new("TextLabel")
-SubLbl.Size = UDim2.new(0, 170, 0, 14)
-SubLbl.Position = UDim2.new(0, 48, 0, 28)
-SubLbl.BackgroundTransparency = 1
-SubLbl.Text = "SPTS  |  RShift to hide"
-SubLbl.TextXAlignment = Enum.TextXAlignment.Left
-SubLbl.TextColor3 = THEME.TextMuted
-SubLbl.Font = Enum.Font.BuilderSans
-SubLbl.TextSize = 11
-SubLbl.Parent = Header
-
-local VersionBadge = Instance.new("TextLabel")
-VersionBadge.Size = UDim2.new(0, 44, 0, 22)
-VersionBadge.Position = UDim2.new(0, 174, 0.5, -11)
-VersionBadge.BackgroundColor3 = THEME.GroupBg
-VersionBadge.BackgroundTransparency = 0.15
-VersionBadge.Text = "v3.0"
-VersionBadge.TextColor3 = THEME.TextPrimary
-VersionBadge.Font = Enum.Font.BuilderSansMedium
-VersionBadge.TextSize = 11
-VersionBadge.Parent = Header
-addCorner(VersionBadge, 6)
-addStroke(VersionBadge, THEME.BorderSoft, 1)
-
-local CloseBtn = Instance.new("TextButton")
-CloseBtn.Size = UDim2.new(0, 30, 0, 30)
-CloseBtn.Position = UDim2.new(1, -40, 0.5, -15)
-CloseBtn.BackgroundColor3 = THEME.PillBg
-CloseBtn.BackgroundTransparency = 1
-CloseBtn.Text = "X"
-CloseBtn.TextColor3 = THEME.TextSecondary
-CloseBtn.Font = Enum.Font.BuilderSansMedium
-CloseBtn.TextSize = 15
-CloseBtn.AutoButtonColor = false
-CloseBtn.Parent = Header
-addCorner(CloseBtn, 7)
-
-do -- minimize + maximize buttons (scoped: no new top-level locals)
-    local function winBtn(xOff)
-        local b = Instance.new("TextButton")
-        b.Size = UDim2.new(0, 30, 0, 30)
-        b.Position = UDim2.new(1, xOff, 0.5, -15)
-        b.BackgroundColor3 = THEME.PillBg
-        b.BackgroundTransparency = 1
-        b.Text = ""
-        b.AutoButtonColor = false
-        b.Parent = Header
-        addCorner(b, 7)
-        return b
-    end
-
-    -- Minimize: a short horizontal line
-    local MinBtn = winBtn(-108)
-    MinBtn.Name = "MinBtn"
-    local minLine = Instance.new("Frame")
-    minLine.AnchorPoint = Vector2.new(0.5, 0.5)
-    minLine.Position = UDim2.fromScale(0.5, 0.5)
-    minLine.Size = UDim2.fromOffset(11, 1)
-    minLine.BackgroundColor3 = THEME.TextSecondary
-    minLine.BorderSizePixel = 0
-    minLine.Parent = MinBtn
-
-    -- Maximize: a small outlined square
-    local MaxBtn = winBtn(-74)
-    MaxBtn.Name = "MaxBtn"
-    local maxBox = Instance.new("Frame")
-    maxBox.AnchorPoint = Vector2.new(0.5, 0.5)
-    maxBox.Position = UDim2.fromScale(0.5, 0.5)
-    maxBox.Size = UDim2.fromOffset(10, 10)
-    maxBox.BackgroundTransparency = 1
-    maxBox.Parent = MaxBtn
-    local maxStroke = addStroke(maxBox, THEME.TextSecondary, 1)
-    if maxStroke then maxStroke.Transparency = 0 end
-
-    local function hover(btn, on)
-        tween(btn, { BackgroundTransparency = on and 0.25 or 1 })
-        local col = on and THEME.TextPrimary or THEME.TextSecondary
-        if btn == MinBtn then tween(minLine, { BackgroundColor3 = col }) end
-        if btn == MaxBtn and maxStroke then tween(maxStroke, { Color = col }) end
-    end
-    for _, btn in ipairs({ MinBtn, MaxBtn }) do
-        btn.MouseEnter:Connect(function() hover(btn, true) end)
-        btn.MouseLeave:Connect(function() hover(btn, false) end)
-    end
-
-    MinBtn.Activated:Connect(function()
-        if cfgApi.setHubVisible then cfgApi.setHubVisible(false) end
-    end)
-
-    -- Maximize toggles between the normal window and ~88% of the screen (capped), animated.
-    local restorePos = nil
-    local function toggleMax()
-        closeDropdown()
-        if cfgApi.stopWinDrag then cfgApi.stopWinDrag() end
-        local vp = ScreenGui.AbsoluteSize
-        if not cfgApi.winMaximized then
-            restorePos = Root.Position
-            local w = math.floor(math.clamp(vp.X * 0.88, WIN_W, 1400))
-            local h = math.floor(math.clamp(vp.Y * 0.88, WIN_H, 900))
-            cfgApi.winMaximized = true
-            tween(Root, {
-                Size = UDim2.fromOffset(w, h),
-                Position = UDim2.fromOffset(math.floor((vp.X - w) / 2), math.floor((vp.Y - h) / 2)),
-            }, 0.22)
-            maxBox.Size = UDim2.fromOffset(9, 9)
-        else
-            cfgApi.winMaximized = false
-            local rp = restorePos or UDim2.fromOffset(math.floor((vp.X - WIN_W) / 2), math.floor((vp.Y - WIN_H) / 2))
-            tween(Root, { Size = UDim2.fromOffset(WIN_W, WIN_H), Position = rp }, 0.22)
-            maxBox.Size = UDim2.fromOffset(10, 10)
-        end
-    end
-    MaxBtn.Activated:Connect(toggleMax)
-    -- Double-click the header also toggles maximize, like a desktop window
-    local lastClick = 0
-    Header.InputBegan:Connect(function(inp)
-        if inp.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
-        local now = tick()
-        if now - lastClick < 0.3 then
-            lastClick = 0
-            toggleMax()
-        else
-            lastClick = now
-        end
-    end)
-end
-
-CloseBtn.MouseEnter:Connect(function() tween(CloseBtn, { BackgroundTransparency = 0.25, TextColor3 = THEME.DangerText }) end)
-CloseBtn.MouseLeave:Connect(function()
-    if tick() < (CloseBtn:GetAttribute("ArmedUntil") or 0) then return end
-    tween(CloseBtn, { BackgroundTransparency = 1, TextColor3 = THEME.TextSecondary })
 end)
 
--- Left Sidebar (transparent over translucent shell)
-local Sidebar = Instance.new("Frame")
-Sidebar.Size = UDim2.new(0, 154, 1, -52)
-Sidebar.Position = UDim2.new(0, 0, 0, 52)
-Sidebar.BackgroundTransparency = 1
-Sidebar.Parent = Window
+local function tween(obj, props, dur) UI:tween(obj, props, dur) end
+local function addCorner(inst, radius) return UI:addCorner(inst, radius) end
+local function addStroke(inst, color, thickness, transparency) return UI:addStroke(inst, color, thickness, transparency) end
+local function addPad(inst, t, r, b, l) return UI:addPad(inst, t, r, b, l) end
+local function openDropdown(anchorBtn, options, isSelectedFn, onSelect, minWidth, multiMode)
+    UI:openDropdown(anchorBtn, options, isSelectedFn, onSelect, minWidth, multiMode)
+end
+local function closeDropdown() UI:closeDropdown() end
 
-local SideList = Instance.new("ScrollingFrame")
-SideList.Size = UDim2.new(1, 0, 1, -48)
-SideList.BackgroundTransparency = 1
-SideList.BorderSizePixel = 0
-SideList.AutomaticCanvasSize = Enum.AutomaticSize.Y
-SideList.CanvasSize = UDim2.new(0, 0, 0, 0)
-SideList.ScrollBarThickness = 2
-SideList.ScrollBarImageColor3 = THEME.ScrollBar
-SideList.Parent = Sidebar
-addPad(SideList, 6, 10, 8, 12)
+cfgApi.rootScale = Root:FindFirstChildOfClass("UIScale")
+cfgApi.setHubVisible = function(show) UI:setVisible(show) end
+cfgApi.stopWinDrag = function() end
+cfgApi.showTip = function() end
+cfgApi.hideTip = function() end
+cfgApi.UI = UI
 
-local SideLayout = Instance.new("UIListLayout")
-SideLayout.Padding = UDim.new(0, 3)
-SideLayout.SortOrder = Enum.SortOrder.LayoutOrder
-SideLayout.Parent = SideList
+local SideFooter = {}
+setmetatable(SideFooter, {
+    __newindex = function(_, k, v)
+        if k == "Text" then UI:setStatus(v) end
+    end,
+})
 
-local SideFooter = Instance.new("TextLabel")
-SideFooter.Size = UDim2.new(1, -22, 0, 28)
-SideFooter.Position = UDim2.new(0, 12, 1, -38)
-SideFooter.BackgroundColor3 = THEME.GroupBg
-SideFooter.BackgroundTransparency = 0.35
-SideFooter.Text = "MQ #-- | Idle"
-SideFooter.TextColor3 = THEME.TextSecondary
-SideFooter.Font = Enum.Font.BuilderSansMedium
-SideFooter.TextSize = 11
-SideFooter.TextTruncate = Enum.TextTruncate.AtEnd
-SideFooter.Parent = Sidebar
-addCorner(SideFooter, 7)
-addStroke(SideFooter, THEME.BorderSoft, 1)
-
--- Right Rounded Content Sheet
-local ContentArea = Instance.new("Frame")
-ContentArea.Size = UDim2.new(1, -164, 1, -60)
-ContentArea.Position = UDim2.new(0, 156, 0, 52)
-ContentArea.BackgroundColor3 = THEME.PanelBg
-ContentArea.BackgroundTransparency = 0.03
-ContentArea.BorderSizePixel = 0
-ContentArea.Parent = Window
-addCorner(ContentArea, 10)
-addStroke(ContentArea, THEME.BorderSoft, 1)
-
--- === COMPONENT FACTORY ===
+-- === COMPONENT FACTORY (Cool GUI v3.2 Adapters) ===
 local tabs = {}
-local activeTab = nil
+local pageToTab = {}
+local sptsGroups = {}
 
-local function addNavCategory(title, order)
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, 0, 0, 22)
-    btn.BackgroundTransparency = 1
-    btn.Text = ""
-    btn.AutoButtonColor = false
-    btn.LayoutOrder = order
-    btn.Parent = SideList
-
-    local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -18, 1, 0)
-    lbl.Position = UDim2.new(0, 6, 0, 0)
-    lbl.BackgroundTransparency = 1
-    lbl.Text = title
-    lbl.TextXAlignment = Enum.TextXAlignment.Left
-    lbl.TextColor3 = THEME.TextMuted
-    lbl.Font = Enum.Font.BuilderSansBold
-    lbl.TextSize = 11
-    lbl.Parent = btn
-
-    local chev = Instance.new("TextLabel")
-    chev.Size = UDim2.new(0, 14, 1, 0)
-    chev.Position = UDim2.new(1, -16, 0, 0)
-    chev.BackgroundTransparency = 1
-    chev.Text = "^"
-    chev.TextColor3 = THEME.TextMuted
-    chev.Font = Enum.Font.BuilderSansMedium
-    chev.TextSize = 10
-    chev.Parent = btn
-
-    local catObj = { items = {}, expanded = true }
-    btn.Activated:Connect(function()
-        catObj.expanded = not catObj.expanded
-        tween(chev, { Rotation = catObj.expanded and 0 or 180 }, 0.15)
-        for _, tabBtn in ipairs(catObj.items) do
-            tabBtn.Visible = catObj.expanded
-        end
-    end)
-    return catObj
+local function addNavCategory(title, _order)
+    return UI:addCategory(title)
 end
 
 local function selectTab(tabObj)
-    closeDropdown()
-    activeTab = tabObj
-    for _, t in ipairs(tabs) do
-        local isSel = (t == tabObj)
-        if isSel and not t.page.Visible then
-            t.page.Position = UDim2.fromOffset(0, 8)
-            t.page.Visible = true
-            tween(t.page, { Position = UDim2.fromOffset(0, 0) }, 0.16)
-        else
-            t.page.Visible = isSel
-        end
-        tween(t.btn, {
-            BackgroundColor3 = isSel and THEME.PillBg or THEME.ShellBg,
-            BackgroundTransparency = isSel and 0.12 or 1,
-        }, 0.14)
-        tween(t.label, { TextColor3 = isSel and THEME.TextPrimary or THEME.TextSecondary }, 0.14)
-        t.stroke.Transparency = 1
-    end
-    if extState.fn.refreshDiscordUI and tabObj and tabObj.label and tabObj.label.Text == "Settings" then
-        extState.fn.refreshDiscordUI()
-    end
+    if tabObj and tabObj.select then tabObj:select() end
 end
 
-local function createTab(name, order, catObj)
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, 0, 0, 32)
-    btn.BackgroundColor3 = THEME.PillBg
-    btn.BackgroundTransparency = 1
-    btn.Text = ""
-    btn.AutoButtonColor = false
-    btn.LayoutOrder = order
-    btn.Parent = SideList
-    addCorner(btn, 7)
-    local st = addStroke(btn, THEME.BorderSoft, 1, 1)
-    if catObj and type(catObj.items) == "table" then
-        table.insert(catObj.items, btn)
-    end
-
-    local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -16, 1, 0)
-    lbl.Position = UDim2.new(0, 10, 0, 0)
-    lbl.BackgroundTransparency = 1
-    lbl.Text = name
-    lbl.TextXAlignment = Enum.TextXAlignment.Left
-    lbl.TextColor3 = THEME.TextSecondary
-    lbl.Font = Enum.Font.BuilderSansMedium
-    lbl.TextSize = 14
-    lbl.Parent = btn
-
-    local page = Instance.new("ScrollingFrame")
-    page.Size = UDim2.new(1, 0, 1, 0)
-    page.BackgroundTransparency = 1
-    page.BorderSizePixel = 0
-    page.AutomaticCanvasSize = Enum.AutomaticSize.Y
-    page.CanvasSize = UDim2.new(0, 0, 0, 0)
-    page.ScrollBarThickness = 4
-    page.ScrollBarImageColor3 = THEME.ScrollBar
-    page.Visible = false
-    page.Parent = ContentArea
-    addPad(page, 10, 12, 10, 12)
-    page:GetPropertyChangedSignal("CanvasPosition"):Connect(closeDropdown)
-
-    local layout = Instance.new("UIListLayout")
-    layout.Padding = UDim.new(0, 10)
-    layout.SortOrder = Enum.SortOrder.LayoutOrder
-    layout.Parent = page
-
-    local tabObj = { btn = btn, label = lbl, stroke = st, page = page }
-    table.insert(tabs, tabObj)
-
-    btn.Activated:Connect(function() selectTab(tabObj) end)
-    btn.MouseEnter:Connect(function()
-        if activeTab ~= tabObj then
-            tween(btn, { BackgroundColor3 = THEME.RowHover, BackgroundTransparency = 0.45 })
-        end
-    end)
-    btn.MouseLeave:Connect(function()
-        if activeTab ~= tabObj then
-            tween(btn, { BackgroundTransparency = 1 })
-        end
-    end)
-
+local function createTab(name, _order, catObj)
+    local tabApi = UI:addTab(name, catObj)
+    local page = tabApi.frame
+    local pad = page:FindFirstChildOfClass("UIPadding")
+    if pad then pad.PaddingTop = UDim.new(0, 48) end
+    pageToTab[page] = tabApi
+    sptsGroups[page] = {}
+    table.insert(tabs, tabApi)
     return page
 end
 
@@ -1259,8 +655,9 @@ local function createGroup(parent, order, headerTitle, defaultExpanded)
     group.BorderSizePixel = 0
     group.LayoutOrder = order
     group.Parent = parent
-    addCorner(group, 11)
+    addCorner(group, 10)
     addStroke(group, THEME.BorderSoft, 1)
+    UI:bindSurface(group, "BackgroundColor3", "GroupBg")
 
     local layout = Instance.new("UIListLayout")
     layout.Padding = UDim.new(0, 0)
@@ -1268,11 +665,13 @@ local function createGroup(parent, order, headerTitle, defaultExpanded)
     layout.Parent = group
 
     local itemCount = 0
-    local headerBtn = nil
-    local headerDiv = nil
+    local headerBtn, chev = nil, nil
     local expanded = (defaultExpanded ~= false)
+    local rowEntries = {}
+    local headerKey = string.lower(tostring(headerTitle or ""))
 
     local function syncExpandedState()
+        if chev then tween(chev, { Rotation = expanded and 0 or 180 }, 0.15) end
         for _, ch in ipairs(group:GetChildren()) do
             if ch:IsA("GuiObject") and ch ~= headerBtn then
                 ch.Visible = expanded
@@ -1283,13 +682,12 @@ local function createGroup(parent, order, headerTitle, defaultExpanded)
     if headerTitle and headerTitle ~= "" then
         headerBtn = Instance.new("TextButton")
         headerBtn.Size = UDim2.new(1, 0, 0, 34)
-        headerBtn.BackgroundColor3 = THEME.PillBg
         headerBtn.BackgroundTransparency = 1
         headerBtn.Text = ""
         headerBtn.AutoButtonColor = false
         headerBtn.LayoutOrder = 0
         headerBtn.Parent = group
-        addCorner(headerBtn, 11)
+        addCorner(headerBtn, 10)
 
         local hLbl = Instance.new("TextLabel")
         hLbl.Size = UDim2.new(1, -40, 1, 0)
@@ -1302,7 +700,7 @@ local function createGroup(parent, order, headerTitle, defaultExpanded)
         hLbl.TextSize = 12
         hLbl.Parent = headerBtn
 
-        local chev = Instance.new("TextLabel")
+        chev = Instance.new("TextLabel")
         chev.Size = UDim2.new(0, 16, 1, 0)
         chev.Position = UDim2.new(1, -24, 0, 0)
         chev.BackgroundTransparency = 1
@@ -1316,7 +714,6 @@ local function createGroup(parent, order, headerTitle, defaultExpanded)
         headerBtn.Activated:Connect(function()
             closeDropdown()
             expanded = not expanded
-            tween(chev, { Rotation = expanded and 0 or 180 }, 0.15)
             syncExpandedState()
         end)
         headerBtn.MouseEnter:Connect(function()
@@ -1330,6 +727,7 @@ local function createGroup(parent, order, headerTitle, defaultExpanded)
     end
 
     local function nextOrder(skipDivider)
+        local lastDiv = nil
         if itemCount > 0 and not skipDivider then
             itemCount += 1
             local divWrap = Instance.new("Frame")
@@ -1338,36 +736,41 @@ local function createGroup(parent, order, headerTitle, defaultExpanded)
             divWrap.LayoutOrder = itemCount
             divWrap.Visible = expanded
             divWrap.Parent = group
+            lastDiv = divWrap
 
             local div = Instance.new("Frame")
             div.Size = UDim2.new(1, -24, 0, 1)
             div.Position = UDim2.new(0, 12, 0, 0)
-            div.BackgroundColor3 = Color3.new(1, 1, 1)
+            div.BackgroundColor3 = THEME.Divider or Color3.new(1, 1, 1)
             div.BackgroundTransparency = THEME.DividerAlpha
             div.BorderSizePixel = 0
             div.Parent = divWrap
+            UI:bindSurface(div, "BackgroundColor3", "Divider", "DividerAlpha")
         end
         itemCount += 1
-        return itemCount
+        return itemCount, lastDiv
     end
 
     local function makeRowBase(title, desc, rightPad, height)
-        local row = Instance.new("Frame")
         local h = height
-        if not h then
-            h = desc and 54 or 42
-        elseif h == 58 or h == 50 or h == 48 then
-            h = 54
-        elseif h == 44 then
-            h = 42
-        end
-        -- Minimum height h; grows when the description wraps onto more lines
+        if not h then h = desc and 54 or 42
+        elseif h == 58 or h == 50 or h == 48 then h = 54
+        elseif h == 44 then h = 42 end
+
+        local order, divWrap = nextOrder()
+        local row = Instance.new("Frame")
         row.Size = UDim2.new(1, 0, 0, h)
         row.AutomaticSize = Enum.AutomaticSize.Y
         row.BackgroundTransparency = 1
-        row.LayoutOrder = nextOrder()
+        row.LayoutOrder = order
         row.Visible = expanded
         row.Parent = group
+
+        table.insert(rowEntries, {
+            obj = row,
+            div = divWrap,
+            searchText = string.lower(tostring(title or "") .. " " .. tostring(desc or "")),
+        })
 
         local textCol = Instance.new("Frame")
         textCol.Name = "TextCol"
@@ -1375,6 +778,7 @@ local function createGroup(parent, order, headerTitle, defaultExpanded)
         textCol.Position = UDim2.fromOffset(14, 0)
         textCol.Size = UDim2.new(1, -(rightPad + 22), 0, h)
         textCol.AutomaticSize = Enum.AutomaticSize.Y
+        textCol.ZIndex = 2
         textCol.Parent = row
         addPad(textCol, 9, 0, 10, 0)
         local tcl = Instance.new("UIListLayout")
@@ -1413,6 +817,33 @@ local function createGroup(parent, order, headerTitle, defaultExpanded)
         return row
     end
 
+    if sptsGroups[parent] then
+        table.insert(sptsGroups[parent], {
+            group = group,
+            applyFilter = function(q)
+                if q == "" then
+                    group.Visible = true
+                    syncExpandedState()
+                    return true
+                end
+                local hMatch = (headerKey ~= "" and headerKey:find(q, 1, true) ~= nil)
+                local firstVis, anyMatch = true, false
+                for _, e in ipairs(rowEntries) do
+                    local m = hMatch or (e.searchText:find(q, 1, true) ~= nil)
+                    e.obj.Visible = m
+                    if e.div then e.div.Visible = m and (not firstVis) end
+                    if m then anyMatch, firstVis = true, false end
+                end
+                if #rowEntries == 0 then
+                    group.Visible = hMatch
+                    return hMatch
+                end
+                group.Visible = anyMatch
+                return anyMatch
+            end,
+        })
+    end
+
     return {
         frame = group,
         nextOrder = nextOrder,
@@ -1425,6 +856,7 @@ local function createGroup(parent, order, headerTitle, defaultExpanded)
 end
 
 local function createPillBtn(parent, size, pos, text, bgColor, callback)
+    local isDefaultBg = (bgColor == nil or bgColor == THEME.PillBg)
     local b = Instance.new("TextButton")
     b.Size = size
     b.Position = pos
@@ -1433,12 +865,22 @@ local function createPillBtn(parent, size, pos, text, bgColor, callback)
     b.TextColor3 = THEME.TextPrimary
     b.Font = Enum.Font.BuilderSansMedium
     b.TextSize = 12
+    b.TextTruncate = Enum.TextTruncate.AtEnd
     b.AutoButtonColor = false
+    b.ZIndex = 2
     b.Parent = parent
-    addCorner(b, 7)
+    addCorner(b, 8)
     addStroke(b, THEME.BorderSoft, 1)
 
     b:SetAttribute("BaseColor", b.BackgroundColor3)
+    if isDefaultBg then
+        UI:onThemeChange(function()
+            if b.Parent and b:GetAttribute("BaseColor") ~= nil then
+                b:SetAttribute("BaseColor", THEME.PillBg)
+                tween(b, { BackgroundColor3 = THEME.PillBg }, 0.2)
+            end
+        end)
+    end
     b.MouseEnter:Connect(function()
         local base = b:GetAttribute("BaseColor") or THEME.PillBg
         tween(b, { BackgroundColor3 = base:Lerp(Color3.new(1, 1, 1), 0.08) }, 0.1)
@@ -1447,9 +889,7 @@ local function createPillBtn(parent, size, pos, text, bgColor, callback)
         local base = b:GetAttribute("BaseColor") or THEME.PillBg
         tween(b, { BackgroundColor3 = base }, 0.1)
     end)
-    if callback then
-        b.Activated:Connect(callback)
-    end
+    if callback then b.Activated:Connect(callback) end
     return b
 end
 
@@ -1457,27 +897,19 @@ local function createDropdownPill(parent, size, pos, text, callback)
     local b = createPillBtn(parent, size, pos, text, THEME.PillBg, callback)
     b.TextXAlignment = Enum.TextXAlignment.Left
     addPad(b, 0, 22, 0, 10)
-
-    local chevUp = Instance.new("TextLabel")
-    chevUp.Size = UDim2.new(0, 12, 0, 10)
-    chevUp.Position = UDim2.new(1, 4, 0, 5)
-    chevUp.BackgroundTransparency = 1
-    chevUp.Text = "^"
-    chevUp.TextColor3 = THEME.TextSecondary
-    chevUp.Font = Enum.Font.BuilderSansMedium
-    chevUp.TextSize = 10
-    chevUp.Parent = b
-
-    local chevDn = Instance.new("TextLabel")
-    chevDn.Size = UDim2.new(0, 12, 0, 10)
-    chevDn.Position = UDim2.new(1, 4, 0, 13)
-    chevDn.Rotation = 180
-    chevDn.BackgroundTransparency = 1
-    chevDn.Text = "^"
-    chevDn.TextColor3 = THEME.TextSecondary
-    chevDn.Font = Enum.Font.BuilderSansMedium
-    chevDn.TextSize = 10
-    chevDn.Parent = b
+    for _, spec in ipairs({ { 5, 0 }, { 13, 180 } }) do
+        local c = Instance.new("TextLabel")
+        c.Size = UDim2.new(0, 12, 0, 10)
+        c.Position = UDim2.new(1, 4, 0, spec[1])
+        c.Rotation = spec[2]
+        c.BackgroundTransparency = 1
+        c.Text = "^"
+        c.TextColor3 = THEME.TextSecondary
+        c.Font = Enum.Font.BuilderSansMedium
+        c.TextSize = 10
+        c.ZIndex = 3
+        c.Parent = b
+    end
     return b
 end
 
@@ -1491,33 +923,40 @@ local function createToggle(groupObj, title, desc, defaultVal, onChanged, cfgKey
     hit.BackgroundTransparency = 1
     hit.AutoButtonColor = false
     hit.Text = ""
+    hit.ZIndex = 1
     hit.Parent = row
     addCorner(hit, 7)
+    UI:bindSurface(hit, "BackgroundColor3", "RowHover", nil, 0)
     hit.MouseEnter:Connect(function() tween(hit, { BackgroundTransparency = 0.45 }, 0.1) end)
     hit.MouseLeave:Connect(function() tween(hit, { BackgroundTransparency = 1 }, 0.12) end)
 
+    local state = defaultVal
     local trackBg = Instance.new("Frame")
     trackBg.Size = UDim2.new(0, 42, 0, 22)
     trackBg.Position = UDim2.new(1, -56, 0.5, -11)
-    trackBg.BackgroundColor3 = defaultVal and THEME.ToggleOn or THEME.ToggleOff
+    trackBg.BackgroundColor3 = state and THEME.ToggleOn or THEME.ToggleOff
     trackBg.BorderSizePixel = 0
+    trackBg.ZIndex = 2
     trackBg.Parent = row
     addCorner(trackBg, 11)
 
     local knob = Instance.new("Frame")
     knob.Size = UDim2.new(0, 18, 0, 18)
-    knob.Position = defaultVal and UDim2.new(1, -20, 0.5, -9) or UDim2.new(0, 2, 0.5, -9)
+    knob.Position = state and UDim2.new(1, -20, 0.5, -9) or UDim2.new(0, 2, 0.5, -9)
     knob.BackgroundColor3 = THEME.KnobColor
     knob.BorderSizePixel = 0
+    knob.ZIndex = 3
     knob.Parent = trackBg
     addCorner(knob, 9)
 
-    local state = defaultVal
     local function setVisual(val)
         state = val
         tween(trackBg, { BackgroundColor3 = val and THEME.ToggleOn or THEME.ToggleOff }, 0.15)
         tween(knob, { Position = val and UDim2.new(1, -20, 0.5, -9) or UDim2.new(0, 2, 0.5, -9) }, 0.15)
     end
+    UI:onThemeChange(function()
+        tween(trackBg, { BackgroundColor3 = state and THEME.ToggleOn or THEME.ToggleOff }, 0.2)
+    end)
 
     hit.Activated:Connect(function()
         setVisual(not state)
@@ -1536,9 +975,7 @@ local function createToggle(groupObj, title, desc, defaultVal, onChanged, cfgKey
         end,
         row = row,
     }
-    if cfgKey then
-        cfgApi.toggles[cfgKey] = obj
-    end
+    if cfgKey then cfgApi.toggles[cfgKey] = obj end
     return obj
 end
 
@@ -1563,6 +1000,107 @@ do
     pageStats     = createTab("Stats & ETA", 10, cat)
     pagePerf      = createTab("Performance", 11, cat)
     pageSettings  = createTab("Settings", 12, cat)
+end
+
+-- Pinned Search Bar inside ContentArea (filters across all 9 SPTS tabs)
+do
+    local contentArea = pageSettings.Parent
+    local searchWrap = Instance.new("Frame")
+    searchWrap.Size = UDim2.new(1, -2, 0, 44)
+    searchWrap.Position = UDim2.fromOffset(1, 0)
+    searchWrap.BackgroundColor3 = THEME.PanelBg
+    searchWrap.BackgroundTransparency = 0.03
+    searchWrap.BorderSizePixel = 0
+    searchWrap.ZIndex = 5
+    searchWrap.Parent = contentArea
+    addCorner(searchWrap, 10)
+    UI:bindSurface(searchWrap, "BackgroundColor3", "PanelBg")
+
+    local bar = Instance.new("Frame")
+    bar.Size = UDim2.new(1, -22, 0, 28)
+    bar.Position = UDim2.fromOffset(11, 10)
+    bar.BackgroundColor3 = THEME.InputBg
+    bar.BorderSizePixel = 0
+    bar.ZIndex = 6
+    bar.Parent = searchWrap
+    addCorner(bar, 7)
+    local bStroke = addStroke(bar, THEME.BorderSoft, 1)
+    UI:bindSurface(bar, "BackgroundColor3", "InputBg")
+
+    local sBox = Instance.new("TextBox")
+    sBox.Size = UDim2.new(1, -34, 1, 0)
+    sBox.Position = UDim2.fromOffset(10, 0)
+    sBox.BackgroundTransparency = 1
+    sBox.Text = ""
+    sBox.PlaceholderText = "Search controls across all 9 tabs..."
+    sBox.TextXAlignment = Enum.TextXAlignment.Left
+    sBox.TextColor3 = THEME.TextPrimary
+    sBox.PlaceholderColor3 = THEME.TextMuted
+    sBox.Font = Enum.Font.BuilderSansMedium
+    sBox.TextSize = 12
+    sBox.ClearTextOnFocus = false
+    sBox.ZIndex = 7
+    sBox.Parent = bar
+
+    local clr = Instance.new("TextButton")
+    clr.Size = UDim2.fromOffset(22, 22)
+    clr.Position = UDim2.new(1, -25, 0.5, -11)
+    clr.BackgroundTransparency = 1
+    clr.Text = "X"
+    clr.TextColor3 = THEME.TextMuted
+    clr.Font = Enum.Font.BuilderSansMedium
+    clr.TextSize = 11
+    clr.Visible = false
+    clr.AutoButtonColor = false
+    clr.ZIndex = 7
+    clr.Parent = bar
+
+    sBox.Focused:Connect(function() tween(bStroke, { Color = THEME.Accent, Transparency = 0 }, 0.12) end)
+    sBox.FocusLost:Connect(function() tween(bStroke, { Color = THEME.BorderSoft, Transparency = THEME.BorderSoftAlpha }, 0.12) end)
+    clr.Activated:Connect(function() sBox.Text = "" end)
+
+    local function runSearch()
+        local q = string.lower((sBox.Text or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+        clr.Visible = (q ~= "")
+        for pg, grpList in pairs(sptsGroups) do
+            for _, g in ipairs(grpList) do
+                g.applyFilter(q)
+            end
+        end
+    end
+    sBox:GetPropertyChangedSignal("Text"):Connect(runSearch)
+    track(UserInputService.InputBegan:Connect(function(inp)
+        if sBox:IsFocused() and inp.KeyCode == Enum.KeyCode.Escape then
+            sBox.Text = ""
+        end
+    end))
+end
+
+-- Add Cool GUI v3.2 Interface Preset (Theme, UI Scale, Toggle Key, Window Actions) at top of Settings
+do
+    local settingsTab = pageToTab[pageSettings]
+    if settingsTab and settingsTab.addSettingsPreset then
+        local preset = settingsTab:addSettingsPreset({
+            title = "Interface (Cool GUI)",
+            configs = false,
+            toastPreview = false,
+        })
+        if preset and preset.interfaceGroup and preset.interfaceGroup.frame then
+            preset.interfaceGroup.frame.LayoutOrder = 0
+            local padFrame = preset.interfaceGroup.frame
+            if sptsGroups[pageSettings] then
+                table.insert(sptsGroups[pageSettings], {
+                    group = padFrame,
+                    applyFilter = function(q)
+                        if q == "" then padFrame.Visible = true; return true end
+                        local hit = ("interface theme scale toggle key center hide unload cool gui"):find(q, 1, true) ~= nil
+                        padFrame.Visible = hit
+                        return hit
+                    end,
+                })
+            end
+        end
+    end
 end
 
 selectTab(tabs[1])
@@ -1877,6 +1415,7 @@ RangeInput.ClearTextOnFocus = true
 RangeInput.Parent = rangeRow
 addCorner(RangeInput, 6)
 addStroke(RangeInput, THEME.SliderBlue, 1, 0)
+UI:bindSurface(RangeInput, "BackgroundColor3", "InputBg")
 
 local SliderTrack = Instance.new("Frame")
 SliderTrack.Size = UDim2.new(0, 118, 0, 5)
@@ -1885,6 +1424,7 @@ SliderTrack.BackgroundColor3 = THEME.ToggleOff
 SliderTrack.BorderSizePixel = 0
 SliderTrack.Parent = rangeRow
 addCorner(SliderTrack, 3)
+UI:bindSurface(SliderTrack, "BackgroundColor3", "ToggleOff")
 
 local SliderFill = Instance.new("Frame")
 SliderFill.Size = UDim2.new((80 - 15) / (600 - 15), 0, 1, 0)
@@ -2012,6 +1552,7 @@ GoalBox.Parent = goalValRow
 addCorner(GoalBox, 7)
 addStroke(GoalBox, THEME.BorderSoft, 1)
 addPad(GoalBox, 0, 10, 0, 10)
+UI:bindSurface(GoalBox, "BackgroundColor3", "InputBg")
 
 createToggle(calcGroup, "Stop Farm on Goal", "Stops everything & parks in SafeZone when the goal is reached.", extState.stopOnGoal, function(v)
     if not v then
@@ -4274,30 +3815,7 @@ if clearStroke then
     clearStroke.Transparency = 0
 end
 
--- === CLOSE BUTTON ===
--- First click arms (red, "?") for 3s; second click unloads. Prevents one misclick killing an AFK farm.
-do
-    local armedUntil = 0
-    CloseBtn.Activated:Connect(function()
-        if tick() < armedUntil then
-            if teardownAll then teardownAll() end
-            ScreenGui:Destroy()
-            return
-        end
-        armedUntil = tick() + 3
-        CloseBtn:SetAttribute("ArmedUntil", armedUntil)
-        CloseBtn.Text = "?"
-        tween(CloseBtn, { BackgroundTransparency = 0.1, BackgroundColor3 = THEME.Danger or Color3.fromRGB(150, 40, 40), TextColor3 = THEME.TextPrimary }, 0.12)
-        SubLbl.Text = "Click again to unload  |  RShift hides"
-        task.delay(3, function()
-            if tick() >= armedUntil and CloseBtn.Parent then
-                CloseBtn.Text = "X"
-                tween(CloseBtn, { BackgroundTransparency = 1, BackgroundColor3 = THEME.PillBg, TextColor3 = THEME.TextSecondary }, 0.15)
-                SubLbl.Text = "SPTS  |  RShift to hide"
-            end
-        end)
-    end)
-end
+-- === CLOSE BUTTON (handled natively by Cool GUI v3.2 two-click X) ===
 
 -- === ZONE BUTTONS & SLIDERS ===
 local function styleZoneBtn(btn, key, activeBg, activeStroke)
