@@ -236,6 +236,7 @@ local extState = {
         liveEdit = false,
         intervalIdx = 2,
         liveMsgId = nil,
+        liveViaBot = false,
         compactMode = false,
         hideIdleStats = true,
         showIntervalGains = true,
@@ -2250,6 +2251,7 @@ local function initSettingsTab()
         hdrCard.Parent = hdrWrap
         addCorner(hdrCard, 8)
         addStroke(hdrCard, THEME.BorderSoft, 1)
+        UI:bindSurface(hdrCard, "BackgroundColor3", "InputBg")
 
         local statusDot = Instance.new("Frame")
         statusDot.Size = UDim2.new(0, 8, 0, 8)
@@ -2326,6 +2328,7 @@ local function initSettingsTab()
             addCorner(box, 7)
             addStroke(box, THEME.BorderSoft, 1)
             addPad(box, 0, 8, 0, 8)
+            UI:bindSurface(box, "BackgroundColor3", "InputBg")
             box.FocusLost:Connect(function()
                 onFocusLostFn(box.Text or "")
                 if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
@@ -2375,6 +2378,12 @@ local function initSettingsTab()
             if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
         end, "discHideIdleStats")
 
+        createToggle(discGroup, "Interval Gains (+last)", "Shows stat gains since the previous Discord report.", extState.discord.showIntervalGains, function(v)
+            extState.discord.showIntervalGains = v
+            if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
+            if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+        end, "discShowIntervalGains")
+
         createToggle(discGroup, "Compact Card Layout", "Two-section Discord card (stats list + progress) instead of stat tiles.", extState.discord.compactMode, function(v)
             extState.discord.compactMode = v
             if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
@@ -2400,13 +2409,23 @@ local function initSettingsTab()
         end, "discRemoteEnabled")
 
         local _, botBox = makeDiscInputRow("Bot Token (Optional)", "Required only to read !commands from Discord chat (local-only).", "Bot Token...", 184, function(txt)
-            extState.discord.botToken = (txt:gsub("^%s+", ""):gsub("%s+$", ""))
+            local clean = (txt:gsub("^%s+", ""):gsub("%s+$", ""):gsub("^[Bb][Oo][Tt]%s+", ""))
+            if clean ~= extState.discord.botToken then
+                extState.discord.botToken = clean
+                if extState.fn.onDiscordTargetChanged then extState.fn.onDiscordTargetChanged() end
+            end
+            if cfgApi.btns.DiscBotBox and cfgApi.btns.DiscBotBox.Text ~= clean then cfgApi.btns.DiscBotBox.Text = clean end
             if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
         end)
         cfgApi.btns.DiscBotBox = botBox
 
         local _, chBox = makeDiscInputRow("Channel ID", "Discord channel ID for bot commands (!zone, !status, !hop).", "e.g. 123456789012345678", 184, function(txt)
-            extState.discord.channelId = (txt:gsub("[^%d]", ""))
+            local clean = (txt:gsub("[^%d]", ""))
+            if clean ~= extState.discord.channelId then
+                extState.discord.channelId = clean
+                if extState.fn.onDiscordTargetChanged then extState.fn.onDiscordTargetChanged() end
+            end
+            if cfgApi.btns.DiscChanBox and cfgApi.btns.DiscChanBox.Text ~= clean then cfgApi.btns.DiscChanBox.Text = clean end
             if extState.fn.saveDiscordConfig then extState.fn.saveDiscordConfig() end
         end)
         cfgApi.btns.DiscChanBox = chBox
@@ -2442,6 +2461,7 @@ local function initSettingsTab()
         prevCard.Parent = discWrap
         addCorner(prevCard, 8)
         addStroke(prevCard, THEME.BorderSoft, 1)
+        UI:bindSurface(prevCard, "BackgroundColor3", "InputBg")
         cfgApi.btns.DiscPreviewCard = prevCard
 
         local prevBar = Instance.new("Frame")
@@ -2635,7 +2655,7 @@ extState.autoBuyMult = extState.autoBuyMult or false
                 RemoteEvent:FireServer({ "StatMultiplier", pick.code })
                 lastBuyMsg = string.format("Bought %s %s for %s tokens", pick.key, fmtMultX(nx), fmtNum(pickPrice))
                 if extState.fn.sendDiscordAlert and extState.discord and extState.discord.alertsEnabled then
-                    pcall(extState.fn.sendDiscordAlert, "Multiplier Bought", lastBuyMsg, 0x22C55E)
+                    task.spawn(extState.fn.sendDiscordAlert, "Multiplier Bought", lastBuyMsg, 0x22C55E)
                 end
             end
         end
@@ -10140,7 +10160,7 @@ local function initExtendedModules()
             sessionStartTs = tick(),
             sessionEpoch = os.time(),
             hops = 0,
-            rateLimitUntil = 0,
+            rateLimits = {},
             lastAlertTs = 0,
             lastReportTs = 0,
             lastSentEpoch = 0,
@@ -10150,8 +10170,37 @@ local function initExtendedModules()
             fastPollUntil = 0,
             firstReportDone = false,
             lastHttpOk = nil,
-            menuSilent = false,
+            menuSilentCount = 0,
+            reportInFlight = false,
+            testInFlight = false,
+            pollInFlight = false,
+            menuPollInFlight = false,
+            cachedToken = nil,
+            cachedAuthHdr = nil,
         }
+
+        local function normBotToken(raw)
+            return (tostring(raw or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("^[Bb][Oo][Tt]%s+", ""))
+        end
+
+        local function getAuthHdr()
+            local tok = normBotToken(extState.discord.botToken)
+            if tok ~= botRT.cachedToken then
+                botRT.cachedToken = tok
+                botRT.cachedAuthHdr = (tok ~= "") and { ["Authorization"] = "Bot " .. tok } or nil
+            end
+            return botRT.cachedAuthHdr
+        end
+
+        extState.fn.onDiscordTargetChanged = function()
+            botRT.lastCmdMsgId = nil
+            botRT.cachedToken = nil
+            botRT.cachedAuthHdr = nil
+            if extState.discordMenu then
+                extState.discordMenu.msgId = nil
+                extState.discordMenu.lastCounts = {}
+            end
+        end
 
         local function fmtDuration(sec)
             local s = math.max(0, math.floor(tonumber(sec) or 0))
@@ -10319,10 +10368,10 @@ local function initExtendedModules()
                 return
             end
             local d = extState.discord
-            if type(dec.webhookUrl) == "string" then d.webhookUrl = dec.webhookUrl end
-            if type(dec.botToken) == "string" then d.botToken = dec.botToken end
-            if type(dec.channelId) == "string" then d.channelId = dec.channelId end
-            if type(dec.allowedUserId) == "string" then d.allowedUserId = dec.allowedUserId end
+            if type(dec.webhookUrl) == "string" then d.webhookUrl = (dec.webhookUrl:gsub("^%s+", ""):gsub("%s+$", "")) end
+            if type(dec.botToken) == "string" then d.botToken = normBotToken(dec.botToken) end
+            if type(dec.channelId) == "string" then d.channelId = (dec.channelId:gsub("[^%d]", "")) end
+            if type(dec.allowedUserId) == "string" then d.allowedUserId = (dec.allowedUserId:gsub("[^%d]", "")) end
             if type(dec.reportEnabled) == "boolean" then d.reportEnabled = dec.reportEnabled end
             if type(dec.remoteEnabled) == "boolean" then d.remoteEnabled = dec.remoteEnabled end
             if type(dec.alertsEnabled) == "boolean" then d.alertsEnabled = dec.alertsEnabled end
@@ -10332,8 +10381,9 @@ local function initExtendedModules()
             if type(dec.showIntervalGains) == "boolean" then d.showIntervalGains = dec.showIntervalGains end
             if type(dec.goalAlerts) == "boolean" then d.goalAlerts = dec.goalAlerts end
             if type(dec.showPreview) == "boolean" then d.showPreview = dec.showPreview end
-            if type(dec.intervalIdx) == "number" and extState.discordIntervals[dec.intervalIdx] then
-                d.intervalIdx = dec.intervalIdx
+            if type(dec.intervalIdx) == "number" then
+                local idx = math.floor(dec.intervalIdx)
+                if extState.discordIntervals[idx] then d.intervalIdx = idx end
             end
             if cfgApi.btns.DiscWebhookBox then cfgApi.btns.DiscWebhookBox.Text = d.webhookUrl end
             if cfgApi.btns.DiscBotBox then cfgApi.btns.DiscBotBox.Text = d.botToken end
@@ -10363,9 +10413,31 @@ local function initExtendedModules()
             return nil
         end
 
+        local function getHeaderCI(headers, target)
+            if type(headers) ~= "table" then return nil end
+            local tl = string.lower(target)
+            for k, v in pairs(headers) do
+                if type(k) == "string" and string.lower(k) == tl then return v end
+            end
+            return nil
+        end
+
+        local function getRateBucket(method, url)
+            if url:find("/webhooks/", 1, true) then return "wh" end
+            if url:find("/reactions/", 1, true) then return "react" end
+            if url:find("/messages", 1, true) then
+                if method == "GET" then return "msgs_get" end
+                if method == "PATCH" then return "menu_edit" end
+                if method == "POST" then return "msgs_send" end
+            end
+            return "other"
+        end
+
         local function discordHttp(method, url, extraHeaders, bodyTbl)
             if not reqFn then return false, 0, "No HTTP request() in executor" end
-            if os.clock() < botRT.rateLimitUntil then
+            local bucket = getRateBucket(method, url)
+            local nowClk = os.clock()
+            if nowClk < (botRT.rateLimits[bucket] or 0) then
                 return false, 429, "Rate-limited briefly"
             end
             local hdrs = { ["Content-Type"] = "application/json" }
@@ -10374,7 +10446,9 @@ local function initExtendedModules()
             end
             local bodyStr = nil
             if bodyTbl ~= nil then
-                bodyStr = HttpService:JSONEncode(bodyTbl)
+                local okE, enc = pcall(HttpService.JSONEncode, HttpService, bodyTbl)
+                if not okE then return false, 0, "JSON encode failed" end
+                bodyStr = enc
             elseif method == "PUT" then
                 bodyStr = "" -- Discord reaction PUT expects an empty body with Content-Length: 0
             end
@@ -10387,15 +10461,23 @@ local function initExtendedModules()
             if not ok or type(res) ~= "table" then
                 return false, 0, tostring(res)
             end
-            local code = tonumber(res.StatusCode) or 0
+            local code = tonumber(res.StatusCode or res.Status) or 0
             local dec = nil
             if type(res.Body) == "string" and #res.Body > 0 then
                 local okJ, j = pcall(HttpService.JSONDecode, HttpService, res.Body)
                 if okJ then dec = j end
             end
             if code == 429 then
-                local ra = (type(dec) == "table" and tonumber(dec.retry_after)) or 4
-                botRT.rateLimitUntil = os.clock() + ra + 0.5
+                local ra = (type(dec) == "table" and tonumber(dec.retry_after))
+                    or tonumber(getHeaderCI(res.Headers, "retry-after"))
+                    or 2.5
+                botRT.rateLimits[bucket] = os.clock() + ra + 0.15
+            else
+                local rem = tonumber(getHeaderCI(res.Headers, "x-ratelimit-remaining"))
+                if rem == 0 then
+                    local resetAfter = tonumber(getHeaderCI(res.Headers, "x-ratelimit-reset-after")) or 0.5
+                    botRT.rateLimits[bucket] = os.clock() + resetAfter + 0.05
+                end
             end
             return (code >= 200 and code < 300), code, dec or res.Body
         end
@@ -10403,7 +10485,8 @@ local function initExtendedModules()
         local function sendDiscordPayload(payload, useLiveEdit, replyToMsgId, preferBot)
             local d = extState.discord
             local wh = normWebhookUrl(d.webhookUrl)
-            local hasBot = (d.botToken ~= "" and d.channelId ~= "")
+            local tok = normBotToken(d.botToken)
+            local hasBot = (tok ~= "" and d.channelId ~= "")
 
             local function finishSend(ok, msg, col)
                 botRT.lastHttpOk = ok
@@ -10415,14 +10498,15 @@ local function initExtendedModules()
 
             local function sendViaBot()
                 local baseUrl = string.format("https://discord.com/api/v10/channels/%s/messages", d.channelId)
-                local authHdr = { ["Authorization"] = "Bot " .. d.botToken }
+                local authHdr = getAuthHdr()
                 if useLiveEdit and d.liveMsgId and d.liveViaBot then
                     local okP, codeP = discordHttp("PATCH", baseUrl .. "/" .. tostring(d.liveMsgId), authHdr, payload)
                     if okP then
                         finishSend(true, "Discord: Edited single card in place (200 OK)", THEME.SuccessText)
                         return true, codeP
                     elseif codeP == 404 then
-                        d.liveMsgId = nil
+                        d.liveMsgId = nil; d.liveViaBot = false
+                        saveSessionState()
                     else
                         finishSend(false, "Discord: Bot PATCH HTTP " .. tostring(codeP), THEME.WarningBorder)
                         return false, codeP
@@ -10435,6 +10519,7 @@ local function initExtendedModules()
                 if ok and useLiveEdit and type(dec) == "table" and type(dec.id) == "string" then
                     d.liveMsgId = dec.id
                     d.liveViaBot = true
+                    saveSessionState()
                 end
                 finishSend(ok, ok and ("Discord: Bot report posted (" .. tostring(code) .. ")") or ("Discord: Bot HTTP " .. tostring(code)),
                     ok and THEME.SuccessText or THEME.DangerText)
@@ -10450,7 +10535,8 @@ local function initExtendedModules()
                         finishSend(true, "Discord: Edited single card in place (200 OK)", THEME.SuccessText)
                         return true, codeP
                     elseif codeP == 404 then
-                        d.liveMsgId = nil
+                        d.liveMsgId = nil; d.liveViaBot = false
+                        saveSessionState()
                     else
                         finishSend(false, "Discord: Webhook PATCH HTTP " .. tostring(codeP), THEME.WarningBorder)
                         return false, codeP
@@ -10462,9 +10548,13 @@ local function initExtendedModules()
                     if useLiveEdit and type(dec) == "table" and type(dec.id) == "string" then
                         d.liveMsgId = dec.id
                         d.liveViaBot = false
+                        saveSessionState()
                     end
                     finishSend(true, "Discord: New report posted (" .. tostring(code) .. ")", THEME.SuccessText)
                     return true, code
+                end
+                if hasBot and (code == 401 or code == 403 or code == 404) then
+                    return sendViaBot()
                 end
                 finishSend(false, "Discord: Webhook HTTP " .. tostring(code), THEME.DangerText)
                 return false, code
@@ -10476,11 +10566,11 @@ local function initExtendedModules()
 
         local function reactDiscordAck(msgId, emojiEnc)
             local d = extState.discord
-            if not (msgId and d.botToken ~= "" and d.channelId ~= "") then return end
+            if not (msgId and normBotToken(d.botToken) ~= "" and d.channelId ~= "") then return end
             task.spawn(function()
                 local url = string.format("https://discord.com/api/v10/channels/%s/messages/%s/reactions/%s/@me",
                     d.channelId, tostring(msgId), emojiEnc or "%E2%9C%85")
-                discordHttp("PUT", url, { ["Authorization"] = "Bot " .. d.botToken }, nil)
+                discordHttp("PUT", url, getAuthHdr(), nil)
             end)
         end
 
@@ -10627,19 +10717,26 @@ local function initExtendedModules()
 
             -- Stat tiles (3 per row): value, rate per hour, gain this session
             local statSpecs = {
-                { key = "BT",  name = "BT",     val = lt.bt or 0,     sess = lt.btSess or 0,  rateHr = (lt.btRate or 0) * 3600 },
-                { key = "FS",  name = "FS",     val = lt.fs or 0,     sess = lt.fsSess or 0,  rateHr = (lt.fsRate or 0) * 3600 },
-                { key = "PS",  name = "PS",     val = lt.ps or 0,     sess = lt.psSess or 0,  rateHr = (lt.psRate or 0) * 3600 },
-                { key = "MS",  name = "MS",     val = lt.ms or 0,     sess = lt.msSess or 0,  rateHr = (lt.msRate or 0) * 3600 },
-                { key = "JF",  name = "JF",     val = lt.jf or 0,     sess = lt.jfSess or 0,  rateHr = (lt.jfRate or 0) * 3600 },
-                { key = "TOK", name = "Tokens", val = lt.tok or 0,    sess = lt.tokSess or 0, rateHr = (lt.tokRate or 0) * 3600 },
-                { key = "SHD", name = "Shards", val = lt.shards or 0, sess = lt.shdSess or 0, rateHr = lt.shdRateHr or 0 },
+                { key = "BT",  snapKey = "bt",     name = "BT",     val = lt.bt or 0,     sess = lt.btSess or 0,  rateHr = (lt.btRate or 0) * 3600 },
+                { key = "FS",  snapKey = "fs",     name = "FS",     val = lt.fs or 0,     sess = lt.fsSess or 0,  rateHr = (lt.fsRate or 0) * 3600 },
+                { key = "PS",  snapKey = "ps",     name = "PS",     val = lt.ps or 0,     sess = lt.psSess or 0,  rateHr = (lt.psRate or 0) * 3600 },
+                { key = "MS",  snapKey = "ms",     name = "MS",     val = lt.ms or 0,     sess = lt.msSess or 0,  rateHr = (lt.msRate or 0) * 3600 },
+                { key = "JF",  snapKey = "jf",     name = "JF",     val = lt.jf or 0,     sess = lt.jfSess or 0,  rateHr = (lt.jfRate or 0) * 3600 },
+                { key = "TOK", snapKey = "tok",    name = "Tokens", val = lt.tok or 0,    sess = lt.tokSess or 0, rateHr = (lt.tokRate or 0) * 3600 },
+                { key = "SHD", snapKey = "shards", name = "Shards", val = lt.shards or 0, sess = lt.shdSess or 0, rateHr = lt.shdRateHr or 0 },
             }
             local statFields, compactStats, plainStats = {}, {}, {}
+            local lastSnap = (d.showIntervalGains ~= false and botRT.lastReportSnap) or nil
             local function addStat(st, withSub)
                 local sub = {}
                 if withSub and st.rateHr > 0 then table.insert(sub, "+" .. fmtRateVal(st.rateHr) .. "/h") end
                 if withSub and st.sess > 0 then table.insert(sub, "+" .. fmtNum(st.sess) .. " session") end
+                if withSub and lastSnap and type(lastSnap[st.snapKey]) == "number" then
+                    local ivDelta = st.val - lastSnap[st.snapKey]
+                    if ivDelta > 0 and ivDelta < st.sess then
+                        table.insert(sub, "+" .. fmtNum(ivDelta) .. " last")
+                    end
+                end
                 table.insert(statFields, { name = st.name, value = "**" .. fmtNum(st.val) .. "**" .. ((#sub > 0) and ("\n" .. table.concat(sub, "\n")) or ""), inline = true })
                 table.insert(compactStats, string.format("**%s** `%s`%s", st.name, fmtNum(st.val), (#sub > 0) and (DOT .. table.concat(sub, DOT)) or ""))
                 table.insert(plainStats, string.format("%-6s %s%s", st.name, fmtNum(st.val), (#sub > 0) and ("  " .. table.concat(sub, "  ")) or ""))
@@ -10812,7 +10909,9 @@ local function initExtendedModules()
                     fmtDuration(upSec), lastStr, botRT.hops or 0, (botRT.hops == 1) and "hop" or "hops")
             end
             if pCard then pCard.Visible = (d.showPreview ~= false) end
-            if d.showPreview ~= false and pLbl then
+            -- Only rebuild the heavy preview embed when Settings is visible AND the Discord group is expanded
+            local cardExpanded = pCard and pCard.Parent and pCard.Parent.Visible
+            if d.showPreview ~= false and pLbl and pageSettings.Visible and cardExpanded then
                 local _, dynCol, prevTxt = buildReportModel(nil, nil)
                 if pBar then
                     local r = math.floor(dynCol / 65536) % 256
@@ -10825,9 +10924,13 @@ local function initExtendedModules()
         end
 
         extState.fn.sendDiscordStatus = function(title)
+            if botRT.reportInFlight then return false, 0 end
+            botRT.reportInFlight = true
             botRT.firstReportDone = true
             botRT.lastReportTs = tick()
-            local ok, code = sendDiscordPayload(buildStatsPayload(title, 0x3B82F6), extState.discord.liveEdit)
+            local okCall, ok, code = pcall(sendDiscordPayload, buildStatsPayload(title, 0x3B82F6), extState.discord.liveEdit)
+            botRT.reportInFlight = false
+            if not okCall then return false, 0 end
             if ok then
                 botRT.lastReportSnap = snapTelemetry(extState.liveTelemetry)
                 saveSessionState()
@@ -10838,7 +10941,7 @@ local function initExtendedModules()
 
         extState.fn.sendDiscordAlert = function(title, desc, colorInt, fields)
             local d = extState.discord
-            if not (normWebhookUrl(d.webhookUrl) or (d.botToken ~= "" and d.channelId ~= "")) then return end
+            if not (normWebhookUrl(d.webhookUrl) or (normBotToken(d.botToken) ~= "" and d.channelId ~= "")) then return end
             local now = tick()
             botRT.alertLastByTitle = botRT.alertLastByTitle or {}
             local key = tostring(title or "alert")
@@ -10866,56 +10969,70 @@ local function initExtendedModules()
         end
 
         extState.fn.testDiscord = function()
+            if botRT.testInFlight then return end
             local d = extState.discord
             local wh = normWebhookUrl(d.webhookUrl)
-            local hasBotTok = d.botToken ~= ""
+            local hasBotTok = normBotToken(d.botToken) ~= ""
             local hasChan = d.channelId ~= ""
             if not (wh or (hasBotTok and hasChan)) then
                 setDiscStatus("Discord: Enter a valid Webhook URL (or Bot Token + Channel ID) first.", THEME.WarningBorder)
                 return
             end
+            botRT.testInFlight = true
             setDiscStatus("Discord: Verifying Webhook & Bot connection...", THEME.AccentBright)
 
-            local whOk = true
-            if wh then
-                whOk = sendDiscordPayload(buildStatsPayload("SPTS Hub • Webhook Test", 0x3B82F6), false, nil, false)
-            end
-
-            local botTag, botErr = nil, nil
-            if hasBotTok then
-                local okMe, codeMe, decMe = discordHttp("GET", "https://discord.com/api/v10/users/@me", { ["Authorization"] = "Bot " .. d.botToken }, nil)
-                if okMe and type(decMe) == "table" and decMe.username then
-                    botTag = "@" .. tostring(decMe.username)
-                    if hasChan then
-                        local okCh, codeCh = discordHttp("GET", string.format("https://discord.com/api/v10/channels/%s/messages?limit=1", d.channelId),
-                            { ["Authorization"] = "Bot " .. d.botToken }, nil)
-                        if not okCh then
-                            botErr = "Channel HTTP " .. tostring(codeCh)
-                        elseif not wh then
-                            sendDiscordPayload(buildStatsPayload("SPTS Hub • Bot Test Report", 0x22C55E), false, nil, true)
-                        end
-                    else
-                        botErr = "missing Channel ID"
-                    end
-                else
-                    botErr = "Bot HTTP " .. tostring(codeMe)
+            -- Run webhook and bot checks in parallel to cut Test latency roughly in half
+            local pending = (wh and 1 or 0) + (hasBotTok and 1 or 0)
+            local whOk, botTag, botErr = true, nil, nil
+            local function finishOne()
+                pending -= 1
+                if pending > 0 then return end
+                botRT.testInFlight = false
+                if botErr then
+                    setDiscStatus("Discord: " .. (wh and (whOk and "Webhook OK, " or "Webhook ERR, ") or "") .. botErr, THEME.DangerText)
+                elseif botTag and wh then
+                    setDiscStatus(string.format("Discord: Webhook %s + Bot %s OK!", whOk and "OK" or "ERR", botTag), whOk and THEME.SuccessText or THEME.WarningBorder)
+                elseif botTag then
+                    setDiscStatus(string.format("Discord: Bot %s connected & ready!", botTag), THEME.SuccessText)
+                elseif whOk then
+                    setDiscStatus("Discord: Webhook connected OK!", THEME.SuccessText)
                 end
             end
 
-            if botErr then
-                setDiscStatus("Discord: " .. (wh and (whOk and "Webhook OK, " or "Webhook ERR, ") or "") .. botErr, THEME.DangerText)
-            elseif botTag and wh then
-                setDiscStatus(string.format("Discord: Webhook %s + Bot %s OK!", whOk and "OK" or "ERR", botTag), whOk and THEME.SuccessText or THEME.WarningBorder)
-            elseif botTag then
-                setDiscStatus(string.format("Discord: Bot %s connected & ready!", botTag), THEME.SuccessText)
-            elseif whOk then
-                setDiscStatus("Discord: Webhook connected OK!", THEME.SuccessText)
+            if wh then
+                task.spawn(function()
+                    local okC, okS = pcall(sendDiscordPayload, buildStatsPayload("SPTS Hub • Webhook Test", 0x3B82F6), false, nil, false)
+                    whOk = okC and okS
+                    finishOne()
+                end)
+            end
+            if hasBotTok then
+                task.spawn(function()
+                    local hdr = getAuthHdr()
+                    local okMe, codeMe, decMe = discordHttp("GET", "https://discord.com/api/v10/users/@me", hdr, nil)
+                    if okMe and type(decMe) == "table" and decMe.username then
+                        botTag = "@" .. tostring(decMe.username)
+                        if hasChan then
+                            local okCh, codeCh = discordHttp("GET", string.format("https://discord.com/api/v10/channels/%s/messages?limit=1", d.channelId), hdr, nil)
+                            if not okCh then
+                                botErr = "Channel HTTP " .. tostring(codeCh)
+                            elseif not wh then
+                                sendDiscordPayload(buildStatsPayload("SPTS Hub • Bot Test Report", 0x22C55E), false, nil, true)
+                            end
+                        else
+                            botErr = "missing Channel ID"
+                        end
+                    else
+                        botErr = "Bot HTTP " .. tostring(codeMe)
+                    end
+                    finishOne()
+                end)
             end
         end
 
         local function replyRemote(title, msg, col, replyMsgId, fieldsTbl)
             -- Dashboard toggle presses run silently; the in-place menu edit is the confirmation
-            if botRT.menuSilent then return title, msg, col end
+            if (botRT.menuSilentCount or 0) > 0 then return title, msg, col end
             local embed = {
                 title = title,
                 description = msg,
@@ -11219,8 +11336,8 @@ local function initExtendedModules()
                 return replyRemote("Hub Resumed", "All active farming/zone toggles resumed.", 0x22C55E, replyMsgId)
 
             elseif cmd == "!hop" then
-                local maxMap = { ["1"] = 1, ["2"] = 2, ["4"] = 4, any = 999, smallest = 999, all = 999 }
-                local maxOverride = a1 and maxMap[a1] or nil
+                local maxMap = { any = 999, smallest = 999, all = 999 }
+                local maxOverride = a1 and (maxMap[a1] or (tonumber(a1) and math.max(1, math.floor(tonumber(a1))))) or nil
                 local desc = maxOverride and string.format("Scanning for server with <= %s player(s)...", maxOverride == 999 and "any" or tostring(maxOverride))
                     or "Scanning & switching to a low-pop server..."
                 reactDiscordAck(replyMsgId)
@@ -11245,6 +11362,8 @@ local function initExtendedModules()
                 "1\u{FE0F}\u{20E3}", "2\u{FE0F}\u{20E3}", "3\u{FE0F}\u{20E3}",
                 "4\u{FE0F}\u{20E3}", "5\u{FE0F}\u{20E3}", "6\u{FE0F}\u{20E3}",
             }
+            local KEYCAP_INDEX = {}
+            for i, kc in ipairs(KEYCAPS) do KEYCAP_INDEX[kc] = i end
             local MENU_TTL = 120
 
             local function onOff(v) return v and "`[ON]`" or "`[OFF]`" end
@@ -11360,11 +11479,11 @@ local function initExtendedModules()
                 return string.format("https://discord.com/api/v10/channels/%s/messages%s", extState.discord.channelId, suffix or "")
             end
             local function authHdr()
-                return { ["Authorization"] = "Bot " .. extState.discord.botToken }
+                return getAuthHdr()
             end
             local function hasBot()
                 local d = extState.discord
-                return d.botToken ~= "" and d.channelId ~= ""
+                return normBotToken(d.botToken) ~= "" and d.channelId ~= ""
             end
             local function urlEnc(str)
                 return (str:gsub("[^%w%-_%.~]", function(c) return string.format("%%%02X", string.byte(c)) end))
@@ -11384,26 +11503,25 @@ local function initExtendedModules()
                 m.msgId = newId
                 m.expiresAt = os.clock() + MENU_TTL
                 m.lastCounts = {}
-                m.busy = true
+                m.busy = false
                 botRT.fastPollUntil = math.max(botRT.fastPollUntil, tick() + MENU_TTL)
+                -- Delete previous menu in parallel so seeding starts immediately (saves ~0.6s)
+                if oldId and oldId ~= newId then
+                    task.spawn(discordHttp, "DELETE", chanUrl("/" .. oldId), authHdr(), nil)
+                end
                 task.spawn(function()
-                    -- Remove the previous dashboard so only one live menu is in the channel (own message; no perms needed)
-                    if oldId and oldId ~= newId then
-                        discordHttp("DELETE", chanUrl("/" .. oldId), authHdr(), nil)
-                        task.wait(0.35)
-                    end
-                    -- Seed 1..6 once, ~350ms apart; retry once after a 429 back-off
+                    -- Seed 1..6 ~220ms apart; respect exact per-route bucket backoff on 429
                     for i = 1, #KEYCAPS do
                         if m.msgId ~= newId then break end
                         local rUrl = chanUrl("/" .. newId .. "/reactions/" .. urlEnc(KEYCAPS[i]) .. "/@me")
                         local okR, codeR = discordHttp("PUT", rUrl, authHdr(), nil)
                         if not okR and codeR == 429 then
-                            task.wait(math.max(0.5, botRT.rateLimitUntil - os.clock()))
+                            task.wait(math.max(0.25, (botRT.rateLimits.react or 0) - os.clock()))
                             discordHttp("PUT", rUrl, authHdr(), nil)
                         end
-                        task.wait(0.35)
+                        local waitAfter = math.max(0.22, (botRT.rateLimits.react or 0) - os.clock())
+                        task.wait(waitAfter)
                     end
-                    if m.msgId == newId then m.busy = false end
                 end)
                 return true
             end
@@ -11441,9 +11559,9 @@ local function initExtendedModules()
                         if b.info then
                             pcall(handleDiscordCommand, cmdStr, fromMsgId)
                         else
-                            botRT.menuSilent = true
+                            botRT.menuSilentCount = (botRT.menuSilentCount or 0) + 1
                             local okC, errC = pcall(handleDiscordCommand, cmdStr, nil)
-                            botRT.menuSilent = false
+                            botRT.menuSilentCount = math.max(0, (botRT.menuSilentCount or 1) - 1)
                             if not okC then warn("[SPTS] Discord menu action failed: " .. tostring(errC)) end
                         end
                     end
@@ -11471,7 +11589,7 @@ local function initExtendedModules()
                 local hitIdx, hitName, hitUsers = nil, nil, 0
                 for _, r in ipairs(dec.reactions) do
                     local name = type(r) == "table" and r.emoji and r.emoji.name
-                    local idx = name and table.find(KEYCAPS, name)
+                    local idx = name and KEYCAP_INDEX[name]
                     if idx then
                         -- Users other than the bot itself that currently hold this reaction
                         local users = math.max(0, (tonumber(r.count) or 0) - ((r.me == true) and 1 or 0))
@@ -11503,7 +11621,7 @@ local function initExtendedModules()
 
         loadDiscordConfig()
 
-        -- Periodic Stats Reporter + Adaptive Bot Remote Poller (2.5s active burst / 5s idle)
+        -- Periodic Stats Reporter + Async Non-Blocking Bot Poller (1.8s active / 3.5s idle) & Menu Poller (0.9s)
         task.spawn(function()
             local lastPollTs = 0
             local lastMenuPollTs = 0
@@ -11511,10 +11629,12 @@ local function initExtendedModules()
             while ScreenGui.Parent and not isTornDown do
                 local d = extState.discord
                 local now = tick()
+                local tok = normBotToken(d.botToken)
+                local hasBot = (tok ~= "" and d.channelId ~= "")
                 if not startupSent and (now - botRT.sessionStartTs) >= 2.8 then
                     startupSent = true
-                    if d.alertsEnabled and (normWebhookUrl(d.webhookUrl) or (d.botToken ~= "" and d.channelId ~= "")) then
-                        extState.fn.sendDiscordAlert(
+                    if d.alertsEnabled and (normWebhookUrl(d.webhookUrl) or hasBot) then
+                        task.spawn(extState.fn.sendDiscordAlert,
                             "Session Active",
                             string.format("Hub loaded on server `%s` (%d plr) • Profile: `%s`",
                                 string.sub(game.JobId or "?", 1, 8), #Players:GetPlayers(), tostring(extState.activeProfile)),
@@ -11522,65 +11642,78 @@ local function initExtendedModules()
                         )
                     end
                 end
-                if d.reportEnabled then
+                if d.reportEnabled and not botRT.reportInFlight then
                     local ivOpt = extState.discordIntervals[d.intervalIdx] or extState.discordIntervals[2]
                     local ivSec = ivOpt.sec or 300
                     -- Wait 4.0s on startup so Session Active & live stat rates populate before the initial report
                     local readyFirst = (not botRT.firstReportDone) and ((now - botRT.sessionStartTs) >= 4.0) and GH.statsReady
                     local readyInterval = botRT.firstReportDone and ((now - botRT.lastReportTs) >= ivSec)
                     if readyFirst or readyInterval then
-                        local okR = extState.fn.sendDiscordStatus(nil)
-                        if not okR then
-                            -- Retry shortly after transient 429/network error instead of skipping a full interval
-                            botRT.lastReportTs = tick() - math.max(0, ivSec - 12)
-                        end
+                        task.spawn(function()
+                            local okR = extState.fn.sendDiscordStatus(nil)
+                            if not okR then
+                                -- Retry shortly after transient 429/network error instead of skipping a full interval
+                                botRT.lastReportTs = tick() - math.max(0, ivSec - 12)
+                            end
+                        end)
                     end
                 end
                 local menuLive = extState.discordMenu and extState.discordMenu.msgId and os.clock() < extState.discordMenu.expiresAt
-                local pollEvery = (now < botRT.fastPollUntil or menuLive) and 2.5 or 5.0
-                if d.remoteEnabled and d.botToken ~= "" and d.channelId ~= "" and (now - lastPollTs) >= pollEvery then
+                local pollEvery = (now < botRT.fastPollUntil or menuLive) and 1.8 or 3.5
+                if d.remoteEnabled and hasBot and not botRT.pollInFlight and (now - lastPollTs) >= pollEvery then
                     lastPollTs = now
-                    local url
-                    if not botRT.lastCmdMsgId then
-                        url = string.format("https://discord.com/api/v10/channels/%s/messages?limit=1", d.channelId)
-                    else
-                        url = string.format("https://discord.com/api/v10/channels/%s/messages?limit=5&after=%s", d.channelId, botRT.lastCmdMsgId)
-                    end
-                    local ok, code, msgs = discordHttp("GET", url, { ["Authorization"] = "Bot " .. d.botToken }, nil)
-                    if ok and type(msgs) == "table" and #msgs > 0 then
-                        if not botRT.lastCmdMsgId then
-                            -- Anchor to latest message so historical chat commands aren't re-executed
-                            botRT.lastCmdMsgId = msgs[1].id
-                            setDiscStatus("Discord: Bot Remote listening (send ! for mobile menu)", THEME.SuccessText)
-                        else
-                            for i = #msgs, 1, -1 do
-                                local m = msgs[i]
-                                if type(m) == "table" and type(m.id) == "string" then
-                                    botRT.lastCmdMsgId = m.id
-                                    local isBot = m.author and (m.author.bot == true)
-                                    local authId = m.author and tostring(m.author.id or "") or ""
-                                    local userOk = (d.allowedUserId == "") or (authId == d.allowedUserId)
-                                    if not isBot and userOk and type(m.content) == "string" then
-                                        handleDiscordCommand(m.content, m.id)
+                    botRT.pollInFlight = true
+                    local pollChan = d.channelId
+                    local pollAfter = botRT.lastCmdMsgId
+                    local hdr = getAuthHdr()
+                    task.spawn(function()
+                        local url = (not pollAfter)
+                            and string.format("https://discord.com/api/v10/channels/%s/messages?limit=1", pollChan)
+                            or string.format("https://discord.com/api/v10/channels/%s/messages?limit=5&after=%s", pollChan, pollAfter)
+                        local ok, code, msgs = discordHttp("GET", url, hdr, nil)
+                        if d.channelId == pollChan then
+                            if ok and type(msgs) == "table" and #msgs > 0 then
+                                if not botRT.lastCmdMsgId then
+                                    -- Anchor to latest message so historical chat commands aren't re-executed
+                                    botRT.lastCmdMsgId = msgs[1].id
+                                    setDiscStatus("Discord: Bot Remote listening (send ! for mobile menu)", THEME.SuccessText)
+                                else
+                                    for i = #msgs, 1, -1 do
+                                        local m = msgs[i]
+                                        if type(m) == "table" and type(m.id) == "string" then
+                                            botRT.lastCmdMsgId = m.id
+                                            local isBot = m.author and (m.author.bot == true)
+                                            local authId = m.author and tostring(m.author.id or "") or ""
+                                            local userOk = (d.allowedUserId == "") or (authId == d.allowedUserId)
+                                            if not isBot and userOk and type(m.content) == "string" then
+                                                handleDiscordCommand(m.content, m.id)
+                                            end
+                                        end
                                     end
                                 end
+                            elseif ok and not botRT.lastCmdMsgId then
+                                botRT.lastCmdMsgId = "0"
+                                setDiscStatus("Discord: Bot Remote ready (send ! for mobile menu)", THEME.SuccessText)
+                            elseif not ok then
+                                setDiscStatus("Discord: Bot poll HTTP " .. tostring(code), THEME.DangerText)
                             end
                         end
-                    elseif ok and not botRT.lastCmdMsgId then
-                        botRT.lastCmdMsgId = "0"
-                        setDiscStatus("Discord: Bot Remote ready (send ! for mobile menu)", THEME.SuccessText)
-                    elseif not ok then
-                        setDiscStatus("Discord: Bot poll HTTP " .. tostring(code), THEME.DangerText)
-                    end
+                        botRT.pollInFlight = false
+                    end)
                 end
-                -- Mobile `!` dashboard: one GET every 1.2s while it is open, so taps react quickly
-                if d.remoteEnabled and extState.fn.discMenuPoll and extState.discordMenu and extState.discordMenu.msgId
-                    and (tick() - lastMenuPollTs) >= 1.2 then
-                    lastMenuPollTs = tick()
-                    local okMP, errMP = pcall(extState.fn.discMenuPoll)
-                    if not okMP then warn("[SPTS] Discord menu poll failed: " .. tostring(errMP)) end
+                -- Mobile `!` dashboard: async GET every 0.9s while open so taps respond fast without blocking commands
+                if d.remoteEnabled and hasBot and not botRT.menuPollInFlight
+                    and extState.fn.discMenuPoll and extState.discordMenu and extState.discordMenu.msgId
+                    and (now - lastMenuPollTs) >= 0.9 then
+                    lastMenuPollTs = now
+                    botRT.menuPollInFlight = true
+                    task.spawn(function()
+                        local okMP, errMP = pcall(extState.fn.discMenuPoll)
+                        if not okMP then warn("[SPTS] Discord menu poll failed: " .. tostring(errMP)) end
+                        botRT.menuPollInFlight = false
+                    end)
                 end
-                task.wait(0.25)
+                task.wait(0.2)
             end
         end)
     end
