@@ -567,11 +567,11 @@ end
 local isTornDown = false
 local teardownAll = nil
 
-local CoolGUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.7/library.lua"))()
+local CoolGUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.10/library.lua"))()
 local UI = CoolGUI.new({
     title          = "SPTS Utility",
     subtitle       = "SPTS",
-    version        = "v3.7",
+    version        = "v3.10",
     glyph          = "S",
     guiName        = "WaypointUI",
     configFolder   = "SPTS_Utility_UI",
@@ -627,10 +627,9 @@ setmetatable(SideFooter, {
     end,
 })
 
--- === COMPONENT FACTORY (Cool GUI v3.2 Adapters) ===
+-- === COMPONENT FACTORY (thin adapters over Cool GUI groups and rows) ===
 local tabs = {}
 local pageToTab = {}
-local sptsGroups = {}
 
 local function addNavCategory(title, _order)
     return UI:addCategory(title)
@@ -640,230 +639,31 @@ local function selectTab(tabObj)
     if tabObj and tabObj.select then tabObj:select() end
 end
 
-local function createTab(name, _order, catObj)
-    local tabApi = UI:addTab(name, catObj)
+local function createTab(name, _order, catObj, icon)
+    local tabApi = UI:addTab(name, catObj, { icon = icon })
     local page = tabApi.frame
     pageToTab[page] = tabApi
-    sptsGroups[page] = {}
     table.insert(tabs, tabApi)
     return page
 end
 
 local function createGroup(parent, order, headerTitle, defaultExpanded)
-    local group = Instance.new("Frame")
-    group.Size = UDim2.new(1, 0, 0, 0)
-    group.AutomaticSize = Enum.AutomaticSize.Y
-    group.BackgroundColor3 = THEME.GroupBg
-    group.BorderSizePixel = 0
-    group.LayoutOrder = order
-    group.Parent = parent
-    addCorner(group, 10)
-    addStroke(group, THEME.BorderSoft, 1)
-    UI:bindSurface(group, "BackgroundColor3", "GroupBg")
-
-    local layout = Instance.new("UIListLayout")
-    layout.Padding = UDim.new(0, 0)
-    layout.SortOrder = Enum.SortOrder.LayoutOrder
-    layout.Parent = group
-
-    local itemCount = 0
-    local headerBtn, chev = nil, nil
-    local expanded = (defaultExpanded ~= false)
-    local rowEntries = {}
-    local headerKey = string.lower(tostring(headerTitle or ""))
-
-    local function syncExpandedState()
-        if chev then tween(chev, { Rotation = expanded and 0 or 180 }, 0.15) end
-        for _, ch in ipairs(group:GetChildren()) do
-            if ch:IsA("GuiObject") and ch ~= headerBtn then
-                ch.Visible = expanded
-            end
-        end
-    end
-
-    if headerTitle and headerTitle ~= "" then
-        headerBtn = Instance.new("TextButton")
-        headerBtn.Size = UDim2.new(1, 0, 0, 34)
-        headerBtn.BackgroundTransparency = 1
-        headerBtn.Text = ""
-        headerBtn.AutoButtonColor = false
-        headerBtn.LayoutOrder = 0
-        headerBtn.Parent = group
-        addCorner(headerBtn, 10)
-
-        local hLbl = Instance.new("TextLabel")
-        hLbl.Size = UDim2.new(1, -40, 1, 0)
-        hLbl.Position = UDim2.new(0, 14, 0, 0)
-        hLbl.BackgroundTransparency = 1
-        hLbl.Text = headerTitle
-        hLbl.TextXAlignment = Enum.TextXAlignment.Left
-        hLbl.TextColor3 = THEME.TextMuted
-        hLbl.Font = Enum.Font.BuilderSansBold
-        hLbl.TextSize = 12
-        hLbl.Parent = headerBtn
-
-        chev = Instance.new("TextLabel")
-        chev.Size = UDim2.new(0, 16, 1, 0)
-        chev.Position = UDim2.new(1, -24, 0, 0)
-        chev.BackgroundTransparency = 1
-        chev.Text = "^"
-        chev.Rotation = expanded and 0 or 180
-        chev.TextColor3 = THEME.TextMuted
-        chev.Font = Enum.Font.BuilderSansMedium
-        chev.TextSize = 11
-        chev.Parent = headerBtn
-
-        headerBtn.Activated:Connect(function()
-            closeDropdown()
-            expanded = not expanded
-            syncExpandedState()
-        end)
-        headerBtn.MouseEnter:Connect(function()
-            tween(hLbl, { TextColor3 = THEME.TextPrimary }, 0.12)
-            tween(chev, { TextColor3 = THEME.TextPrimary }, 0.12)
-        end)
-        headerBtn.MouseLeave:Connect(function()
-            tween(hLbl, { TextColor3 = THEME.TextMuted }, 0.12)
-            tween(chev, { TextColor3 = THEME.TextMuted }, 0.12)
-        end)
-    end
-
-    local function nextOrder(skipDivider)
-        local lastDiv = nil
-        if itemCount > 0 and not skipDivider then
-            itemCount += 1
-            local divWrap = Instance.new("Frame")
-            divWrap.Size = UDim2.new(1, 0, 0, 1)
-            divWrap.BackgroundTransparency = 1
-            divWrap.LayoutOrder = itemCount
-            divWrap.Visible = expanded
-            divWrap.Parent = group
-            lastDiv = divWrap
-
-            local div = Instance.new("Frame")
-            div.Size = UDim2.new(1, -24, 0, 1)
-            div.Position = UDim2.new(0, 12, 0, 0)
-            div.BackgroundColor3 = THEME.Divider or Color3.new(1, 1, 1)
-            div.BackgroundTransparency = THEME.DividerAlpha
-            div.BorderSizePixel = 0
-            div.Parent = divWrap
-            UI:bindSurface(div, "BackgroundColor3", "Divider", "DividerAlpha")
-        end
-        itemCount += 1
-        return itemCount, lastDiv
-    end
-
-    local function makeRowBase(title, desc, rightPad, height)
-        local h = height
-        if not h then h = desc and 54 or 42
-        elseif h == 58 or h == 50 or h == 48 then h = 54
-        elseif h == 44 then h = 42 end
-
-        local order, divWrap = nextOrder()
-        local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, 0, 0, h)
-        row.AutomaticSize = Enum.AutomaticSize.Y
-        row.BackgroundTransparency = 1
-        row.LayoutOrder = order
-        row.Visible = expanded
-        row.Parent = group
-
-        table.insert(rowEntries, {
-            obj = row,
-            div = divWrap,
-            searchText = string.lower(tostring(title or "") .. " " .. tostring(desc or "")),
-        })
-        if pageToTab[parent] and pageToTab[parent].registerSearchItem then
-            pageToTab[parent]:registerSearchItem({
-                group = headerTitle,
-                title = title,
-                desc = desc,
-                obj = row,
-                expand = function()
-                    if not expanded then expanded = true; syncExpandedState() end
-                end,
-            })
-        end
-
-        local textCol = Instance.new("Frame")
-        textCol.Name = "TextCol"
-        textCol.BackgroundTransparency = 1
-        textCol.Position = UDim2.fromOffset(14, 0)
-        textCol.Size = UDim2.new(1, -(rightPad + 22), 0, h)
-        textCol.AutomaticSize = Enum.AutomaticSize.Y
-        textCol.ZIndex = 2
-        textCol.Parent = row
-        addPad(textCol, 9, 0, 10, 0)
-        local tcl = Instance.new("UIListLayout")
-        tcl.SortOrder = Enum.SortOrder.LayoutOrder
-        tcl.VerticalAlignment = Enum.VerticalAlignment.Center
-        tcl.Padding = UDim.new(0, 2)
-        tcl.Parent = textCol
-
-        local tLbl = Instance.new("TextLabel")
-        tLbl.Size = UDim2.new(1, 0, 0, 18)
-        tLbl.BackgroundTransparency = 1
-        tLbl.Text = title
-        tLbl.TextXAlignment = Enum.TextXAlignment.Left
-        tLbl.TextColor3 = THEME.TextPrimary
-        tLbl.Font = Enum.Font.BuilderSansBold
-        tLbl.TextSize = 14
-        tLbl.TextTruncate = Enum.TextTruncate.AtEnd
-        tLbl.LayoutOrder = 1
-        tLbl.Parent = textCol
-
-        if desc then
-            local dLbl = Instance.new("TextLabel")
-            dLbl.Size = UDim2.new(1, 0, 0, 0)
-            dLbl.AutomaticSize = Enum.AutomaticSize.Y
-            dLbl.BackgroundTransparency = 1
-            dLbl.Text = desc
-            dLbl.TextXAlignment = Enum.TextXAlignment.Left
-            dLbl.TextYAlignment = Enum.TextYAlignment.Top
-            dLbl.TextWrapped = true
-            dLbl.TextColor3 = THEME.TextSecondary
-            dLbl.Font = Enum.Font.BuilderSans
-            dLbl.TextSize = 12
-            dLbl.LayoutOrder = 2
-            dLbl.Parent = textCol
-        end
-        return row
-    end
-
-    if sptsGroups[parent] then
-        table.insert(sptsGroups[parent], {
-            group = group,
-            applyFilter = function(q)
-                if q == "" then
-                    group.Visible = true
-                    syncExpandedState()
-                    return true
-                end
-                local hMatch = (headerKey ~= "" and headerKey:find(q, 1, true) ~= nil)
-                local firstVis, anyMatch = true, false
-                for _, e in ipairs(rowEntries) do
-                    local m = hMatch or (e.searchText:find(q, 1, true) ~= nil)
-                    e.obj.Visible = m
-                    if e.div then e.div.Visible = m and (not firstVis) end
-                    if m then anyMatch, firstVis = true, false end
-                end
-                if #rowEntries == 0 then
-                    group.Visible = hMatch
-                    return hMatch
-                end
-                group.Visible = anyMatch
-                return anyMatch
-            end,
-        })
-    end
-
+    local api = pageToTab[parent]:addGroup(headerTitle, defaultExpanded)
+    api.frame.LayoutOrder = order
     return {
-        frame = group,
-        nextOrder = nextOrder,
-        makeRowBase = makeRowBase,
-        setExpanded = function(v)
-            expanded = v == true
-            syncExpandedState()
+        api = api,
+        frame = api.frame,
+        setExpanded = function(v) api:setExpanded(v) end,
+        -- A title + description row; rightPad is the room its buttons need on the right
+        makeRowBase = function(title, desc, rightPad)
+            return api:addRow(title, desc, rightPad - 20).row
+        end,
+        -- Puts a full-width frame into a row of its own, so it folds away with the group and gets a divider
+        addBlock = function(content)
+            local row = api:addRow("", nil, 0, 0).row
+            row:ClearAllChildren()
+            row.Size = UDim2.new(1, 0, 0, 0)
+            content.Parent = row
         end,
     }
 end
@@ -907,87 +707,12 @@ local function createPillBtn(parent, size, pos, text, bgColor, callback)
 end
 
 local function createDropdownPill(parent, size, pos, text, callback)
-    local b = createPillBtn(parent, size, pos, text, THEME.PillBg, callback)
-    b.TextXAlignment = Enum.TextXAlignment.Left
-    addPad(b, 0, 22, 0, 10)
-    for _, spec in ipairs({ { 5, 0 }, { 13, 180 } }) do
-        local c = Instance.new("TextLabel")
-        c.Size = UDim2.new(0, 12, 0, 10)
-        c.Position = UDim2.new(1, 4, 0, spec[1])
-        c.Rotation = spec[2]
-        c.BackgroundTransparency = 1
-        c.Text = "^"
-        c.TextColor3 = THEME.TextSecondary
-        c.Font = Enum.Font.BuilderSansMedium
-        c.TextSize = 10
-        c.ZIndex = 3
-        c.Parent = b
-    end
-    return b
+    return (UI:makeDropdownPill(parent, size, pos, text, callback))
 end
 
+-- Profiles are saved by the hub itself (cfgApi.toggles), so the library gets no config flag here
 local function createToggle(groupObj, title, desc, defaultVal, onChanged, cfgKey)
-    local row = groupObj.makeRowBase(title, desc, 72)
-
-    local hit = Instance.new("TextButton")
-    hit.Size = UDim2.new(1, -8, 1, -4)
-    hit.Position = UDim2.fromOffset(4, 2)
-    hit.BackgroundColor3 = THEME.RowHover
-    hit.BackgroundTransparency = 1
-    hit.AutoButtonColor = false
-    hit.Text = ""
-    hit.ZIndex = 1
-    hit.Parent = row
-    addCorner(hit, 7)
-    UI:bindSurface(hit, "BackgroundColor3", "RowHover", nil, 0)
-    hit.MouseEnter:Connect(function() tween(hit, { BackgroundTransparency = 0.45 }, 0.1) end)
-    hit.MouseLeave:Connect(function() tween(hit, { BackgroundTransparency = 1 }, 0.12) end)
-
-    local state = defaultVal
-    local trackBg = Instance.new("Frame")
-    trackBg.Size = UDim2.new(0, 42, 0, 22)
-    trackBg.Position = UDim2.new(1, -56, 0.5, -11)
-    trackBg.BackgroundColor3 = state and THEME.ToggleOn or THEME.ToggleOff
-    trackBg.BorderSizePixel = 0
-    trackBg.ZIndex = 2
-    trackBg.Parent = row
-    addCorner(trackBg, 11)
-
-    local knob = Instance.new("Frame")
-    knob.Size = UDim2.new(0, 18, 0, 18)
-    knob.Position = state and UDim2.new(1, -20, 0.5, -9) or UDim2.new(0, 2, 0.5, -9)
-    knob.BackgroundColor3 = THEME.KnobColor
-    knob.BorderSizePixel = 0
-    knob.ZIndex = 3
-    knob.Parent = trackBg
-    addCorner(knob, 9)
-
-    local function setVisual(val)
-        state = val
-        tween(trackBg, { BackgroundColor3 = val and THEME.ToggleOn or THEME.ToggleOff }, 0.15)
-        tween(knob, { Position = val and UDim2.new(1, -20, 0.5, -9) or UDim2.new(0, 2, 0.5, -9) }, 0.15)
-    end
-    UI:onThemeChange(function()
-        tween(trackBg, { BackgroundColor3 = state and THEME.ToggleOn or THEME.ToggleOff }, 0.2)
-    end)
-
-    hit.Activated:Connect(function()
-        setVisual(not state)
-        onChanged(state)
-    end)
-
-    local obj = {
-        set = setVisual,
-        setAndApply = function(val)
-            if state ~= val then
-                setVisual(val)
-                onChanged(val)
-            else
-                setVisual(val)
-            end
-        end,
-        row = row,
-    }
+    local obj = groupObj.api:addToggle(title, desc, defaultVal, onChanged)
     if cfgKey then cfgApi.toggles[cfgKey] = obj end
     return obj
 end
@@ -1000,22 +725,22 @@ local setRevealInvis, setPlayerESP, setEspChams, refreshESP, refreshAllWatchedIn
 local pageTraining, pageZones, pageCombat, pageWaypoints, pageEscape, pageUtility, pageStats, pagePerf, pageSettings
 do
     local cat = addNavCategory("Main", 1)
-    pageTraining  = createTab("Training", 2, cat)
-    pageZones     = createTab("Zones & Farm", 3, cat)
-    pageCombat    = createTab("Combat", 4, cat)
+    pageTraining  = createTab("Training", 2, cat, "dumbbell")
+    pageZones     = createTab("Zones & Farm", 3, cat, "map")
+    pageCombat    = createTab("Combat", 4, cat, "swords")
 
     cat = addNavCategory("World", 5)
-    pageWaypoints = createTab("Waypoints", 6, cat)
-    pageEscape    = createTab("Safe Escape", 7, cat)
-    pageUtility   = createTab("Utility", 8, cat)
+    pageWaypoints = createTab("Waypoints", 6, cat, "pin")
+    pageEscape    = createTab("Safe Escape", 7, cat, "shield")
+    pageUtility   = createTab("Utility", 8, cat, "eye")
 
     cat = addNavCategory("Misc", 9)
-    pageStats     = createTab("Stats & ETA", 10, cat)
-    pagePerf      = createTab("Performance", 11, cat)
-    pageSettings  = createTab("Settings", 12, cat)
+    pageStats     = createTab("Stats & ETA", 10, cat, "chart")
+    pagePerf      = createTab("Performance", 11, cat, "bolt")
+    pageSettings  = createTab("Settings", 12, cat, "gear")
 end
 
--- Add Cool GUI v3.7 Interface Preset (Theme, UI Scale, Toggle Key, Window Actions) at top of Settings
+-- Add Cool GUI Interface Preset (Theme, UI Scale, Toggle Key, Key List, Window Actions, Activity log) at top of Settings
 do
     local settingsTab = pageToTab[pageSettings]
     if settingsTab and settingsTab.addSettingsPreset then
@@ -1045,8 +770,7 @@ wpActionRow.Parent = wpHeaderRow
 local wpScrollHost = Instance.new("Frame")
 wpScrollHost.Size = UDim2.new(1, 0, 0, 162)
 wpScrollHost.BackgroundTransparency = 1
-wpScrollHost.LayoutOrder = wpGroup.nextOrder()
-wpScrollHost.Parent = wpGroup.frame
+wpGroup.addBlock(wpScrollHost)
 
 local wpScroll = Instance.new("ScrollingFrame")
 wpScroll.Size = UDim2.new(1, 0, 1, 0)
@@ -1151,8 +875,7 @@ local trainReadoutWrap = Instance.new("Frame")
 trainReadoutWrap.Size = UDim2.new(1, 0, 0, 0)
 trainReadoutWrap.AutomaticSize = Enum.AutomaticSize.Y
 trainReadoutWrap.BackgroundTransparency = 1
-trainReadoutWrap.LayoutOrder = trainSummaryGroup.nextOrder()
-trainReadoutWrap.Parent = trainSummaryGroup.frame
+trainSummaryGroup.addBlock(trainReadoutWrap)
 addPad(trainReadoutWrap, 10, 14, 12, 14)
 
 local TrainStatsBox = Instance.new("TextLabel")
@@ -1209,8 +932,7 @@ local zoneReadoutWrap = Instance.new("Frame")
 zoneReadoutWrap.Size = UDim2.new(1, 0, 0, 0)
 zoneReadoutWrap.AutomaticSize = Enum.AutomaticSize.Y
 zoneReadoutWrap.BackgroundTransparency = 1
-zoneReadoutWrap.LayoutOrder = zoneGroup.nextOrder()
-zoneReadoutWrap.Parent = zoneGroup.frame
+zoneGroup.addBlock(zoneReadoutWrap)
 addPad(zoneReadoutWrap, 10, 14, 12, 14)
 
 local ZoneStatusLbl = Instance.new("TextLabel")
@@ -1285,8 +1007,7 @@ local fStatWrap = Instance.new("Frame")
 fStatWrap.Size = UDim2.new(1, 0, 0, 0)
 fStatWrap.AutomaticSize = Enum.AutomaticSize.Y
 fStatWrap.BackgroundTransparency = 1
-fStatWrap.LayoutOrder = farmGroup.nextOrder()
-fStatWrap.Parent = farmGroup.frame
+farmGroup.addBlock(fStatWrap)
 addPad(fStatWrap, 8, 14, 10, 14)
 
 local FarmStatusLbl = Instance.new("TextLabel")
@@ -1375,8 +1096,7 @@ do
     cStatWrap.Size = UDim2.new(1, 0, 0, 0)
     cStatWrap.AutomaticSize = Enum.AutomaticSize.Y
     cStatWrap.BackgroundTransparency = 1
-    cStatWrap.LayoutOrder = combatGroup.nextOrder()
-    cStatWrap.Parent = combatGroup.frame
+    combatGroup.addBlock(cStatWrap)
     addPad(cStatWrap, 8, 14, 10, 14)
 
     local CombatStatusLbl = Instance.new("TextLabel")
@@ -1415,8 +1135,7 @@ local statsGroup = createGroup(pageStats, 1, "Live Stats & Gain Rates", true)
 local statsBody = Instance.new("Frame")
 statsBody.Size = UDim2.new(1, 0, 0, 120)
 statsBody.BackgroundTransparency = 1
-statsBody.LayoutOrder = statsGroup.nextOrder()
-statsBody.Parent = statsGroup.frame
+statsGroup.addBlock(statsBody)
 addPad(statsBody, 8, 12, 10, 12)
 
 local function makeStatRow(xScale, y, col)
@@ -1519,8 +1238,7 @@ local calcOutWrap = Instance.new("Frame")
 calcOutWrap.Size = UDim2.new(1, 0, 0, 0)
 calcOutWrap.AutomaticSize = Enum.AutomaticSize.Y
 calcOutWrap.BackgroundTransparency = 1
-calcOutWrap.LayoutOrder = calcGroup.nextOrder()
-calcOutWrap.Parent = calcGroup.frame
+calcGroup.addBlock(calcOutWrap)
 addPad(calcOutWrap, 10, 14, 12, 14)
 
 local CalcOutput = Instance.new("TextLabel")
@@ -1701,17 +1419,16 @@ end)
 
 local miscGroup = createGroup(pageUtility, 2, "Player & Map Teleports", true)
 local tpPlrRow = miscGroup.makeRowBase("Target Player", "Pick a player to inspect, teleport or spectate.", 276, 50)
-TargetPlrBtn = createDropdownPill(tpPlrRow, UDim2.new(0, 152, 0, 30), UDim2.new(1, -264, 0.5, -15), "Select...")
+TargetPlrBtn = createDropdownPill(tpPlrRow, UDim2.new(0, 146, 0, 30), UDim2.new(1, -264, 0.5, -15), "Select...")
 cfgApi.btns.TargetPlrBtn = TargetPlrBtn
-local TpPlrBtn = createPillBtn(tpPlrRow, UDim2.new(0, 44, 0, 30), UDim2.new(1, -106, 0.5, -15), "TP", THEME.PillBg)
-local ViewPlrBtn = createPillBtn(tpPlrRow, UDim2.new(0, 48, 0, 30), UDim2.new(1, -56, 0.5, -15), "View", THEME.PillBg)
+local TpPlrBtn = createPillBtn(tpPlrRow, UDim2.new(0, 44, 0, 30), UDim2.new(1, -112, 0.5, -15), "TP", THEME.PillBg)
+local ViewPlrBtn = createPillBtn(tpPlrRow, UDim2.new(0, 48, 0, 30), UDim2.new(1, -62, 0.5, -15), "View", THEME.PillBg)
 
 local targetStatsWrap = Instance.new("Frame")
 targetStatsWrap.Size = UDim2.new(1, 0, 0, 0)
 targetStatsWrap.AutomaticSize = Enum.AutomaticSize.Y
 targetStatsWrap.BackgroundTransparency = 1
-targetStatsWrap.LayoutOrder = miscGroup.nextOrder()
-targetStatsWrap.Parent = miscGroup.frame
+miscGroup.addBlock(targetStatsWrap)
 addPad(targetStatsWrap, 8, 14, 10, 14)
 
 local TargetStatsBox = Instance.new("TextLabel")
@@ -1794,8 +1511,7 @@ local guardWrap = Instance.new("Frame")
 guardWrap.Size = UDim2.new(1, 0, 0, 0)
 guardWrap.AutomaticSize = Enum.AutomaticSize.Y
 guardWrap.BackgroundTransparency = 1
-guardWrap.LayoutOrder = guardGroup.nextOrder()
-guardWrap.Parent = guardGroup.frame
+guardGroup.addBlock(guardWrap)
 addPad(guardWrap, 8, 14, 10, 14)
 
 local GuardStatusLbl = Instance.new("TextLabel")
@@ -1849,12 +1565,12 @@ end
 -- === DEDICATED PERFORMANCE TAB (ISOLATED FROM COMBAT / EFFECTS) ===
 do
     local perfGroup = createGroup(pagePerf, 1, "Performance Optimization", true)
-    local presetRow = perfGroup.makeRowBase("Full Perf Preset", "Toggle every map, tree, building & VFX optimization cleanly.", 142, 48)
-    local perfAllOnBtn = createPillBtn(presetRow, UDim2.new(0, 60, 0, 28), UDim2.new(1, -134, 0.5, -14), "All ON", THEME.SuccessTintBg)
+    local presetRow = perfGroup.makeRowBase("Full Perf Preset", "Toggle every map, tree, building & VFX optimization cleanly.", 150, 48)
+    local perfAllOnBtn = createPillBtn(presetRow, UDim2.new(0, 60, 0, 28), UDim2.new(1, -142, 0.5, -14), "All ON", THEME.SuccessTintBg)
     perfAllOnBtn.TextColor3 = THEME.SuccessText
     local pOnSt = perfAllOnBtn:FindFirstChildOfClass("UIStroke")
     if pOnSt then pOnSt.Color = THEME.SuccessTintBorder; pOnSt.Transparency = 0 end
-    local perfAllOffBtn = createPillBtn(presetRow, UDim2.new(0, 62, 0, 28), UDim2.new(1, -68, 0.5, -14), "All OFF", THEME.PillBg)
+    local perfAllOffBtn = createPillBtn(presetRow, UDim2.new(0, 62, 0, 28), UDim2.new(1, -76, 0.5, -14), "All OFF", THEME.PillBg)
 
     local PERF_KEYS = { "lowRender", "clearTrees" }
     local function setAllPerfModules(on)
@@ -1886,8 +1602,7 @@ do
     perfWrap.Size = UDim2.new(1, 0, 0, 0)
     perfWrap.AutomaticSize = Enum.AutomaticSize.Y
     perfWrap.BackgroundTransparency = 1
-    perfWrap.LayoutOrder = perfGroup.nextOrder()
-    perfWrap.Parent = perfGroup.frame
+    perfGroup.addBlock(perfWrap)
     addPad(perfWrap, 8, 14, 10, 14)
 
     local PerfStatusLbl = Instance.new("TextLabel")
@@ -2010,8 +1725,7 @@ local function initSettingsTab()
     cfgWrap.Size = UDim2.new(1, 0, 0, 0)
     cfgWrap.AutomaticSize = Enum.AutomaticSize.Y
     cfgWrap.BackgroundTransparency = 1
-    cfgWrap.LayoutOrder = cfgGroup.nextOrder()
-    cfgWrap.Parent = cfgGroup.frame
+    cfgGroup.addBlock(cfgWrap)
     addPad(cfgWrap, 8, 14, 10, 14)
 
     local CfgStatusLbl = Instance.new("TextLabel")
@@ -2182,8 +1896,7 @@ local function initSettingsTab()
     srvWrap.Size = UDim2.new(1, 0, 0, 0)
     srvWrap.AutomaticSize = Enum.AutomaticSize.Y
     srvWrap.BackgroundTransparency = 1
-    srvWrap.LayoutOrder = srvGroup.nextOrder()
-    srvWrap.Parent = srvGroup.frame
+    srvGroup.addBlock(srvWrap)
     addPad(srvWrap, 8, 14, 10, 14)
 
     local SrvStatusLbl = Instance.new("TextLabel")
@@ -2202,9 +1915,9 @@ local function initSettingsTab()
 
     local srvSrcGroup = createGroup(pageSettings, 4, "Rejoin Script Source", false)
     local hopSrcRow = srvSrcGroup.makeRowBase("AutoExec Branch", "Script version reloaded after a hop.", 236, 50)
-    local HopSourceBtn = createDropdownPill(hopSrcRow, UDim2.new(0, 136, 0, 30), UDim2.new(1, -228, 0.5, -15), extState.hopSourceOptions[extState.hopSourceIdx].label)
+    local HopSourceBtn = createDropdownPill(hopSrcRow, UDim2.new(0, 136, 0, 30), UDim2.new(1, -230, 0.5, -15), extState.hopSourceOptions[extState.hopSourceIdx].label)
     cfgApi.btns.HopSourceBtn = HopSourceBtn
-    local CopyExecBtn = createPillBtn(hopSrcRow, UDim2.new(0, 74, 0, 30), UDim2.new(1, -86, 0.5, -15), "Copy Exec", THEME.PillBg)
+    local CopyExecBtn = createPillBtn(hopSrcRow, UDim2.new(0, 74, 0, 30), UDim2.new(1, -88, 0.5, -15), "Copy Exec", THEME.PillBg)
     CopyExecBtn.Activated:Connect(function()
         local opt = extState.hopSourceOptions[extState.hopSourceIdx] or extState.hopSourceOptions[1]
         local ls = string.format('loadstring(game:HttpGet("%s"))()', opt.url)
@@ -2242,9 +1955,7 @@ local function initSettingsTab()
         hdrWrap.Size = UDim2.new(1, 0, 0, 0)
         hdrWrap.AutomaticSize = Enum.AutomaticSize.Y
         hdrWrap.BackgroundTransparency = 1
-        hdrWrap.Visible = false
-        hdrWrap.LayoutOrder = discGroup.nextOrder(true)
-        hdrWrap.Parent = discGroup.frame
+        discGroup.addBlock(hdrWrap)
         addPad(hdrWrap, 10, 14, 6, 14)
 
         local hdrCard = Instance.new("Frame")
@@ -2449,9 +2160,7 @@ local function initSettingsTab()
         discWrap.Size = UDim2.new(1, 0, 0, 0)
         discWrap.AutomaticSize = Enum.AutomaticSize.Y
         discWrap.BackgroundTransparency = 1
-        discWrap.Visible = false
-        discWrap.LayoutOrder = discGroup.nextOrder()
-        discWrap.Parent = discGroup.frame
+        discGroup.addBlock(discWrap)
         addPad(discWrap, 8, 14, 12, 14)
 
         local discLayout = Instance.new("UIListLayout")
@@ -2618,8 +2327,7 @@ extState.autoBuyMult = extState.autoBuyMult or false
     outWrap.Size = UDim2.new(1, 0, 0, 0)
     outWrap.AutomaticSize = Enum.AutomaticSize.Y
     outWrap.BackgroundTransparency = 1
-    outWrap.LayoutOrder = grp.nextOrder()
-    outWrap.Parent = grp.frame
+    grp.addBlock(outWrap)
     addPad(outWrap, 10, 14, 12, 14)
 
     local Out = Instance.new("TextLabel")
@@ -2663,6 +2371,7 @@ extState.autoBuyMult = extState.autoBuyMult or false
                 local _, nx = multInfo(data, pick.code)
                 RemoteEvent:FireServer({ "StatMultiplier", pick.code })
                 lastBuyMsg = string.format("Bought %s %s for %s tokens", pick.key, fmtMultX(nx), fmtNum(pickPrice))
+                UI:log(lastBuyMsg, "success")
                 if extState.fn.sendDiscordAlert and extState.discord and extState.discord.alertsEnabled then
                     task.spawn(extState.fn.sendDiscordAlert, "Multiplier Bought", lastBuyMsg, 0x22C55E)
                 end
@@ -4198,6 +3907,7 @@ local function hookCharacter(char)
                 lastDeathCFrame = root.CFrame
             end
             GH.lastDeathTs = tick()
+            UI:log("Died", "danger")
             if extState.fn.sendDiscordAlert and extState.discord.alertsEnabled then
                 local rDelay = extState.respawnDelay or 0
                 local rMsg = (rDelay > 0)
@@ -5533,6 +5243,7 @@ task.spawn(function()
                     cfgApi.btns.FarmStatusLbl.TextColor3 = THEME.DangerText
                     cfgApi.btns.FarmStatusLbl.Text = string.format("10T Low HP (%.0f%%) -> Escaped & hopping server!", hpPct * 100)
                 end
+                UI:log(string.format("Escaped 10T Lava2 at %.0f%% HP", hpPct * 100), "warning")
                 if extState.fn.sendDiscordAlert and extState.discord.alertsEnabled then
                     task.spawn(extState.fn.sendDiscordAlert, "10T Low-HP Escape", string.format("HP dropped to %.0f%% in 10T Lava2 -> Escaped & hopping server.", hpPct * 100), 0xF59E0B)
                 end
@@ -6356,6 +6067,7 @@ task.spawn(function()
                         if wasStopArmed and extState.fn.stopAllForGoal then
                             task.spawn(extState.fn.stopAllForGoal, statKey, goalVal)
                         end
+                        UI:log(string.format("Goal reached: %s %s%s", statKey, fmtNum(goalVal), wasStopArmed and ", farm stopped" or ""), "success")
                         if extState.fn.sendDiscordAlert and extState.discord.alertsEnabled and (extState.discord.goalAlerts ~= false or wasStopArmed) then
                             local alertTitle = wasStopArmed and "Goal Reached & Farm Stopped!" or "Goal Reached!"
                             local alertBody = wasStopArmed
@@ -6471,6 +6183,7 @@ task.spawn(function()
                 extState.fn.refreshDiscordUI()
             end
             if mqNo and GH.lastDiscMq and mqNo > GH.lastDiscMq then
+                UI:log(string.format("Main quest done, now on #%d", mqNo), "success")
                 if extState.fn.sendDiscordAlert and extState.discord.alertsEnabled then
                     task.spawn(extState.fn.sendDiscordAlert, "Main Quest Completed!", string.format("Advanced to **Main Quest #%d**.", mqNo), 0x3B82F6)
                 end
@@ -8296,6 +8009,7 @@ local function initExtendedModules()
             chosen.playing, chosen.maxPlayers or 30, string.sub(chosen.id, 1, 8), #pool), THEME.SuccessText)
         failedServers[chosen.id] = true -- avoid re-picking same server if init fails
         queueScriptOnTeleport()
+        UI:log(string.format("Hopping to a server with %d/%d players%s", chosen.playing, chosen.maxPlayers or 30, extState.pendingHopReason and (" (" .. extState.pendingHopReason .. ")") or ""), "info")
         if extState.fn.sendDiscordAlert and extState.discord.alertsEnabled then
             local prefix = extState.pendingHopReason and (extState.pendingHopReason .. " • ") or ""
             task.spawn(extState.fn.sendDiscordAlert, "Server Hopping", string.format("%sSwitching to `%s` (%d/%d players).", prefix, string.sub(chosen.id, 1, 8), chosen.playing, chosen.maxPlayers or 30), 0x3B82F6)
@@ -8572,6 +8286,7 @@ local function initExtendedModules()
                             pcall(stopSoulAttackNPC)
                             tpTo(safeCF)
                             setGuardStatus(string.format("Guard: Escaped Low HP (%.0f%%) -> %s", hpPct, safeDestOpt.label), THEME.DangerText)
+                            UI:log(string.format("Safe escape at %.0f%% HP to %s", hpPct, safeDestOpt.label), "warning")
                             if extState.fn.sendDiscordAlert and extState.discord.alertsEnabled then
                                 task.spawn(extState.fn.sendDiscordAlert, "Safe Escape Triggered", string.format("HP %.0f%% -> Escaped to %s.", hpPct, safeDestOpt.label), 0xF59E0B)
                             end
@@ -8583,6 +8298,7 @@ local function initExtendedModules()
                                 extState.arb:preempt(extState.arb.P1, "SAFE_GUARD", 3.0)
                                 pcall(stopSoulAttackNPC)
                                 tpTo(safeCF)
+                                UI:log(string.format("Guard: %s came within %.0fm", threat.Name, dist), "warning")
                                 if extState.fn.sendDiscordAlert and extState.discord.alertsEnabled then
                                     task.spawn(extState.fn.sendDiscordAlert, "Proximity Guard Triggered", string.format("Threat `%s` (%.0fm) -> Action: %s", threat.Name, dist, actionMode), 0xEF4444)
                                 end
@@ -8634,6 +8350,7 @@ local function initExtendedModules()
                     local myHopGen = extState.hopGen
                     if hopAttempts < 3 then
                         setSrvStatus("Hop handshake timed out (12s), trying another server...", THEME.WarningBorder)
+                        UI:log("Server hop timed out, trying another server", "warning")
                         if extState.fn.sendDiscordAlert and extState.discord.alertsEnabled then
                             task.spawn(extState.fn.sendDiscordAlert, "Hop Failsafe", "Teleport handshake timed out after 12s — retrying another server.", 0xF59E0B)
                         end
@@ -8659,6 +8376,7 @@ local function initExtendedModules()
                         local safeDestOpt = extState.safeDestOptions[extState.safeEscapeDestIdx] or extState.safeDestOptions[1]
                         local safeCF = resolveMapLocCFrame(safeDestOpt) or CFrame.new(445, 251, 882)
                         tpTo(safeCF)
+                        UI:log("Fell into the void, moved to a safe spot", "danger")
                         if extState.fn.sendDiscordAlert and extState.discord.alertsEnabled then
                             task.spawn(extState.fn.sendDiscordAlert, "Failsafe: Void Recovery", string.format("Recovered character from void (Y=%.0f) -> Safe Spot.", root.Position.Y), 0xEF4444)
                         end
@@ -8690,6 +8408,7 @@ local function initExtendedModules()
                             RemoteEvent:FireServer({ "Respawn" })
                             local pb = intro and intro:FindFirstChild("PlayBtn")
                             if pb then pcall(fireButton, pb) end
+                            UI:log("Stuck while dead, forced a respawn", "warning")
                             if extState.fn.sendDiscordAlert and extState.discord.alertsEnabled then
                                 task.spawn(extState.fn.sendDiscordAlert, "Failsafe: Respawn Watchdog", "Forced Respawn after character stayed dead / stuck on IntroGui.", 0xF59E0B)
                             end
@@ -8708,6 +8427,7 @@ local function initExtendedModules()
     do
         local GuiService = game:GetService("GuiService")
         track(GuiService.ErrorMessageChanged:Connect(function(msg)
+            if type(msg) == "string" and msg ~= "" then UI:log("Disconnected: " .. msg, "danger") end
             if type(msg) == "string" and msg ~= "" and extState.fn.sendDiscordAlert and extState.discord.alertsEnabled then
                 local lt = extState.liveTelemetry or {}
                 local function f(n, v) return { name = n, value = v, inline = true } end
