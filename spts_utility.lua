@@ -567,7 +567,10 @@ end
 local isTornDown = false
 local teardownAll = nil
 
-local CoolGUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.11/library.lua"))()
+-- _UniversalHub is set by the universal hub's loader, which keeps a copy of the library for when GitHub is down
+local CoolGUI = loadstring((function(url)
+    return globalEnv._UniversalHub and globalEnv._UniversalHub.get(url) or game:HttpGet(url)
+end)("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.11/library.lua"))()
 local UI = CoolGUI.new({
     title          = "SPTS Utility",
     subtitle       = "SPTS",
@@ -1934,6 +1937,18 @@ local function initSettingsTab()
             HopSourceBtn.Text = opt.label
             if extState.fn.saveMeta then extState.fn.saveMeta() end
         end, 168)
+    end)
+
+    srvGroup.api:addButton("Universal Hub", "Opens next to this one: auto-rejoin, fly, freecam, saved places and Record Actions.", "Open", function()
+        local opened, why
+        if globalEnv._UniversalHub then
+            opened, why = globalEnv._UniversalHub.openDefault()
+        else
+            opened, why = pcall(function()
+                loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/universal-hub/main/universal.lua", true), "=Universal Hub")()
+            end)
+        end
+        if not opened then UI:notify("Could not open", "The universal hub " .. tostring(why), "danger") end
     end)
 
     ScanSrvBtn.Activated:Connect(function()
@@ -11781,3 +11796,4 @@ teardownAll = function()
     end
 end
 globalEnv._SPTS_Utility_Teardown = teardownAll
+return UI
