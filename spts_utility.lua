@@ -10276,9 +10276,45 @@ local function initExtendedModules()
                     pct = math.floor((tonumber(lt.goalPct) or 0) + 0.5),
                     eta = lt.goalEta,
                     rem = lt.goalRem,
+                    cur = fmtNum(lt.goalCur or 0),
                 }
             end
+            -- Everything the card's Stats page and header show, so the bridge can answer without asking again
+            local stats = {}
+            for _, s in ipairs({
+                { "BT", lt.bt, (lt.btRate or 0) * 3600, lt.btSess }, { "FS", lt.fs, (lt.fsRate or 0) * 3600, lt.fsSess },
+                { "PS", lt.ps, (lt.psRate or 0) * 3600, lt.psSess }, { "MS", lt.ms, (lt.msRate or 0) * 3600, lt.msSess },
+                { "JF", lt.jf, (lt.jfRate or 0) * 3600, lt.jfSess }, { "Tokens", lt.tok, (lt.tokRate or 0) * 3600, lt.tokSess },
+                { "Shards", lt.shards, lt.shdRateHr or 0, lt.shdSess },
+            }) do
+                if s[2] then
+                    table.insert(stats, {
+                        name = s[1], now = fmtNum(s[2]),
+                        hour = (s[3] > 0) and ("+" .. fmtRateVal(s[3])) or nil,
+                        sess = ((s[4] or 0) > 0) and fmtNum(s[4]) or nil,
+                    })
+                end
+            end
+            local phase, farmZone = nil, nil
+            if smartBTFarm then
+                phase = ({ BT = "Training BT", BULLY = "Fighting mobs to heal", PS = "Healing in the PS zone", FS = "Healing in the FS zone", BT_SAFE = "Healing in a safe BT zone" })[smartFarmState]
+                local az = GH.getActiveBTFarmZone(nil)
+                farmZone = az and (az.short or az.label) or nil
+            end
             return {
+                phase = phase,
+                farmZone = farmZone,
+                hp = lt.hpPct,
+                escapePct = smartEscapePct,
+                players = #Players:GetPlayers(),
+                maxPlayers = Players.MaxPlayers,
+                since = botRT.sessionEpoch,
+                hops = botRT.hops or 0,
+                guard = guardHolding and "Safe Escape / Guard" or nil,
+                stopOnGoal = (extState.stopOnGoal == true),
+                stats = stats,
+                -- What came of the last command, so the card can confirm it or say why it did not work
+                result = botRT.bridgeResult or { id = 0, title = "", text = "" },
                 playerName = LocalPlayer.Name,
                 jobShort = string.sub(game.JobId or "?", 1, 8),
                 remotePaused = (extState.remotePaused == true),
@@ -11524,31 +11560,42 @@ local function initExtendedModules()
                     if (now - botRT.lastBridgeStateTs) >= 2.5 then
                         task.spawn(pushBridgeState, false)
                     end
-                    -- Instant HTTP long-poll (wakes in <1ms on button click or !command)
+                    -- One long-poll after another without a gap (each wakes the moment a button is pressed)
                     if not botRT.bridgePollInFlight then
                         botRT.bridgePollInFlight = true
                         task.spawn(function()
-                            local okP, _, decP = bridgeHttp("GET", "/poll?wait=12", nil)
-                            if okP and type(decP) == "table" then
-                                if type(decP.events) == "table" and #decP.events > 0 then
-                                    for _, ev in ipairs(decP.events) do
-                                        if type(ev) == "table" and type(ev.content) == "string" then
-                                            if ev.silent then
-                                                botRT.menuSilentCount = (botRT.menuSilentCount or 0) + 1
-                                                pcall(handleDiscordCommand, ev.content, ev.msgId)
-                                                botRT.menuSilentCount = math.max(0, (botRT.menuSilentCount or 1) - 1)
-                                            else
-                                                pcall(handleDiscordCommand, ev.content, ev.msgId)
-                                            end
+                            while extState.discord.useBridge ~= false and botRT.bridgeOnline do
+                                local okP, _, decP = bridgeHttp("GET", "/poll?wait=12", nil)
+                                -- A hub that was closed or replaced while waiting must not run the command
+                                if isTornDown or not ScreenGui.Parent then break end
+                                if not (okP and type(decP) == "table") then
+                                    botRT.bridgeOnline = false
+                                    botRT.bridgeReady = false
+                                    setDiscStatus("Discord: Bridge disconnected — falling back to REST mode.", THEME.WarningBorder)
+                                    if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+                                    break
+                                end
+                                local ran = false
+                                for _, ev in ipairs(type(decP.events) == "table" and decP.events or {}) do
+                                    if type(ev) == "table" and type(ev.content) == "string" then
+                                        ran = true
+                                        if ev.silent then
+                                            botRT.menuSilentCount = (botRT.menuSilentCount or 0) + 1
+                                            local okC, title, msg = pcall(handleDiscordCommand, ev.content, ev.msgId)
+                                            botRT.menuSilentCount = math.max(0, (botRT.menuSilentCount or 1) - 1)
+                                            botRT.bridgeResult = {
+                                                id = ev.id or 0,
+                                                title = okC and tostring(title or "Done") or "SPTS had an error",
+                                                text = okC and tostring(msg or "") or "The command did not finish",
+                                            }
+                                            if not okC then warn("[SPTS] Discord command failed: " .. tostring(title)) end
+                                        else
+                                            -- Posts a message of its own, so the next press does not wait for it
+                                            task.spawn(pcall, handleDiscordCommand, ev.content, ev.msgId)
                                         end
                                     end
-                                    pushBridgeState(true)
                                 end
-                            else
-                                botRT.bridgeOnline = false
-                                botRT.bridgeReady = false
-                                setDiscStatus("Discord: Bridge disconnected — falling back to REST mode.", THEME.WarningBorder)
-                                if extState.fn.refreshDiscordUI then extState.fn.refreshDiscordUI() end
+                                if ran then task.spawn(pushBridgeState, true) end
                             end
                             botRT.bridgePollInFlight = false
                         end)

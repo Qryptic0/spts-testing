@@ -1,12 +1,14 @@
 [package]
 name = "spts-bridge"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
 [dependencies]
 axum = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Same version serenity uses; only here to keep connections to Discord open longer
+reqwest = { version = "0.12", default-features = false }
 serenity = { version = "0.12", default-features = false, features = ["builder", "client", "gateway", "http", "model", "rustls_backend"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 

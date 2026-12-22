@@ -1183,9 +1183,10 @@ dependencies = [
 
 [[package]]
 name = "spts-bridge"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
+ "reqwest",
  "serde",
  "serde_json",
  "serenity",

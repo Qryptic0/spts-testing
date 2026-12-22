@@ -1,0 +1,6 @@
+{"playerName":"Player","jobShort":"506d9133","remotePaused":false,"smartBTFarm":true,"smartBTAuto":true,"autoMainQuest":false,"healMode":"mobs","healLabel":"Mobs (Default)",
+"goal":{"active":true,"stat":"FS","target":"30.00Qa","cur":"12.61Qa","pct":42,"eta":"3.2h","rem":17390000000000000},
+"zones":{"BT":{"lbl":"Tornado (1Qi)","eta":"8.5h"},"FS":{"lbl":"Crystal (100Qa)","eta":"2d 4h"},"PS":{}},
+"mq":{"no":28,"done":false,"tag":"BT","pct":15,"eta":"8.5h"},
+"phase":"Training BT","farmZone":"Ice","hp":33,"escapePct":20,"players":3,"maxPlayers":30,"since":1797890000,"hops":2,"stopOnGoal":false,
+"stats":[{"name":"BT","now":"765.10Qa","hour":"+504.0Qa","sess":"25.70Qa"},{"name":"FS","now":"12.61Qa"},{"name":"MS","now":"51.48B","hour":"+1.20B","sess":"110.4M"},{"name":"JF","now":"51.19B","hour":"+1.18B","sess":"108.9M"},{"name":"Shards","now":"257.4K","hour":"+173.1K","sess":"15.75K"}]}
