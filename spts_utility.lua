@@ -1939,16 +1939,16 @@ local function initSettingsTab()
         end, 168)
     end)
 
-    srvGroup.api:addButton("Universal Hub", "Opens next to this one: auto-rejoin, fly, freecam, saved places and Record Actions.", "Open", function()
+    srvGroup.api:addButton("Yoki", "Opens next to this one: auto-rejoin, fly, freecam, saved places and Record Actions.", "Open", function()
         local opened, why
         if globalEnv._UniversalHub then
             opened, why = globalEnv._UniversalHub.openDefault()
         else
             opened, why = pcall(function()
-                loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/universal-hub/main/universal.lua", true), "=Universal Hub")()
+                loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/universal-hub/main/universal.lua", true), "=Yoki")()
             end)
         end
-        if not opened then UI:notify("Could not open", "The universal hub " .. tostring(why), "danger") end
+        if not opened then UI:notify("Could not open", "Yoki " .. tostring(why), "danger") end
     end)
 
     ScanSrvBtn.Activated:Connect(function()
